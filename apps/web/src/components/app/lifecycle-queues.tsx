@@ -296,7 +296,7 @@ export function Resolve({
             <>
               <Button onClick={close}>Cancel</Button>
               <Button
-                variant="primary"
+                variant={outcome === "termination" ? "destructive" : "primary"}
                 disabled={!ready || save.busy}
                 onClick={() => void save.run()}
               >
@@ -623,7 +623,7 @@ export function Determine({
           <>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             <Button
-              variant="primary"
+              variant={decision === "declined" ? "destructive" : "primary"}
               disabled={reason.trim().length < 10 || save.busy}
               onClick={() => void save.run()}
             >

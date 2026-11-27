@@ -57,6 +57,11 @@ STAGE_LABELS: dict[str, str] = {
     MatterState.CLOSED_WITHOUT_MATTER.value: "Answered and closed",
 }
 
+NOTE_STATES = {
+    MatterState.RETURNED_FOR_INFORMATION.value,
+    MatterState.CLOSED_WITHOUT_MATTER.value,
+}
+
 TIMELINE_ORDER = [
     (MatterState.SUBMITTED.value, "Received"),
     (MatterState.IN_TRIAGE.value, "Triage"),
@@ -253,6 +258,103 @@ def create_request(
         ip_address=client_ip(http_request),
         session_id=principal.session_id,
     )
+    return record
+
+
+@router.put("/{request_id}", response_model=RequestOut)
+def resubmit_request(
+    request_id: uuid.UUID,
+    payload: RequestCreate,
+    db: Db,
+    principal: CurrentUser,
+    http_request: Request,
+) -> RequestRecord:
+    """The requester answers what Legal asked for and sends the request back.
+
+    Only the requester, and only while the request is waiting on them. Once
+    Legal holds it again, or has accepted or closed it, the brief is part of
+    the record and changes go through the matter.
+    """
+    record = db.get(RequestRecord, request_id)
+    if record is None or str(record.requester_id) != principal.user_id:
+        raise NotFound(REQUEST_NOT_FOUND)
+    if record.status != MatterState.RETURNED_FOR_INFORMATION.value:
+        raise ValidationFailed(
+            "This request is with Legal and cannot be changed from here.",
+            {"status": "Only a request returned to you for information can be edited."},
+        )
+
+    request_type = db.get(RequestType, record.request_type_id)
+    if request_type is None or payload.request_type_code != request_type.code:
+        raise ValidationFailed(
+            "The request type cannot be changed.",
+            {"request_type_code": "Raise a new request for a different type."},
+        )
+    if payload.entity != record.entity:
+        raise ValidationFailed(
+            "The organisation cannot be changed after submission.",
+            {"entity": "Raise a new request for the other organisation."},
+        )
+
+    errors = validate_mandatory(request_type, payload)
+    if errors:
+        raise ValidationFailed(
+            "This request cannot be resubmitted while required information is missing.",
+            errors,
+        )
+
+    before = {"subject": record.subject, "answers": record.answers}
+    record.subject = payload.subject
+    record.purpose = payload.purpose
+    record.proposed_counterparty = payload.proposed_counterparty
+    record.counterparty_id = payload.counterparty_id
+    record.required_date = payload.required_date
+    record.value_amount = payload.value_amount
+    record.value_currency = payload.value_currency
+    record.personal_data = payload.personal_data
+    record.special_category_data = payload.special_category_data
+    record.third_party_confidential = payload.third_party_confidential
+    record.leaves_nigeria = payload.leaves_nigeria
+    record.privacy_flag = any(
+        [
+            payload.personal_data,
+            payload.special_category_data,
+            payload.third_party_confidential,
+            payload.leaves_nigeria,
+        ]
+    )
+    record.answers = payload.answers
+    record.status = MatterState.IN_TRIAGE.value
+
+    notifications.raise_for_role(
+        db,
+        role=Role.COUNSEL.value,
+        entity=record.entity,
+        kind="request_resubmitted",
+        title=f"{record.reference} resubmitted",
+        body=f"{principal.name} answered the request for information on {record.subject}.",
+        href="/workspace/triage",
+        reference=record.reference,
+    )
+    audit.record(
+        db,
+        action="request_resubmitted",
+        object_type="request",
+        object_id=record.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=record.entity,
+        before_state=before,
+        after_state={
+            "status": record.status,
+            "subject": record.subject,
+            "answers": record.answers,
+            "privacy_flag": record.privacy_flag,
+        },
+        ip_address=client_ip(http_request),
+        session_id=principal.session_id,
+    )
+    db.flush()
     return record
 
 
@@ -568,6 +670,7 @@ def _status_for(db, record: RequestRecord) -> RequestStatusOut:
     ).scalar_one_or_none()
 
     current_status = matter.status if matter else record.status
+    request_type = db.get(RequestType, record.request_type_id)
     owner_first_name = None
     if matter and matter.responsible_lawyer_id:
         owner = db.get(User, matter.responsible_lawyer_id)
@@ -610,4 +713,7 @@ def _status_for(db, record: RequestRecord) -> RequestStatusOut:
         matter_number=matter.number if matter else None,
         awaiting_confirmation=_pending_confirmation(db, record, matter),
         timeline=timeline,
+        request_type_code=request_type.code if request_type else None,
+        legal_note=record.triage_notes if current_status in NOTE_STATES else None,
+        editable=current_status == MatterState.RETURNED_FOR_INFORMATION.value,
     )

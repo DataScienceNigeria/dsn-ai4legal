@@ -80,6 +80,7 @@ class RequestOut(ApiModel):
     privacy_flag: bool
     personal_data: bool
     special_category_data: bool
+    third_party_confidential: bool
     leaves_nigeria: bool
     suggested_tier: str | None
     tier_rationale: list[str]
@@ -134,6 +135,9 @@ class RequestStatusOut(BaseModel):
     matter_number: str | None
     timeline: list[TimelineEntry]
     awaiting_confirmation: AwaitingConfirmation | None = None
+    request_type_code: str | None = None
+    legal_note: str | None = None
+    editable: bool = False
 
 
 class DraftBlock(BaseModel):

@@ -13,6 +13,7 @@ export type Me = {
   */
   mfa_required: boolean;
   mfa_enrolled: boolean;
+  mfa_enabled: boolean;
   /* The password was set by an administrator and has not been replaced. The
      API refuses everything but the change until it is. */
   password_must_change: boolean;
@@ -210,6 +211,9 @@ export type RequestStatus = {
   matter_number: string | null;
   timeline: TimelineEntry[];
   awaiting_confirmation: AwaitingConfirmation | null;
+  request_type_code: string | null;
+  legal_note: string | null;
+  editable: boolean;
 };
 
 export type Block = {

@@ -72,6 +72,7 @@ class MeResponse(BaseModel):
     step_up_valid: bool
     mfa_enrolled: bool = False
     mfa_required: bool = False
+    mfa_enabled: bool = False
     password_must_change: bool = False
 
 
@@ -317,10 +318,11 @@ def me(principal: CurrentUser, db: AnonDb) -> MeResponse:
         initials="".join(p[0].upper() for p in parts[:2]) or "?",
         roles=principal.roles,
         entities=principal.entities,
-        step_up_valid=step_up_age.total_seconds()
-        < settings.dsnlai_step_up_window_minutes * 60,
+        step_up_valid=principal.mfa_satisfied
+        or step_up_age.total_seconds() < settings.dsnlai_step_up_window_minutes * 60,
         mfa_enrolled=bool(user and user.mfa_enrolled),
         mfa_required=mfa.is_required_for(principal.roles),
+        mfa_enabled=mfa.enabled(),
         password_must_change=bool(
             settings.dsnlai_auth_mode == "local" and user and user.password_must_change
         ),

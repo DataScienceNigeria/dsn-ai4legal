@@ -332,7 +332,7 @@ function FileRow({
             )
           ) : null}
           {!locked ? (
-            <Button size="sm" onClick={onRemove}>
+            <Button size="sm" variant="destructive" onClick={onRemove}>
               Remove
             </Button>
           ) : null}

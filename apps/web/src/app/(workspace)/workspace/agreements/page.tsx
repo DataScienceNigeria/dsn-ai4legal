@@ -376,15 +376,15 @@ export default function Agreements() {
         subtitle="View signed agreements, amendments, issues and requested changes."
         actions={
           active === "register" ? (
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search counterparty, reference or clause text"
-                className="w-full sm:w-72 lg:w-80"
+                className="min-w-0 sm:w-72 lg:w-80"
               />
               {canFile ? (
-                <Button variant="primary" onClick={() => setFiling(true)}>
+                <Button variant="primary" className="shrink-0" onClick={() => setFiling(true)}>
                   Add a signed agreement
                 </Button>
               ) : null}

@@ -5,6 +5,7 @@ import * as React from "react";
 import { CapabilityStatePill } from "@/components/app/status";
 import { StepUpGate } from "@/components/app/step-up";
 import {
+  Confirm,
   Button,
   Card,
   CardBody,
@@ -625,6 +626,12 @@ export default function Capabilities() {
     capabilities.reload();
     quality.reload();
   });
+  const [switching, setSwitching] = React.useState<{
+    code: string;
+    name: string;
+    state: string;
+    reason: string;
+  } | null>(null);
 
   if (capabilities.error) {
     return (
@@ -636,6 +643,28 @@ export default function Capabilities() {
 
   return (
     <div className="space-y-6">
+      <Confirm
+        open={switching !== null}
+        title={
+          switching?.state === "disabled"
+            ? `Disable ${switching?.name}?`
+            : `Enable ${switching?.name ?? ""}?`
+        }
+        detail={
+          switching?.state === "disabled"
+            ? "Nobody can use it until it is enabled again."
+            : "It becomes available to everyone its gate allows."
+        }
+        confirmLabel={switching?.state === "disabled" ? "Disable it" : "Enable it"}
+        destructive={switching?.state === "disabled"}
+        busy={toggle.busy}
+        onCancel={() => setSwitching(null)}
+        onConfirm={() => {
+          const held = switching;
+          setSwitching(null);
+          if (held) void toggle.run(held.code, held.state, held.reason);
+        }}
+      />
       <PageTitle
         title="AI capabilities"
         subtitle="Monitor the AI features used by the platform and review their performance."
@@ -718,7 +747,9 @@ export default function Capabilities() {
                       capability={capability}
                       canToggle={canToggle}
                       busy={toggle.busy}
-                      onToggle={toggle.run}
+                      onToggle={(code, state, reason) =>
+                        setSwitching({ code, name: capability.name, state, reason })
+                      }
                     />
                     <Evaluation
                       capability={capability}

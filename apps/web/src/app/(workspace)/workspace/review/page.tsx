@@ -196,7 +196,11 @@ export default function Review() {
         subtitle="Compare a counterparty draft with our Legal Playbook and review missing or changed clauses."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={active} onChange={(event) => setMatterId(event.target.value)}>
+            <Select
+              value={active}
+              onChange={(event) => setMatterId(event.target.value)}
+              className="sm:w-72"
+            >
               {inReview.length === 0 ? <option value="">Select a matter</option> : null}
               {inReview.map((matter) => (
                 <option key={matter.id} value={matter.id}>

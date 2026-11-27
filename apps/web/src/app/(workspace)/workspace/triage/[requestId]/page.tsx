@@ -77,7 +77,7 @@ function OutcomeDialog({
       footer={
         <>
           <Button onClick={onCancel}>Cancel</Button>
-          <Button variant="primary" disabled={!note.trim() || busy} onClick={onConfirm}>
+          <Button variant="destructive" disabled={!note.trim() || busy} onClick={onConfirm}>
             {closing ? "Close the request" : "Send it back"}
           </Button>
         </>
@@ -243,8 +243,10 @@ export default function TriageDetail() {
                 askReason
                 onDone={() => proposal.reload()}
               />
-              <MenuItem onClick={() => openOutcome("close")}>Answer and close</MenuItem>
-              <MenuItem onClick={() => openOutcome("return")}>
+              <MenuItem tone="destructive" onClick={() => openOutcome("close")}>
+                Answer and close
+              </MenuItem>
+              <MenuItem tone="destructive" onClick={() => openOutcome("return")}>
                 Return for information
               </MenuItem>
             </More>

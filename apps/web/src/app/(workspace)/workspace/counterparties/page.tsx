@@ -377,7 +377,7 @@ function MergeCounterparty({
 
   return (
     <>
-      <Button size="sm" onClick={() => setOpen(true)}>
+      <Button size="sm" variant="destructive" onClick={() => setOpen(true)}>
         Merge
       </Button>
       <Modal
@@ -390,7 +390,7 @@ function MergeCounterparty({
           <>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             <Button
-              variant="primary"
+              variant="destructive"
               disabled={!into || reason.trim().length < 5 || merge.busy}
               onClick={() => void merge.run()}
             >
@@ -553,14 +553,18 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
         title="Counterparties"
         subtitle="One record for each organisation."
         actions={
-          <>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search by legal name"
+              aria-label="Search counterparties"
+              className="min-w-0 sm:w-64 lg:w-72"
             />
-            <CreateCounterparty onDone={() => counterparties.reload()} />
-          </>
+            <div className="flex shrink-0 flex-col whitespace-nowrap">
+              <CreateCounterparty onDone={() => counterparties.reload()} />
+            </div>
+          </div>
         }
       />
       <div className="table-scroll">

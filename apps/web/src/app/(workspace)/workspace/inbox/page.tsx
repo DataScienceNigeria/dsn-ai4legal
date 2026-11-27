@@ -153,7 +153,7 @@ function ExtractedValueRow({
               <Button size="sm" disabled={decide.busy} loading={decide.busy} onClick={() => setCorrecting(true)}>
                 Correct
               </Button>
-              <Button size="sm" disabled={decide.busy} loading={decide.busy} onClick={() => void decide.run("rejected")}>
+              <Button size="sm" variant="destructive" disabled={decide.busy} loading={decide.busy} onClick={() => void decide.run("rejected")}>
                 Reject
               </Button>
             </>

@@ -90,7 +90,7 @@ function SecondApproval({
       <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecide(true)}>
         Approve
       </Button>
-      <Button size="sm" disabled={busy} onClick={() => onDecide(false)}>
+      <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDecide(false)}>
         Refuse
       </Button>
     </div>
@@ -116,6 +116,9 @@ function Retention() {
     });
     policies.reload();
   });
+  const [holding, setHolding] = React.useState<{ recordClass: string; hold: boolean } | null>(
+    null,
+  );
 
   return (
     <div className="space-y-4">
@@ -128,6 +131,28 @@ function Retention() {
       ) : null}
 
       <StepUpGate action="Placing or lifting a legal hold" state={toggle} />
+      <Confirm
+        open={holding !== null}
+        title={
+          holding?.hold
+            ? `Place a legal hold on ${titleCase(holding.recordClass)}?`
+            : `Lift the legal hold on ${titleCase(holding?.recordClass ?? "")}?`
+        }
+        detail={
+          holding?.hold
+            ? "Nothing in this record class can be deleted until the hold is lifted."
+            : "Records in this class become subject to their retention schedule again, including deletion."
+        }
+        confirmLabel={holding?.hold ? "Place the hold" : "Lift the hold"}
+        destructive={!holding?.hold}
+        busy={toggle.busy}
+        onCancel={() => setHolding(null)}
+        onConfirm={() => {
+          const held = holding;
+          setHolding(null);
+          if (held) void toggle.run(held.recordClass, held.hold);
+        }}
+      />
 
       <Card>
         <CardHeader title="Retention schedules" />
@@ -175,7 +200,7 @@ function Retention() {
                         <Button
                           size="sm"
                           disabled={toggle.busy} loading={toggle.busy}
-                          onClick={() => toggle.run(policy.record_class, false)}
+                          onClick={() => setHolding({ recordClass: policy.record_class, hold: false })}
                         >
                           Lift the hold
                         </Button>
@@ -200,7 +225,7 @@ function Retention() {
                           size="sm"
                           variant="destructive"
                           disabled={toggle.busy || (reason[policy.record_class] ?? "") === ""} loading={toggle.busy}
-                          onClick={() => toggle.run(policy.record_class, true)}
+                          onClick={() => setHolding({ recordClass: policy.record_class, hold: true })}
                         >
                           Place a legal hold
                         </Button>
@@ -242,6 +267,12 @@ function Boundary() {
     deletions.reload();
   });
 
+  const [deciding, setDeciding] = React.useState<{
+    kind: "export" | "deletion";
+    id: string;
+    approve: boolean;
+  } | null>(null);
+
   const issueCertificate = useAction(async (id: string) => {
     const result = await api<{ certificate_reference: string }>(
       `/deletions/${id}/certificate`,
@@ -266,6 +297,36 @@ function Boundary() {
 
       <StepUpGate action="Approving a bulk export" state={decideExport} />
       <StepUpGate action="Approving a deletion" state={decideDeletion} />
+      <Confirm
+        open={deciding !== null}
+        title={
+          deciding?.kind === "export"
+            ? deciding.approve
+              ? "Approve this bulk export?"
+              : "Refuse this bulk export?"
+            : deciding?.approve
+              ? "Approve this deletion?"
+              : "Refuse this deletion?"
+        }
+        detail={
+          deciding?.approve
+            ? deciding.kind === "export"
+              ? "The records are released for export. This is the second approval."
+              : "Deletion cannot be undone once it is carried out."
+            : "The request is refused and nothing is released or deleted."
+        }
+        confirmLabel={deciding?.approve ? "Approve" : "Refuse"}
+        destructive={!deciding?.approve || deciding?.kind === "deletion"}
+        busy={decideExport.busy || decideDeletion.busy}
+        onCancel={() => setDeciding(null)}
+        onConfirm={() => {
+          const held = deciding;
+          setDeciding(null);
+          if (!held) return;
+          if (held.kind === "export") void decideExport.run(held.id, held.approve);
+          else void decideDeletion.run(held.id, held.approve);
+        }}
+      />
 
       <Card>
         <CardHeader
@@ -336,7 +397,7 @@ function Boundary() {
                       status={row.status}
                       decidedAt={row.decided_at}
                       busy={decideExport.busy}
-                      onDecide={(approve) => decideExport.run(row.id, approve)}
+                      onDecide={(approve) => setDeciding({ kind: "export", id: row.id, approve })}
                     />
                   </div>
                 </Row>
@@ -389,14 +450,15 @@ function Boundary() {
                           size="sm"
                           variant="primary"
                           disabled={decideDeletion.busy} loading={decideDeletion.busy}
-                          onClick={() => decideDeletion.run(row.id, true)}
+                          onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: true })}
                         >
                           Approve
                         </Button>
                         <Button
                           size="sm"
+                          variant="destructive"
                           disabled={decideDeletion.busy} loading={decideDeletion.busy}
-                          onClick={() => decideDeletion.run(row.id, false)}
+                          onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: false })}
                         >
                           Refuse
                         </Button>
@@ -1528,6 +1590,8 @@ function OrganisationCard({
     onSaved();
   });
 
+  const [confirmingSave, setConfirmingSave] = React.useState(false);
+
   const value = (name: keyof OrganisationRow) =>
     draft[name] ?? (record[name] as string | null) ?? "";
 
@@ -1593,6 +1657,18 @@ function OrganisationCard({
         </div>
 
         <StepUpGate action="Changing an organisation's particulars" state={save} />
+        <Confirm
+          open={confirmingSave}
+          title={`Save ${record.entity_code}'s details?`}
+          detail="These details are copied into the agreements the platform generates. The change is audited with both versions."
+          confirmLabel="Save the details"
+          busy={save.busy}
+          onCancel={() => setConfirmingSave(false)}
+          onConfirm={() => {
+            setConfirmingSave(false);
+            void save.run();
+          }}
+        />
         {save.error ? (
           <Refusal
             title="That change was refused"
@@ -1602,10 +1678,10 @@ function OrganisationCard({
         ) : null}
 
         <Actions>
-          <Button variant="primary" disabled={!changed || save.busy} onClick={() => void save.run()}>
+          <Button variant="primary" disabled={!changed || save.busy} onClick={() => setConfirmingSave(true)}>
             {save.busy ? "Saving" : "Save organisation details"}
           </Button>
-          {changed ? <Button onClick={() => setDraft({})}>Discard changes</Button> : null}
+          {changed ? <Button variant="destructive" onClick={() => setDraft({})}>Discard changes</Button> : null}
         </Actions>
       </CardBody>
     </Card>

@@ -43,7 +43,7 @@ export function StepUpDialog({
   const [error, setError] = React.useState<string | null>(null);
 
   const owesFactor = Boolean(me?.mfa_required);
-  const wantsFactor = owesFactor && Boolean(me?.mfa_enrolled);
+  const wantsFactor = Boolean(me?.mfa_enabled && me?.mfa_enrolled);
   const needsEnrolment = owesFactor && !me?.mfa_enrolled;
 
   React.useEffect(() => {

@@ -11,6 +11,7 @@ import {
   Chips,
   Empty,
   Mono,
+  Notice,
   PageTitle,
   Spinner,
 } from "@/components/ui";
@@ -38,7 +39,8 @@ function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
 
   return [...rows].sort((a, b) => {
     if (order === "waiting") {
-      const mine = Number(Boolean(b.awaiting_confirmation)) - Number(Boolean(a.awaiting_confirmation));
+      const waits = (row: RequestStatus) => Number(Boolean(row.awaiting_confirmation) || row.editable);
+      const mine = waits(b) - waits(a);
       if (mine !== 0) return mine;
       return when(b.last_update) - when(a.last_update);
     }
@@ -63,7 +65,9 @@ export default function MyRequests() {
   const [order, setOrder] = React.useState<Order>("waiting");
 
   const rows = React.useMemo(() => sortRequests(data ?? [], order), [data, order]);
-  const waiting = (data ?? []).filter((request) => request.awaiting_confirmation).length;
+  const waiting = (data ?? []).filter(
+    (request) => request.awaiting_confirmation || request.editable,
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -146,6 +150,30 @@ export default function MyRequests() {
                   step that is theirs, and it is the reason the page is worth
                   opening.
                 */}
+                {request.legal_note ? (
+                  <Notice
+                    tone={request.editable ? "warn" : "info"}
+                    title={request.editable ? "Legal needs more information" : "Legal's answer"}
+                  >
+                    <p className="whitespace-pre-line">{request.legal_note}</p>
+                    {request.editable && request.request_type_code ? (
+                      <div className="mt-3">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() =>
+                            router.push(
+                              `/portal/new/${request.request_type_code}?request=${request.id}`,
+                            )
+                          }
+                        >
+                          Update and resubmit
+                        </Button>
+                      </div>
+                    ) : null}
+                  </Notice>
+                ) : null}
+
                 {request.awaiting_confirmation ? (
                   <ConfirmDraft
                     requestId={request.id}

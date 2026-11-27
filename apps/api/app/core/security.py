@@ -89,7 +89,15 @@ class Principal:
         factor as well as the password. Signing in is not gated on the factor,
         because someone who cannot yet enrol still has read work to do; the
         privileged act is what the factor protects.
+
+        A session that proved the second factor, at sign-in or at a step-up,
+        has done everything a step-up would ask for, so it is not asked again
+        for the life of the token. Only a password-only session is held to
+        the window.
         """
+        if self.mfa_satisfied:
+            return
+
         window = timedelta(minutes=settings.dsnlai_step_up_window_minutes)
         if datetime.now(UTC) - self.authenticated_at > window:
             raise StepUpRequired(action)

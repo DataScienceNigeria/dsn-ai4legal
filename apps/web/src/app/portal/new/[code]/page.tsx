@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { useSession } from "@/components/app/session";
@@ -26,6 +26,21 @@ import type { BriefSection, FieldDefinition, RequestType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Answers = Record<string, string | boolean>;
+
+type ExistingRequest = {
+  id: string;
+  reference: string;
+  entity: string;
+  status: string;
+  personal_data: boolean;
+  special_category_data: boolean;
+  third_party_confidential: boolean;
+  leaves_nigeria: boolean;
+  answers: Answers;
+  attachments: { id: string; filename: string; size_bytes: number }[];
+};
+
+const RETURNED = "returned_for_information";
 
 function inputType(type: string): string {
   if (type === "date") return "date";
@@ -64,6 +79,8 @@ export default function NewRequest() {
   const { code } = useParams<{ code: string }>();
   const router = useRouter();
   const { me, entity, setEntity } = useSession();
+  const editing = useSearchParams().get("request");
+  const existing = useApi<ExistingRequest>(editing ? `/requests/${editing}` : null);
 
   const types = useApi<RequestType[]>("/requests/types");
   const sections = useApi<BriefSection[]>("/requests/brief-sections");
@@ -74,6 +91,7 @@ export default function NewRequest() {
   const [expanded, setExpanded] = React.useState(false);
   const [abandoning, setAbandoning] = React.useState(false);
   const [files, setFiles] = React.useState<File[]>([]);
+  const [refusedAfterResubmit, setRefusedAfterResubmit] = React.useState<string[]>([]);
   const chooser = React.useRef<HTMLInputElement>(null);
   const [declaration, setDeclaration] = React.useState({
     personal_data: false,
@@ -82,9 +100,25 @@ export default function NewRequest() {
     leaves_nigeria: false,
   });
 
+  React.useEffect(() => {
+    const held = existing.data;
+    if (!held) return;
+    setRaisingFor(held.entity);
+    setAnswers(held.answers ?? {});
+    setExpanded(true);
+    setDeclaration({
+      personal_data: held.personal_data,
+      special_category_data: held.special_category_data,
+      third_party_confidential: held.third_party_confidential,
+      leaves_nigeria: held.leaves_nigeria,
+    });
+  }, [existing.data]);
+
   const submit = useAction(async () => {
-    const created = await api<{ id: string; reference: string }>("/requests", {
-      method: "POST",
+    const created = await api<{ id: string; reference: string }>(
+      editing ? `/requests/${editing}` : "/requests",
+      {
+      method: editing ? "PUT" : "POST",
       body: {
         request_type_code: code,
         entity: raisingFor,
@@ -96,7 +130,8 @@ export default function NewRequest() {
         ...declaration,
         answers,
       },
-    });
+      },
+    );
     /*
       The files go up after the request exists, because each attachment hangs
       off a request that has a reference. One at a time and in order: a refused
@@ -111,6 +146,11 @@ export default function NewRequest() {
         refused.push(file.name);
       }
     }
+    if (editing) {
+      if (refused.length > 0) setRefusedAfterResubmit(refused);
+      else router.push("/portal/status");
+      return created;
+    }
     if (refused.length > 0) {
       router.push(
         `/portal/submitted/${created.id}?refused=${encodeURIComponent(refused.join(", "))}`,
@@ -122,8 +162,8 @@ export default function NewRequest() {
   });
 
   React.useEffect(() => {
-    setRaisingFor(entity);
-  }, [entity]);
+    if (!editing) setRaisingFor(entity);
+  }, [entity, editing]);
 
   // Hooks run before any early return, so the field list is read from the
   // request type where there is one and is empty where there is not.
@@ -154,8 +194,34 @@ export default function NewRequest() {
       .filter((group) => group.held > 0);
   }, [fields, answers, expanded, sections.data]);
 
-  if (types.loading) return <Spinner />;
+  if (types.loading || existing.loading) return <Spinner />;
   if (!type) return <Refusal title="That request type is not available" />;
+  if (editing && (existing.error || !existing.data)) {
+    return (
+      <Refusal
+        title="That request is not available to you"
+        reason={existing.error?.message}
+      />
+    );
+  }
+  if (refusedAfterResubmit.length > 0) {
+    return (
+      <div className="space-y-4">
+        <Notice tone="bad" title="Resubmitted, but some files were refused">
+          {`Legal has the updated request. These files did not pass the scan and were not stored: ${refusedAfterResubmit.join(", ")}.`}
+        </Notice>
+        <Button onClick={() => router.push("/portal/status")}>Back to my requests</Button>
+      </div>
+    );
+  }
+  if (editing && existing.data && existing.data.status !== RETURNED) {
+    return (
+      <Refusal
+        title="This request is with Legal"
+        reason="Only a request returned to you for information can be edited."
+      />
+    );
+  }
 
   const anyPrivacy = Object.values(declaration).some(Boolean);
   const entities = me?.entities ?? [];
@@ -167,7 +233,14 @@ export default function NewRequest() {
 
   return (
     <div className="space-y-6">
-      <PageTitle title={type.business_label} />
+      <PageTitle
+        title={type.business_label}
+        subtitle={
+          editing && existing.data
+            ? `Updating ${existing.data.reference}. Answer what Legal asked for, then resubmit.`
+            : undefined
+        }
+      />
 
       {submit.error ? (
         <Refusal
@@ -183,7 +256,12 @@ export default function NewRequest() {
           subtitle={ENTITY_HINTS[type.code] ?? ENTITY_HINT}
         />
         <CardBody>
-          {entities.length > 1 ? (
+          {editing ? (
+            <p className="text-sm text-muted-foreground">
+              {ENTITY_NAMES[raisingFor] ?? raisingFor}. The organisation cannot be changed after
+              submission.
+            </p>
+          ) : entities.length > 1 ? (
             <div className="grid gap-2 sm:grid-cols-2">
               {entities.map((code) => (
                 <label
@@ -347,6 +425,23 @@ export default function NewRequest() {
             Choose files
           </Button>
 
+          {existing.data && existing.data.attachments.length > 0 ? (
+            <div className="space-y-1.5">
+              <p className="text-xs text-muted-foreground">Already attached</p>
+              {existing.data.attachments.map((file) => (
+                <div
+                  key={file.id}
+                  className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm"
+                >
+                  <span className="min-w-0 flex-1 truncate">{file.filename}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {Math.max(1, Math.round(file.size_bytes / 1024))} KB
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           {files.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {counterpartyPaper
@@ -438,7 +533,9 @@ export default function NewRequest() {
             ? files.length > 0
               ? "Submitting and attaching"
               : "Submitting"
-            : "Submit the request"}
+            : editing
+              ? "Resubmit to Legal"
+              : "Submit the request"}
         </Button>
         <Button
           disabled={submit.busy} loading={submit.busy}
@@ -448,19 +545,24 @@ export default function NewRequest() {
           Cancel
         </Button>
         <span className="text-sm text-muted-foreground">
-          Submitting for {ENTITY_NAMES[raisingFor] ?? raisingFor} as {me?.name}. You will receive an
-          acknowledgement after submission.
+          {editing
+            ? `Resubmitting for ${ENTITY_NAMES[raisingFor] ?? raisingFor} as ${me?.name}. Legal is notified.`
+            : `Submitting for ${ENTITY_NAMES[raisingFor] ?? raisingFor} as ${me?.name}. You will receive an acknowledgement after submission.`}
         </span>
       </div>
 
       <Confirm
         open={abandoning}
-        title="Leave this request?"
-        detail="Nothing has been sent to Legal, so there is nothing to withdraw. What you have typed is discarded and you go back to the list of request types."
+        title={editing ? "Leave without resubmitting?" : "Leave this request?"}
+        detail={
+          editing
+            ? "Your changes are discarded. The request stays with you until you resubmit it."
+            : "Nothing has been sent to Legal, so there is nothing to withdraw. What you have typed is discarded and you go back to the list of request types."
+        }
         confirmLabel="Discard and go back"
         destructive
         onCancel={() => setAbandoning(false)}
-        onConfirm={() => router.push("/portal")}
+        onConfirm={() => router.push(editing ? "/portal/status" : "/portal")}
       />
     </div>
   );

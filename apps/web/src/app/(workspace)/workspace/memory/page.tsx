@@ -217,7 +217,7 @@ function ConversationList({
                 onClick={() => onDelete(conversation)}
                 title="Delete"
                 aria-label={`Delete ${conversation.title}`}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-destructive hover:bg-destructive/10"
               >
                 <Icon name="trash" className="h-4 w-4" />
               </button>
