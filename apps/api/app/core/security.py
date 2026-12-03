@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from app.core.config import settings
 from app.core.errors import Forbidden, StepUpRequired, Unauthenticated
@@ -146,7 +146,7 @@ def decode_token(token: str) -> Principal:
             algorithms=[ALGORITHM],
             audience=settings.dsnlai_oidc_audience,
         )
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise Unauthenticated("The session token is not valid.") from exc
 
     return Principal(

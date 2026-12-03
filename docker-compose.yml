@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     # PostgreSQL 18 with pgvector, per PRD section 10.1. One database holds
     # records and embeddings, which keeps permission filtering in one place.
-    image: pgvector/pgvector:pg18
+    image: pgvector/pgvector:0.8.7-pg18
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dsn_lai}
       POSTGRES_USER: ${POSTGRES_USER:-dsnlai_owner}
@@ -24,7 +24,7 @@ services:
 
   redis:
     restart: unless-stopped
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "${DSNLAI_REDIS_PORT:-6380}:6379"
@@ -116,7 +116,7 @@ services:
     restart: unless-stopped
     # OpenSign is Parse Server on Mongo. The platform's own records stay in
     # Postgres; this holds the signature service's state and nothing else.
-    image: mongo:7
+    image: mongo:7.0.48
     command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
     volumes:
       - opensign_mongo:/data/db
@@ -138,7 +138,7 @@ services:
     # the counterparty signs. That matters more than convenience: the PDF
     # derives from the same blocks the content hash was computed over, so what
     # is signed is what was approved.
-    image: opensign/opensignserver:main
+    image: opensign/opensignserver@sha256:c4c5d3a0935dd9dd2753e17e944217dbb4f40e48698281daf1cbace28b4381d5
     environment:
       NODE_ENV: production
       APP_ID: ${OPENSIGN_APP_ID:-opensign}
@@ -161,6 +161,7 @@ services:
       SMTP_HOST: ${OPENSIGN_SMTP_HOST:-mail}
       SMTP_PORT: ${OPENSIGN_SMTP_PORT:-1025}
       SMTP_USER_EMAIL: ${OPENSIGN_SMTP_USER:-signatures@dsn.example}
+      SMTP_USERNAME: ${OPENSIGN_SMTP_USERNAME:-}
       SMTP_PASS: ${OPENSIGN_SMTP_PASS:-anything}
     ports:
       - "${DSNLAI_OPENSIGN_PORT:-8080}:8080"
@@ -175,7 +176,7 @@ services:
     # link, and in development those addresses are made up, so a real sender
     # would either bounce or, worse, reach somebody. Everything lands here and
     # is read in a browser instead.
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.34.0
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
@@ -191,7 +192,7 @@ services:
     restart: unless-stopped
     # The signing surface a counterparty opens. The platform never renders it;
     # it hands over a link.
-    image: opensign/opensign:main
+    image: opensign/opensign@sha256:ff2e639820d7fe12f4099103399f4c3220d6873dedba14aed9a899fcd38781f5
     environment:
       REACT_APP_SERVERURL: http://localhost:${DSNLAI_OPENSIGN_PORT:-8080}/app
       REACT_APP_APPID: ${OPENSIGN_APP_ID:-opensign}
@@ -208,7 +209,7 @@ services:
     # notifications, writes calendar events and moves files. Legal decision
     # logic, tier assignment, approval routing, model calls and direct database
     # writes are all out of bounds for it (PRD section 11.3).
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:2.50.1
     environment:
       N8N_HOST: localhost
       N8N_PORT: 5678

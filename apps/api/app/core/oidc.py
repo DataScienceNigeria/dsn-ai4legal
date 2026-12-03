@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
 from app.core.config import settings
 from app.core.errors import Unauthenticated
@@ -102,13 +102,17 @@ def _claim_list(claims: dict[str, Any], path: str) -> list[str]:
 
 
 def _decode(token: str, keys: dict[str, Any]) -> dict[str, Any]:
+    kid = jwt.get_unverified_header(token).get("kid")
+    key_set = jwt.PyJWKSet.from_dict(keys)
+    candidates = [key for key in key_set.keys if kid is None or key.key_id == kid]
+    if not candidates:
+        raise jwt.InvalidKeyError("No key in the issuer's key set matches the token.")
     return jwt.decode(
         token,
-        keys,
+        candidates[0],
         algorithms=SUPPORTED_ALGORITHMS,
         audience=settings.dsnlai_oidc_audience,
         issuer=settings.dsnlai_oidc_issuer or None,
-        options={"verify_at_hash": False},
     )
 
 
@@ -122,12 +126,12 @@ def verify(token: str) -> Principal:
     """
     try:
         claims = _decode(token, jwks())
-    except JWTError:
+    except jwt.PyJWTError:
         # A rotated key looks exactly like a bad signature, so try once more
         # with a fresh key set before rejecting the caller.
         try:
             claims = _decode(token, jwks(force=True))
-        except JWTError as exc:
+        except jwt.PyJWTError as exc:
             raise Unauthenticated("That token was not accepted by this deployment.") from exc
 
     auth_time = claims.get("auth_time") or claims.get("iat") or 0
