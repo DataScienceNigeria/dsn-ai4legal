@@ -108,14 +108,14 @@ def _contract(db, contract_id: uuid.UUID) -> Contract:
     return contract
 
 
-def _mine_or_legal(contract: Contract, principal) -> None:
+def _mine_or_legal(contract: Contract, principal, *, acting: bool = False) -> None:
     """Who may see one agreement's issues and changes.
 
     Legal sees everything. A department lead sees the agreements their own
     matter produced, because section 15 makes them responsible for running it
     and a person cannot be accountable for a record they cannot open.
     """
-    if principal.has_role(*READERS):
+    if principal.has_role(*(LEGAL if acting else READERS)):
         return
     matter = contract.matter
     if matter is not None and str(matter.requester_id) == principal.user_id:
@@ -137,12 +137,12 @@ def add_evidence(
     to. An issue or a closure line then points at it, and the same file can
     stand behind more than one of them without being uploaded twice.
 
-    Whoever may open the agreement may add evidence to it, which is the
-    department running it as well as legal: they are the ones who hold the
-    delivery note.
+    Legal and the department running the agreement may add evidence to it:
+    the department holds the delivery note. An auditor reads it and adds
+    nothing.
     """
     contract = _contract(db, contract_id)
-    _mine_or_legal(contract, principal)
+    _mine_or_legal(contract, principal, acting=True)
 
     data = file.file.read()
     content_type = file.content_type or "application/octet-stream"
@@ -297,7 +297,7 @@ def raise_issue(
     that is not an email.
     """
     contract = _contract(db, contract_id)
-    _mine_or_legal(contract, principal)
+    _mine_or_legal(contract, principal, acting=True)
 
     if payload.issue_type not in vocab.ISSUE_TYPES:
         raise ValidationFailed(
@@ -402,7 +402,7 @@ def triage_issue(
     issue_id: uuid.UUID, payload: IssueTriage, db: Db, principal: CurrentUser
 ) -> IssueOut:
     """Legal picks it up: who owns it, and how bad it is on a second look."""
-    principal.require_role(*READERS)
+    principal.require_role(*LEGAL)
     issue = db.get(ContractIssue, issue_id)
     if issue is None:
         raise NotFound(ISSUE_NOT_FOUND)
@@ -590,7 +590,7 @@ def request_change(
     which instrument carries it is a legal question answered at determination.
     """
     contract = _contract(db, contract_id)
-    _mine_or_legal(contract, principal)
+    _mine_or_legal(contract, principal, acting=True)
 
     if contract.status in {"closed", "terminated", "lapsed"}:
         state = vocab.CONTRACT_STATUSES.get(contract.status, contract.status).lower()
@@ -849,7 +849,7 @@ def _closure_out(db, contract: Contract) -> ClosureOut:
 @router.post("/contracts/{contract_id}/closure", response_model=ClosureOut, status_code=201)
 def open_closure(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> ClosureOut:
     """Begin closing an agreement, and write its checklist."""
-    principal.require_role(*READERS)
+    principal.require_role(*LEGAL)
     contract = _contract(db, contract_id)
     if contract.status in {"closed", "terminated", "lapsed"}:
         raise Conflict(f"{contract.reference} is already finished.")

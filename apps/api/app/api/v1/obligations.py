@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.core import access, audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.db.models.contract import Contract, Obligation
 from app.db.models.governance import ComplianceItem
 from app.db.models.organisation import User
@@ -165,6 +165,12 @@ def complete(
     obligation = db.get(Obligation, obligation_id)
     if obligation is None:
         raise NotFound(OBLIGATION_NOT_FOUND)
+    owners = {obligation.owner_id}
+    if obligation.contract is not None:
+        owners.add(obligation.contract.contract_owner_id)
+    is_owner = uuid.UUID(principal.user_id) in owners
+    if not (is_owner or principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)):
+        raise Forbidden("Only Legal or the owner of this obligation can mark it complete.")
 
     evidence = payload.evidence_reference or obligation.evidence_reference
     allowed, reason = service.can_complete(

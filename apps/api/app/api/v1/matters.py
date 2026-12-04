@@ -1110,6 +1110,7 @@ def set_restricted(
 def override_tier(
     matter_id: uuid.UUID, payload: TierOverride, db: Db, principal: CurrentUser
 ) -> MatterOut:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -1143,6 +1144,7 @@ def override_tier(
 
 @router.post("/matters/{matter_id}/links", status_code=201)
 def link_matter(matter_id: uuid.UUID, payload: LinkRequest, db: Db, principal: CurrentUser) -> Ack:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
     matter = db.get(Matter, matter_id)
     target = db.get(Matter, payload.linked_matter_id)
     if matter is None or target is None:
@@ -1154,5 +1156,15 @@ def link_matter(matter_id: uuid.UUID, payload: LinkRequest, db: Db, principal: C
             linked_matter_id=target.id,
             link_type=payload.link_type,
         )
+    )
+    audit.record(
+        db,
+        action="matter_linked",
+        object_type="matter",
+        object_id=matter.number,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=matter.entity,
+        after_state={"linked_matter": target.number, "link_type": payload.link_type},
     )
     return Ack(message=f"{matter.number} is now linked to {target.number}.")

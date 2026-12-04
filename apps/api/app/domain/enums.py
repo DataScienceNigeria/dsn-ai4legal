@@ -64,7 +64,6 @@ class Role(StrEnum):
 
     ADMIN = "admin"
     AUDITOR = "auditor"
-    COUNTERPARTY = "counterparty"
 
 LEGAL_ROLES: frozenset[Role] = frozenset({Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN})
 

@@ -157,5 +157,4 @@ export const ROLE_LABELS: Record<string, string> = {
   consultant: "Legal consultant",
   admin: "Administrator",
   auditor: "Auditor",
-  counterparty: "Counterparty",
 };
