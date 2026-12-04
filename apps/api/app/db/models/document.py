@@ -53,6 +53,11 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     open_items: Mapped[list[str]] = mapped_column(JSONB, default=list)
     style_report: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     consistency_checks: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    drive_url: Mapped[str | None] = mapped_column(String(2048))
+    drive_file_id: Mapped[str | None] = mapped_column(String(128))
+    drive_version: Mapped[str | None] = mapped_column(String(32))
+    """The Drive file's version number when this copy was pulled from it."""
+    drive_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""

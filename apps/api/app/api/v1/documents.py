@@ -34,13 +34,14 @@ from app.schemas.common import Ack
 from app.schemas.matters import (
     AutoIssueRequest,
     DocumentOut,
+    DriveLinkIn,
     FindingDecision,
     FindingOut,
     GenerateRequest,
     RoundSummary,
 )
 from app.services import approvals as approval_service
-from app.services import autoissue, docx_comments, docx_import, memory, merge_fields, storage
+from app.services import autoissue, docx_comments, docx_import, drive, memory, merge_fields, storage
 from app.services import checks as check_service
 from app.services.generation import generate, render_docx, validate_variables
 from app.services.hashing import file_hash
@@ -586,7 +587,7 @@ def generate_document(
 
 def _to_out(document: Document) -> DocumentOut:
     model = DocumentOut.model_validate(document)
-    model.signed_copy_held = bool(document.storage_key)
+    model.signed_copy_held = bool(document.storage_key) and document.immutable
     return model
 
 
@@ -845,6 +846,159 @@ def save_document_source(
         },
     )
     return _to_out(edited)
+
+
+def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    if document.immutable or document.document_type != DocumentType.DRAFT.value:
+        raise Conflict(
+            "Only a generated draft is reviewed in Google Drive. Executed copies and "
+            "counterparty paper are not."
+        )
+    if document.matter_id is None:
+        raise Conflict("Only a draft on a matter is reviewed in Google Drive.")
+    later = db.execute(
+        select(Document)
+        .where(
+            Document.matter_id == document.matter_id,
+            Document.version > document.version,
+            Document.document_type.in_([DocumentType.DRAFT.value, DocumentType.EXECUTED.value]),
+        )
+        .order_by(Document.version.desc())
+    ).scalars().first()
+    if later is not None:
+        raise Conflict(
+            f"This is not the latest version. Version {later.version} is, so use that one."
+        )
+    return document
+
+
+@router.put("/documents/{document_id}/drive-link", response_model=DocumentOut)
+def save_drive_link(
+    document_id: uuid.UUID, payload: DriveLinkIn, db: Db, principal: CurrentUser
+) -> DocumentOut:
+    """Record where in Google Drive the team is reviewing this draft."""
+    document = _editable_agreement(db, document_id, principal)
+    file_id = drive.file_id_from_link(payload.url)
+    url = payload.url.strip()
+    if url == document.drive_url:
+        return _to_out(document)
+    before = document.drive_url
+    document.drive_url = url
+    document.drive_file_id = file_id
+    audit.record(
+        db,
+        action="document_drive_link_saved",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        before_state={"drive_url": before},
+        after_state={"drive_url": url},
+    )
+    db.flush()
+    return _to_out(document)
+
+
+@router.post("/documents/{document_id}/drive-pull", response_model=DocumentOut)
+def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
+    """Fetch the Drive file as it stands now and save it as the next version.
+
+    The new version holds the file itself, so what is approved and signed is
+    exactly what was pulled, whatever happens to the Drive file afterwards.
+    """
+    document = _editable_agreement(db, document_id, principal)
+    if not document.drive_file_id:
+        raise ValidationFailed(
+            "Save the Drive link before pulling.", {"url": "A Drive link is required."}
+        )
+
+    pulled = drive.fetch(document.drive_file_id)
+    digest = storage.validate_upload(document.name, DOCX_MEDIA_TYPE, pulled.data)
+    if digest == document.content_hash:
+        return _to_out(document)
+    clean, scan_detail = storage.scan_upload(pulled.data)
+    if not clean:
+        raise ValidationFailed(
+            "The file from Drive failed the malware scan.", {"file": scan_detail}
+        )
+    try:
+        blocks = docx_import.read_blocks(pulled.data)
+    except docx_import.NotADocx as exc:
+        raise ValidationFailed(
+            "The file from Drive could not be read.", {"file": str(exc)}
+        ) from exc
+    if not blocks:
+        raise ValidationFailed(
+            "The file from Drive could not be read.", {"file": "It has no text in it."}
+        )
+    for block in blocks:
+        block["provenance"] = "drive_edit"
+
+    matter = db.get(Matter, document.matter_id)
+    if matter is None:
+        raise NotFound("That matter was not found.")
+    previous = db.execute(select(Document.id).where(Document.matter_id == matter.id)).all()
+    key = storage.upload_key(f"matters/{matter.number}/drive", f"{document.name}.docx")
+    storage.store.put(key, pulled.data, DOCX_MEDIA_TYPE)
+
+    modified_at = None
+    if pulled.modified_at:
+        modified_at = datetime.fromisoformat(pulled.modified_at.replace("Z", "+00:00"))
+
+    version = Document(
+        matter_id=document.matter_id,
+        contract_id=document.contract_id,
+        entity=document.entity,
+        name=document.name,
+        document_type=DocumentType.DRAFT.value,
+        version=len(previous) + 1,
+        template_version_ref=document.template_version_ref,
+        clause_versions=list(document.clause_versions),
+        input_values=dict(document.input_values),
+        input_sources=document.input_sources,
+        blocks=blocks,
+        content_hash=digest,
+        storage_key=key,
+        classification=document.classification,
+        generated_by_id=uuid.UUID(principal.user_id),
+        generated_at=datetime.now(UTC),
+        novel_clause_count=0,
+        open_items=[],
+        consistency_checks=[],
+        supersedes_id=document.id,
+        drive_url=document.drive_url,
+        drive_file_id=document.drive_file_id,
+        drive_version=pulled.version or None,
+        drive_modified_at=modified_at,
+    )
+    db.add(version)
+    db.flush()
+
+    audit.record(
+        db,
+        action="document_pulled_from_drive",
+        object_type="document",
+        object_id=str(version.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        after_state={
+            "from": str(document.id),
+            "version": version.version,
+            "hash": digest,
+            "drive_file_id": document.drive_file_id,
+            "drive_version": pulled.version,
+            "drive_modified_at": pulled.modified_at,
+        },
+    )
+    db.flush()
+    return _to_out(version)
 
 
 def _comment_body(finding: ReviewFinding) -> str:

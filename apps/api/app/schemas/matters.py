@@ -300,6 +300,13 @@ class DocumentOut(ApiModel):
     #: at the service that stamped it. The blocks are the wording, which is
     #: what it was before anybody signed; the signatures are on the file.
     signed_copy_held: bool = False
+    drive_url: str | None = None
+    drive_version: str | None = None
+    drive_modified_at: datetime | None = None
+
+
+class DriveLinkIn(BaseModel):
+    url: str = Field(max_length=8192)
 
 
 class ApprovalOut(ApiModel):

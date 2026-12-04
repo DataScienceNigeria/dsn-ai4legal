@@ -282,6 +282,9 @@ export type DocumentRecord = {
   consistency_checks: Check[];
   generated_at: string | null;
   signed_copy_held: boolean;
+  drive_url: string | null;
+  drive_version: string | null;
+  drive_modified_at: string | null;
 };
 
 export type Approval = {

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import * as React from "react";
 
+import { DriveReview } from "@/components/app/drive-review";
 import { useRoles, useSession } from "@/components/app/session";
 import { ProvenancePill } from "@/components/app/status";
 import { SuperDocEditor, type DocumentMode } from "@/components/app/superdoc-editor";
@@ -124,7 +125,9 @@ export default function DocumentScreen() {
             <span>Version {document.version}</span>
             <Mono>{document.content_hash.slice(0, 24)}</Mono>
             {document.template_version_ref ? <Mono>{document.template_version_ref}</Mono> : null}
-            {document.novel_clause_count ? (
+            {document.drive_version ? (
+              <Pill tone="warn">Pulled from Google Drive, not traced to the library</Pill>
+            ) : document.novel_clause_count ? (
               <Pill tone="novel">{document.novel_clause_count} novel clauses</Pill>
             ) : (
               <Pill tone="good">Every clause traced to the approved library</Pill>
@@ -155,6 +158,10 @@ export default function DocumentScreen() {
           It is write-once for its retention period. A later upload is recorded as a linked
           amendment, never as a replacement.
         </Notice>
+      ) : null}
+
+      {document.document_type === "draft" && !document.immutable && has("counsel", "head_of_legal", "admin") ? (
+        <DriveReview document={document} onChange={reload} />
       ) : null}
 
       {showEditor ? (

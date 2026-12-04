@@ -707,6 +707,12 @@ def _render_for_signature(document: Document) -> bytes | None:
     sending it something else would break the tie between what was approved
     and what was signed.
     """
+    if document.storage_key:
+        try:
+            return storage.store.get(document.storage_key)
+        except Exception:
+            logger.exception("The stored document could not be read for signature.")
+            return None
     try:
         from app.services.generation import GeneratedBlock, GenerationResult, render_docx
 

@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     azure_storage_connection_string: str = ""
     azure_storage_container: str = "ai4legal"
 
+    google_service_account_key_file: str = ""
+
     # local issues its own token. oidc verifies one issued by Keycloak,
     # Entra ID or Google Workspace against the issuer's published keys.
     dsnlai_auth_mode: str = "local"

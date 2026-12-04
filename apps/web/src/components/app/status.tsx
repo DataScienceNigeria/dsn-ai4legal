@@ -111,6 +111,7 @@ export function ProvenancePill({ provenance, reference }: Readonly<{ provenance:
     // because signing fills them, not left wondering what failed.
     return <Pill tone="info">Completed at signing</Pill>;
   }
+  if (provenance === "drive_edit") return <Pill tone="warn">From Drive review</Pill>;
   const labels: Record<string, string> = {
     approved_clause: "Approved clause",
     approved_fallback: "Approved fallback",
