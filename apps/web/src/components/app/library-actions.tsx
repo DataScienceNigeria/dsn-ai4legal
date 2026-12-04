@@ -23,10 +23,10 @@ import {
   Select,
   Textarea,
 } from "@/components/ui";
-import { api, download, postForm } from "@/lib/api";
+import { api, download, postForm, type TemplateProblem } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { Clause, Fallback, Playbook } from "@/lib/types";
-import { titleCase } from "@/lib/utils";
+import { cn, titleCase } from "@/lib/utils";
 
 const AUTHORITIES = ["house", "fallback_1", "fallback_2", "fallback_3", "outside"];
 
@@ -466,6 +466,8 @@ export function PlaybookView({ agreementType }: Readonly<{ agreementType: string
 type Term = { key: string; label: string };
 
 const JURISDICTION = /^[A-Za-z][A-Za-z .,'()-]{1,63}$/;
+const SHAREPOINT_LINK = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.sharepoint\.com\/\S*$/i;
+const VERSION_LABEL = /^\d{1,3}\.\d{1,3}$/;
 
 export function templateProblems(values: {
   name: string;
@@ -473,6 +475,8 @@ export function templateProblems(values: {
   appliesTo: string;
   jurisdiction: string;
   subtype: string;
+  sourceUrl: string;
+  version: string;
   file: File | null;
 }): Record<string, string> {
   const errors: Record<string, string> = {};
@@ -486,13 +490,29 @@ export function templateProblems(values: {
   else if (!JURISDICTION.test(place))
     errors.jurisdiction = "Use letters, spaces and basic punctuation, up to 64 characters.";
   if (values.subtype.trim().length > 128) errors.subtype = "Keep the sub-type to 128 characters.";
+  const link = values.sourceUrl.trim();
+  if (!link) errors.source_url = "Paste the SharePoint link to the Word file.";
+  else if (link.length > 2048) errors.source_url = "Keep the link to 2,048 characters.";
+  else if (!SHAREPOINT_LINK.test(link))
+    errors.source_url = "Use the SharePoint link to the file, starting https:// and on sharepoint.com.";
+  if (values.version.trim() && !VERSION_LABEL.test(values.version.trim()))
+    errors.version = "Write the version as two numbers, for example 1.0.";
   if (!values.file) errors.file = "Choose the Word document.";
   else if (!values.file.name.toLowerCase().endsWith(".docx")) errors.file = "Upload a Word .docx file.";
   else if (values.file.size === 0) errors.file = "The file is empty.";
   return errors;
 }
 
-const TEMPLATE_FIELDS = ["name", "agreement_type", "subtype", "applies_to", "jurisdiction", "file"];
+const TEMPLATE_FIELDS = [
+  "name",
+  "agreement_type",
+  "subtype",
+  "applies_to",
+  "jurisdiction",
+  "source_url",
+  "version",
+  "file",
+];
 
 export function AddTemplate({ onDone }: Readonly<{ onDone: () => void }>) {
   const { entity } = useSession();
@@ -502,14 +522,26 @@ export function AddTemplate({ onDone }: Readonly<{ onDone: () => void }>) {
   const [subtype, setSubtype] = React.useState("");
   const [appliesTo, setAppliesTo] = React.useState(entity);
   const [jurisdiction, setJurisdiction] = React.useState("Nigeria");
+  const [sourceUrl, setSourceUrl] = React.useState("");
+  const [version, setVersion] = React.useState("");
   const [file, setFile] = React.useState<File | null>(null);
   const [problems, setProblems] = React.useState<Record<string, string>>({});
+  const [warnings, setWarnings] = React.useState<TemplateProblem[]>([]);
   const input = React.useRef<HTMLInputElement>(null);
   const form = React.useRef<HTMLDivElement>(null);
   const vocabulary = useApi<{ agreement_types: Term[] }>(open ? "/lifecycle/vocabulary" : null, [open]);
 
   const send = useAction(async () => {
-    const found = templateProblems({ name, agreementType, appliesTo, jurisdiction, subtype, file });
+    const found = templateProblems({
+      name,
+      agreementType,
+      appliesTo,
+      jurisdiction,
+      subtype,
+      sourceUrl,
+      version,
+      file,
+    });
     setProblems(found);
     const first = TEMPLATE_FIELDS.find((key) => found[key]);
     if (first || !file) {
@@ -523,13 +555,18 @@ export function AddTemplate({ onDone }: Readonly<{ onDone: () => void }>) {
     body.append("subtype", subtype.trim());
     body.append("applies_to", appliesTo);
     body.append("jurisdiction", jurisdiction.trim());
-    await postForm("/templates/import", body);
+    body.append("source_url", sourceUrl.trim());
+    if (version.trim()) body.append("version", version.trim());
+    const added = await postForm<{ warnings: TemplateProblem[] }>("/templates/import", body);
     onDone();
-    setOpen(false);
     setName("");
     setAgreementType("");
     setSubtype("");
+    setSourceUrl("");
+    setVersion("");
     setFile(null);
+    if (added.warnings.length) setWarnings(added.warnings);
+    else setOpen(false);
   });
 
   const errors = { ...(send.error?.fieldErrors ?? {}), ...problems };
@@ -624,6 +661,32 @@ export function AddTemplate({ onDone }: Readonly<{ onDone: () => void }>) {
             </Field>
           </div>
 
+          <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+            <Field
+              label="SharePoint link"
+              required
+              hint="The link to this Word file in the Legal SharePoint folder, so the template stays traceable to it."
+              error={errors.source_url}
+            >
+              <Input
+                data-field="source_url"
+                value={sourceUrl}
+                maxLength={2048}
+                onChange={(event) => setSourceUrl(event.target.value)}
+                placeholder="https://dsnai.sharepoint.com/..."
+              />
+            </Field>
+            <Field label="Version" hint="Blank takes the next one." error={errors.version}>
+              <Input
+                data-field="version"
+                value={version}
+                maxLength={7}
+                onChange={(event) => setVersion(event.target.value)}
+                placeholder="1.0"
+              />
+            </Field>
+          </div>
+
           <Field label="The document" required error={errors.file}>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -641,9 +704,47 @@ export function AddTemplate({ onDone }: Readonly<{ onDone: () => void }>) {
               </span>
             </div>
           </Field>
+
+          <PlaceholderProblems
+            title="The placeholders in this file need correcting in Word"
+            problems={send.error?.problems ?? []}
+          />
+          <PlaceholderProblems
+            title="Added as a draft. Check these before publishing"
+            problems={warnings}
+          />
         </div>
       </Modal>
     </>
+  );
+}
+
+function PlaceholderProblems({
+  title,
+  problems,
+}: Readonly<{ title: string; problems: TemplateProblem[] }>) {
+  if (!problems.length) return null;
+  const errors = problems.some((problem) => problem.severity === "error");
+  return (
+    <div
+      role={errors ? "alert" : "status"}
+      className={cn(
+        "rounded-md border p-3 text-sm",
+        errors ? "border-destructive/50 bg-destructive/10" : "border-warning/50 bg-warning/10",
+      )}
+    >
+      <p className={cn("font-medium", errors ? "text-destructive" : "text-warning")}>{title}</p>
+      <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+        {problems.map((problem, index) => (
+          <li key={`${problem.location}-${index}`}>
+            <span className="font-medium">{problem.location}:</span> {problem.message}
+            {problem.excerpt ? (
+              <span className="block truncate text-xs text-muted-foreground">{problem.excerpt}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
+from app.core.errors import Conflict, NotFound, Refused, TemplateRejected, ValidationFailed
 from app.db.models.library import (
     Clause,
     ClauseVariant,
@@ -26,7 +26,7 @@ from app.db.models.library import (
     TemplateImport,
     TemplateVersion,
 )
-from app.domain import library_mapping
+from app.domain import library_mapping, template_fields
 from app.domain.enums import Role, VersionStatus
 from app.schemas.common import Ack
 from app.schemas.matters import (
@@ -43,7 +43,14 @@ from app.schemas.matters import (
     VersionDiffLine,
     VersionProposal,
 )
-from app.services import docx_import, library_workbook, memory, placeholders, storage
+from app.services import (
+    docx_import,
+    library_workbook,
+    memory,
+    placeholders,
+    storage,
+    template_check,
+)
 from app.services.generation import GeneratedBlock, GenerationResult, render_docx
 
 router = APIRouter(tags=["library"])
@@ -397,6 +404,8 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
 
     if clause_version is not None and clause_version.variant_id is not None:
         _require_sources([clause_version])
+    if template_version is not None:
+        _require_clean_placeholders(template_version)
     model = ClauseVersion if clause_version else TemplateVersion
     _approve(db, model, version, uuid.UUID(principal.user_id))
 
@@ -425,6 +434,18 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
     return Ack(
         message=(f"{reference} published. The previous version is superseded and remains readable.")
     )
+
+
+def _require_clean_placeholders(version: TemplateVersion) -> None:
+    if not any("source" in item for item in version.variables or []):
+        return
+    problems = template_check.rehearse(version.body or [], version.variables or [])
+    if problems:
+        raise Refused(
+            f"{version.reference} did not fill every placeholder in a trial run, so it "
+            "has not been published.",
+            problems,
+        )
 
 
 def _require_sources(versions: list[ClauseVersion]) -> None:
@@ -525,6 +546,13 @@ def _template_version_out(version) -> TemplateVersionOut:
     return model
 
 
+@router.get("/templates/fields")
+def template_field_dictionary(principal: CurrentUser) -> list[dict]:
+    """The field dictionary: every placeholder a template may use."""
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    return [field.as_dict() for field in template_fields.FIELDS.values()]
+
+
 @router.get("/templates/{code}")
 def get_template(code: str, db: Db, principal: CurrentUser) -> TemplateOut:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
@@ -551,6 +579,8 @@ def import_agreement_template(
     applies_to: Annotated[str | None, Form()] = None,
     jurisdiction: Annotated[str | None, Form()] = None,
     subtype: Annotated[str | None, Form()] = None,
+    source_url: Annotated[str | None, Form()] = None,
+    version_label: Annotated[str | None, Form(alias="version")] = None,
 ) -> dict:
     """Take a Word agreement and make it a template, as a draft.
 
@@ -564,8 +594,15 @@ def import_agreement_template(
     step, so importing a file still cannot put anything into production.
     """
     principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN)
-    entities, place, sub = _template_metadata(
-        name, agreement_type, applies_to, jurisdiction, subtype, file is not None
+    entities, place, sub, source = _template_metadata(
+        name,
+        agreement_type,
+        applies_to,
+        jurisdiction,
+        subtype,
+        file is not None,
+        source_url,
+        version_label,
     )
 
     data = file.file.read()
@@ -579,25 +616,36 @@ def import_agreement_template(
         )
 
     try:
+        report = template_check.scan(data)
         candidates, provenance = docx_import.extract(data)
     except docx_import.NotADocx as exc:
         raise ValidationFailed(str(exc), {"file": str(exc)}) from exc
+    if report.errors:
+        count = len(report.errors)
+        raise TemplateRejected(
+            f"The placeholders in this file have {count} problem{'s' if count > 1 else ''}. "
+            "Correct them in Word and upload it again.",
+            [problem.as_dict() for problem in report.problems],
+        )
 
     template_code = (code or _code_from(name)).strip().upper()
-    existing = db.execute(
+    template = db.execute(
         select(Template).where(Template.code == template_code)
     ).scalar_one_or_none()
-    if existing is not None:
-        raise Conflict(
-            f"{template_code} is already {existing.name}. Propose a new version on it "
-            "rather than importing it again as a second template."
+    if template is not None:
+        open_draft = next(
+            (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
         )
+        if open_draft is not None:
+            raise Conflict(
+                f"{open_draft.reference} is already an open draft of {template.name}. "
+                "Publish or withdraw it before importing another version."
+            )
+    major, minor = _next_version(template, version_label)
 
     key = storage.upload_key(f"templates/{entity}", filename)
     storage.store.put(key, data, DOCX_MEDIA_TYPE)
 
-    # The import record carries the provenance and the clause candidates, so
-    # extracting clauses into the library stays available from the template.
     record = TemplateImport(
         filename=filename,
         entity=entity,
@@ -606,35 +654,50 @@ def import_agreement_template(
         source_hash=digest,
         uploaded_by_id=uuid.UUID(principal.user_id),
         proposed_clauses=[candidate.as_dict() for candidate in candidates],
-        provenance={**provenance, "filename": filename, "uploaded_by": principal.name},
+        provenance={
+            **provenance,
+            "filename": filename,
+            "uploaded_by": principal.name,
+            "source_url": source,
+        },
     )
     db.add(record)
 
-    template = Template(
-        code=template_code,
-        name=name.strip(),
-        agreement_type=agreement_type.strip(),
-        subtype=sub,
-        entity_applicability=entities,
-        jurisdiction=place,
-        owner_id=uuid.UUID(principal.user_id),
-    )
-    db.add(template)
-    db.flush()
+    if template is None:
+        template = Template(
+            code=template_code,
+            name=name.strip(),
+            agreement_type=agreement_type,
+            subtype=sub,
+            entity_applicability=entities,
+            jurisdiction=place,
+            owner_id=uuid.UUID(principal.user_id),
+        )
+        db.add(template)
+        db.flush()
+        previous = None
+    else:
+        previous = _current_template_version(template)
 
+    # A new file never overwrites a version already in use. It becomes the
+    # next draft, and the earlier versions keep their documents and history.
     version = TemplateVersion(
         template_id=template.id,
-        reference=f"{template_code}-v1.0",
-        major=1,
-        minor=0,
+        reference=f"{template_code}-v{major}.{minor}",
+        major=major,
+        minor=minor,
         status=VersionStatus.DRAFT.value,
         body=[_block_from(candidate) for candidate in candidates],
-        variables=_variables_in(candidates),
+        variables=template_fields.declarations(report.placeholders),
         clause_references=[],
+        supersedes_id=previous.id if previous else None,
         change_summary=f"Imported from {filename}.",
         provenance=f"Imported from {filename}, {len(candidates)} blocks.",
         source_key=key,
         source_hash=digest,
+        source_url=source,
+        source_filename=filename,
+        check_report=report.as_dict(),
         import_id=record.id,
     )
     db.add(version)
@@ -648,13 +711,21 @@ def import_agreement_template(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=entity,
-        after_state={"filename": filename, "blocks": len(candidates), "version": version.reference},
+        after_state={
+            "filename": filename,
+            "source_url": source,
+            "blocks": len(candidates),
+            "placeholders": len(report.placeholders),
+            "version": version.reference,
+        },
     )
     return {
         "code": template.code,
         "name": template.name,
         "version": version.reference,
         "blocks": len(candidates),
+        "placeholders": len(report.placeholders),
+        "warnings": [problem.as_dict() for problem in report.warnings],
         "message": (
             f"{template.name} is a draft at {version.reference}. Read it, change it, and "
             "publish it when it is right. Nothing generates from a draft."
@@ -662,7 +733,25 @@ def import_agreement_template(
     }
 
 
+def _next_version(template: Template | None, label: str | None) -> tuple[int, int]:
+    taken = {(v.major, v.minor) for v in (template.versions if template else [])}
+    if label and label.strip():
+        major, minor = (int(part) for part in label.strip().split("."))
+        if (major, minor) in taken or (taken and (major, minor) < max(taken)):
+            raise ValidationFailed(
+                f"Version {label.strip()} is not newer than the versions this template has.",
+                {"version": "Give a version newer than the latest one, for example 1.1."},
+            )
+        return major, minor
+    if not taken:
+        return 1, 0
+    major, minor = max(taken)
+    return major, minor + 1
+
+
 TEMPLATE_ENTITIES = {"DSN": ["DSN"], "EAI": ["EAI"], "BOTH": ["DSN", "EAI"]}
+SHAREPOINT_LINK = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.sharepoint\.com/\S*", re.I)
+VERSION_LABEL = re.compile(r"\d{1,3}\.\d{1,3}")
 JURISDICTION = re.compile(r"[A-Za-z][A-Za-z .,'()-]{1,63}")
 
 
@@ -673,7 +762,9 @@ def _template_metadata(
     jurisdiction: str | None,
     subtype: str | None,
     has_file: bool,
-) -> tuple[list[str], str, str]:
+    source_url: str | None = None,
+    version_label: str | None = None,
+) -> tuple[list[str], str, str, str]:
     """Check what the template is for before the file is read."""
     from app.domain import agreements
 
@@ -695,11 +786,24 @@ def _template_metadata(
     sub = " ".join((subtype or "").split())
     if len(sub) > 128:
         errors["subtype"] = "Keep the sub-type to 128 characters."
+    source = (source_url or "").strip()
+    if not source:
+        errors["source_url"] = "Paste the SharePoint link to the Word file."
+    elif len(source) > 2048:
+        errors["source_url"] = "Keep the link to 2,048 characters."
+    elif not SHAREPOINT_LINK.fullmatch(source):
+        errors["source_url"] = (
+            "Use the SharePoint link to the file, starting https:// and on sharepoint.com."
+        )
+    if version_label and version_label.strip() and not VERSION_LABEL.fullmatch(
+        version_label.strip()
+    ):
+        errors["version"] = "Write the version as two numbers, for example 1.0."
     if not has_file:
         errors["file"] = "Choose the Word document."
     if errors:
         raise ValidationFailed("The template details have problems.", errors)
-    return entities, place, sub
+    return entities, place, sub, source
 
 
 def _code_from(name: str) -> str:

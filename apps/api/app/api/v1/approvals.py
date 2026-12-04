@@ -23,6 +23,7 @@ from app.db.models.contract import (
 )
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
+from app.db.models.library import TemplateVersion
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
 from app.domain.enums import (
@@ -543,6 +544,7 @@ def request_signature(
         db.execute(select(Approval).where(Approval.matter_id == document.matter_id)).scalars()
     )
     service.assert_signable(approvals, document.content_hash)
+    _refuse_unfinished_copy(db, document)
 
     matter = db.get(Matter, document.matter_id)
 
@@ -673,6 +675,29 @@ async def signature_webhook(
     _archive(db, request, payload.get("certificate", {}))
 
     return Ack(message="Execution recorded and the agreement archived.")
+
+
+def _refuse_unfinished_copy(db, document: Document) -> None:
+    """Nothing goes for signature with a blank, a drafting note or a missing value."""
+    from app.services import template_check
+
+    version = (
+        db.execute(
+            select(TemplateVersion).where(
+                TemplateVersion.reference == document.template_version_ref
+            )
+        ).scalar_one_or_none()
+        if document.template_version_ref
+        else None
+    )
+    declared = [item for item in (version.variables if version else []) if item.get("source")]
+    problems = template_check.execution_problems(
+        document.blocks or [], declared, document.input_values or {}
+    )
+    if problems:
+        raise Refused(
+            "This copy is not ready to sign. Correct it and generate it again.", problems
+        )
 
 
 def _render_for_signature(document: Document) -> bytes | None:

@@ -1,0 +1,868 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import * as React from "react";
+import { useSession } from "@/components/app/session";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  Empty,
+  inputClass,
+  NumberInput,
+  PageTitle,
+  Spinner,
+  Textarea,
+} from "@/components/ui";
+import { api, ApiError, postForm } from "@/lib/api";
+import { useApi } from "@/lib/hooks";
+import {
+  type AnswerValue,
+  type Answers,
+  blank,
+  type IntakeDefinition,
+  localToday,
+  type Question,
+  readable,
+  validateIntake,
+  visibleAnswers,
+} from "@/lib/intake";
+import type { RequestType } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const ENTITY_NAMES: Record<string, string> = {
+  DSN: "Data Science Nigeria",
+  EAI: "EqualyzAI",
+};
+const FILE_FIELDS = ["counterparty_draft", "supporting_documents"] as const;
+const MAX_FILES = 20;
+
+type HeldAttachment = {
+  id: string;
+  filename: string;
+  purpose: string | null;
+  size_bytes: number;
+};
+type ExistingRequest = {
+  id: string;
+  reference: string;
+  entity: string;
+  status: string;
+  answers: Answers;
+  guided: boolean;
+  attachments: HeldAttachment[];
+};
+type Created = { id: string; reference: string };
+type Name = { id: string; legal_name: string };
+
+function errorId(name: string) {
+  return `intake-${name}-error`;
+}
+
+function ChoiceGroup({
+  question,
+  value,
+  onChange,
+  invalid,
+}: Readonly<{
+  question: Question;
+  value: AnswerValue | undefined;
+  onChange: (value: AnswerValue) => void;
+  invalid: boolean;
+}>) {
+  const multi = question.type === "multi";
+  const chosen = Array.isArray(value) ? value : value ? [value] : [];
+  const options = [
+    ...(question.options ?? []),
+    ...(question.unavailable ? [question.unavailable] : []),
+  ];
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      {options.map((option, index) => {
+        const id = `intake-${question.name}-${option.value}`;
+        const on = chosen.includes(option.value);
+        return (
+          <label
+            key={option.value}
+            htmlFor={id}
+            className={cn(
+              "flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm transition-colors",
+              on
+                ? "border-heading bg-heading/[0.07]"
+                : "hover:bg-foreground/[0.04]",
+            )}
+          >
+            <input
+              id={id}
+              name={question.name}
+              type={multi ? "checkbox" : "radio"}
+              value={option.value}
+              checked={on}
+              data-first={index === 0 ? question.name : undefined}
+              aria-invalid={invalid || undefined}
+              aria-describedby={invalid ? errorId(question.name) : undefined}
+              onChange={() => {
+                if (!multi) return onChange(option.value);
+                onChange(
+                  on
+                    ? chosen.filter((item) => item !== option.value)
+                    : [...chosen, option.value],
+                );
+              }}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[hsl(var(--brand))]"
+            />
+            <span>{option.label}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+function CounterpartyPicker({
+  question,
+  entity,
+  value,
+  onChange,
+  names,
+  remember,
+  invalid,
+}: Readonly<{
+  question: Question;
+  entity: string;
+  value: string;
+  onChange: (value: string) => void;
+  names: Record<string, string>;
+  remember: (found: Name[]) => void;
+  invalid: boolean;
+}>) {
+  const [search, setSearch] = React.useState("");
+  const [found, setFound] = React.useState<Name[]>([]);
+  const [failed, setFailed] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const timer = globalThis.setTimeout(async () => {
+      try {
+        const rows = await api<Name[]>(
+          `/requests/counterparty-names?entity=${entity}&search=${encodeURIComponent(search.slice(0, 100))}`,
+        );
+        setFound(rows);
+        remember(rows);
+        setFailed(null);
+      } catch (error) {
+        setFailed(
+          error instanceof Error
+            ? error.message
+            : "The list could not be loaded.",
+        );
+      }
+    }, 250);
+    return () => globalThis.clearTimeout(timer);
+  }, [entity, search, remember]);
+
+  const notListed = question.unavailable?.value ?? "not_listed";
+  return (
+    <div className="space-y-2">
+      <input
+        id={`intake-${question.name}`}
+        data-first={question.name}
+        className={cn(inputClass, "h-10 w-full")}
+        placeholder="Search by name"
+        maxLength={100}
+        value={search}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? errorId(question.name) : undefined}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      {failed ? <p className="text-xs text-destructive">{failed}</p> : null}
+      <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-1">
+        {found.length === 0 ? (
+          <p className="p-2 text-sm text-muted-foreground">
+            No counterparty matches that name.
+          </p>
+        ) : null}
+        {[
+          ...found,
+          {
+            id: notListed,
+            legal_name: question.unavailable?.label ?? "Not listed",
+          },
+        ].map((row) => (
+          <label
+            key={row.id}
+            className={cn(
+              "flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 text-sm",
+              value === row.id
+                ? "bg-heading/[0.07]"
+                : "hover:bg-foreground/[0.04]",
+            )}
+          >
+            <input
+              type="radio"
+              name={question.name}
+              checked={value === row.id}
+              onChange={() => onChange(row.id)}
+              className="h-4 w-4 accent-[hsl(var(--brand))]"
+            />
+            <span>{row.legal_name}</span>
+          </label>
+        ))}
+      </div>
+      {value && value !== notListed ? (
+        <p className="text-xs text-muted-foreground">
+          Selected: {names[value] ?? "a counterparty"}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function FilePicker({
+  question,
+  files,
+  held,
+  onAdd,
+  onRemove,
+  invalid,
+}: Readonly<{
+  question: Question;
+  files: File[];
+  held: HeldAttachment[];
+  onAdd: (files: File[]) => void;
+  onRemove: (index: number) => void;
+  invalid: boolean;
+}>) {
+  const chooser = React.useRef<HTMLInputElement>(null);
+  return (
+    <div className="space-y-2">
+      <input
+        ref={chooser}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(event) => {
+          onAdd(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+      <Button
+        type="button"
+        variant="default"
+        data-first={question.name}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? errorId(question.name) : undefined}
+        onClick={() => chooser.current?.click()}
+      >
+        Choose files
+      </Button>
+      <ul className="space-y-1 text-sm">
+        {held.map((file) => (
+          <li key={file.id} className="flex gap-2 text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{file.filename}</span>
+            <span>already attached</span>
+          </li>
+        ))}
+        {files.map((file, index) => (
+          <li key={`${file.name}-${index}`} className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate">{file.name}</span>
+            <span className="text-xs text-muted-foreground">
+              {Math.max(1, Math.round(file.size / 1024))} KB
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onRemove(index)}
+            >
+              Remove
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function GuidedRequest({
+  type,
+  editing,
+}: Readonly<{ type: RequestType; editing: string | null }>) {
+  const router = useRouter();
+  const { me, entity, setEntity } = useSession();
+  const definition = useApi<IntakeDefinition>("/requests/form");
+  const existing = useApi<ExistingRequest>(
+    editing ? `/requests/${editing}` : null,
+  );
+
+  const [raisingFor, setRaisingFor] = React.useState(entity);
+  const [answers, setAnswers] = React.useState<Answers>({});
+  const [files, setFiles] = React.useState<Record<string, File[]>>({});
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const [formError, setFormError] = React.useState<string | null>(null);
+  const [reviewing, setReviewing] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const [names, setNames] = React.useState<Record<string, string>>({});
+  const focusFirst = React.useRef(false);
+
+  const remember = React.useCallback((found: Name[]) => {
+    setNames((current) => ({
+      ...current,
+      ...Object.fromEntries(found.map((row) => [row.id, row.legal_name])),
+    }));
+  }, []);
+
+  React.useEffect(() => {
+    const held = existing.data;
+    if (!held) return;
+    setAnswers(held.answers ?? {});
+    setRaisingFor(held.entity);
+  }, [existing.data]);
+
+  const questions = definition.data?.questions ?? [];
+  const held = existing.data?.attachments ?? [];
+  const fileCounts = Object.fromEntries(
+    FILE_FIELDS.map((name) => [
+      name,
+      (files[name]?.length ?? 0) +
+        held.filter((file) => file.purpose === name).length,
+    ]),
+  );
+  const { shown, kept } = visibleAnswers(questions, answers, type.code);
+
+  React.useEffect(() => {
+    if (!focusFirst.current || reviewing) return;
+    focusFirst.current = false;
+    const first = questions.find(
+      (question) => errors[question.name] && shown.has(question.name),
+    );
+    if (!first) return;
+    const target = document.querySelector<HTMLElement>(
+      `[data-first="${first.name}"], #intake-${first.name}`,
+    );
+    target?.focus();
+    target?.scrollIntoView({ block: "center" });
+  });
+
+  if (definition.loading || existing.loading) return <Spinner />;
+  if (definition.error || !definition.data)
+    return (
+      <Empty
+        title="The form could not be loaded"
+        detail={definition.error?.message}
+      />
+    );
+  if (existing.error)
+    return (
+      <Empty
+        title="That request could not be loaded"
+        detail={existing.error.message}
+      />
+    );
+  if (existing.data && existing.data.status !== "returned_for_information")
+    return (
+      <Empty
+        title={`${existing.data.reference} is with Legal`}
+        detail="Only a request Legal has returned to you for information can be edited."
+      />
+    );
+
+  const form = definition.data;
+  const entities = me?.entities ?? [];
+
+  function set(name: string, value: AnswerValue) {
+    setAnswers((current) => ({ ...current, [name]: value }));
+    setErrors((current) => {
+      if (!current[name]) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
+  }
+
+  function addFiles(name: string, added: File[]) {
+    const total =
+      Object.values(files).reduce((sum, list) => sum + list.length, 0) +
+      held.length;
+    if (total + added.length > MAX_FILES) {
+      setErrors((current) => ({
+        ...current,
+        [name]: `Attach at most ${MAX_FILES} files in total.`,
+      }));
+      return;
+    }
+    setFiles((current) => ({
+      ...current,
+      [name]: [...(current[name] ?? []), ...added],
+    }));
+    set(name, "");
+  }
+
+  function check(): boolean {
+    const found = validateIntake(form, type.code, answers, fileCounts);
+    setErrors(found);
+    if (Object.keys(found).length === 0) {
+      setFormError(null);
+      return true;
+    }
+    setFormError(
+      `${Object.keys(found).length} ${Object.keys(found).length === 1 ? "answer needs" : "answers need"} attention before you can continue.`,
+    );
+    focusFirst.current = true;
+    return false;
+  }
+
+  async function submit() {
+    setSending(true);
+    setFormError(null);
+    const body = new FormData();
+    body.append("answers", JSON.stringify(kept));
+    for (const name of FILE_FIELDS) {
+      if (!shown.has(name)) continue;
+      for (const file of files[name] ?? []) body.append(name, file);
+    }
+    try {
+      let created: Created;
+      if (existing.data) {
+        created = await postForm<Created>(
+          `/requests/${existing.data.id}/intake`,
+          body,
+          "PUT",
+        );
+      } else {
+        body.append("request_type_code", type.code);
+        body.append("entity", raisingFor);
+        created = await postForm<Created>("/requests/intake", body);
+      }
+      router.push(
+        existing.data
+          ? `/portal/status/${created.id}`
+          : `/portal/submitted/${created.id}`,
+      );
+    } catch (error) {
+      const problem = error instanceof ApiError ? error.problem : null;
+      const fieldErrors = (problem?.field_errors ?? {}) as Record<
+        string,
+        string
+      >;
+      setErrors(fieldErrors);
+      const elsewhere = Object.entries(fieldErrors)
+        .filter(([name]) => !shown.has(name))
+        .map(([, message]) => message);
+      const message =
+        problem?.message ??
+        (error instanceof Error ? error.message : "The request was not sent.");
+      setFormError([message, ...elsewhere].join(" "));
+      if (Object.keys(fieldErrors).some((name) => shown.has(name))) {
+        setReviewing(false);
+        focusFirst.current = true;
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function control(question: Question) {
+    const value = answers[question.name];
+    const invalid = Boolean(errors[question.name]);
+    const common = {
+      id: `intake-${question.name}`,
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? errorId(question.name) : undefined,
+    };
+    const text = typeof value === "string" ? value : "";
+    switch (question.type) {
+      case "choice":
+      case "multi":
+        return (
+          <ChoiceGroup
+            question={question}
+            value={value}
+            onChange={(v) => set(question.name, v)}
+            invalid={invalid}
+          />
+        );
+      case "counterparty":
+        return (
+          <CounterpartyPicker
+            question={question}
+            entity={raisingFor}
+            value={text}
+            onChange={(v) => set(question.name, v)}
+            names={names}
+            remember={remember}
+            invalid={invalid}
+          />
+        );
+      case "file":
+        return (
+          <FilePicker
+            question={question}
+            files={files[question.name] ?? []}
+            held={held.filter((file) => file.purpose === question.name)}
+            onAdd={(added) => addFiles(question.name, added)}
+            onRemove={(index) =>
+              setFiles((current) => ({
+                ...current,
+                [question.name]: (current[question.name] ?? []).filter(
+                  (_, i) => i !== index,
+                ),
+              }))
+            }
+            invalid={invalid}
+          />
+        );
+      case "textarea":
+        return (
+          <Textarea
+            {...common}
+            rows={3}
+            maxLength={form.limits.textarea}
+            value={text}
+            onChange={(event) => set(question.name, event.target.value)}
+          />
+        );
+      case "number": {
+        const unknown =
+          question.unavailable && value === question.unavailable.value;
+        return (
+          <div className="space-y-2">
+            <NumberInput
+              {...common}
+              value={unknown ? "" : text}
+              disabled={Boolean(unknown)}
+              onValueChange={(raw) => set(question.name, raw)}
+            />
+            {question.unavailable ? (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(unknown)}
+                  onChange={() =>
+                    set(
+                      question.name,
+                      unknown ? "" : question.unavailable!.value,
+                    )
+                  }
+                  className="h-4 w-4 accent-[hsl(var(--brand))]"
+                />
+                {question.unavailable.label}
+              </label>
+            ) : null}
+          </div>
+        );
+      }
+      case "date": {
+        const after = question.after ? answers[question.after] : undefined;
+        const min =
+          question.min === "today"
+            ? localToday()
+            : typeof after === "string"
+              ? after
+              : undefined;
+        return (
+          <input
+            {...common}
+            type="date"
+            min={min}
+            className={cn(inputClass, "h-10 w-full sm:w-56")}
+            value={text}
+            onChange={(event) => set(question.name, event.target.value)}
+          />
+        );
+      }
+      default: {
+        const unknown =
+          question.unavailable && value === question.unavailable.value;
+        return (
+          <div className="space-y-2">
+            <input
+              {...common}
+              type={question.type === "email" ? "email" : "text"}
+              maxLength={
+                question.type === "email" ? form.limits.email : form.limits.text
+              }
+              className={cn(inputClass, "h-10 w-full")}
+              value={unknown ? "" : text}
+              disabled={Boolean(unknown)}
+              onChange={(event) => set(question.name, event.target.value)}
+            />
+            {question.unavailable ? (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(unknown)}
+                  onChange={() =>
+                    set(
+                      question.name,
+                      unknown ? "" : question.unavailable!.value,
+                    )
+                  }
+                  className="h-4 w-4 accent-[hsl(var(--brand))]"
+                />
+                {question.unavailable.label}
+              </label>
+            ) : null}
+          </div>
+        );
+      }
+    }
+  }
+
+  const sections = form.sections
+    .map((section) => ({
+      ...section,
+      questions: questions.filter(
+        (q) => q.section === section.key && shown.has(q.name),
+      ),
+    }))
+    .filter((section) => section.questions.length > 0);
+  const label = existing.data
+    ? `Updating ${existing.data.reference}`
+    : type.business_label;
+  const templateLine =
+    form.template_lines[type.code]?.[raisingFor] ?? type.description;
+
+  if (reviewing) {
+    return (
+      <div className="space-y-6">
+        <PageTitle
+          title="Check your request"
+          subtitle={`${label}. Nothing is sent until you submit.`}
+        />
+        <Card>
+          <CardBody className="space-y-1 text-sm">
+            <div>
+              <span className="text-muted-foreground">Organisation: </span>
+              {ENTITY_NAMES[raisingFor] ?? raisingFor}
+            </div>
+            <div>
+              <span className="text-muted-foreground">Requester: </span>
+              {me?.name} ({me?.email})
+            </div>
+          </CardBody>
+        </Card>
+        {sections.map((section, sectionIndex) => (
+          <Card key={section.key}>
+            <CardHeader
+              title={`${sectionIndex + 1}. ${section.title}`}
+              actions={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setReviewing(false)}
+                >
+                  Change
+                </Button>
+              }
+            />
+            <CardBody>
+              <dl className="divide-y text-sm">
+                {section.questions.map((question, questionIndex) => {
+                  const value =
+                    question.type === "file"
+                      ? undefined
+                      : answers[question.name];
+                  const shownValue =
+                    question.type === "file"
+                      ? [
+                          ...held
+                            .filter((f) => f.purpose === question.name)
+                            .map((f) => f.filename),
+                          ...(files[question.name] ?? []).map((f) => f.name),
+                        ].join(", ")
+                      : blank(value)
+                        ? ""
+                        : readable(question, value as AnswerValue, names);
+                  return (
+                    <div
+                      key={question.name}
+                      className="grid gap-1 py-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4"
+                    >
+                      <dt className="text-muted-foreground">
+                        <span className="mr-1.5 tabular-nums">
+                          {sectionIndex + 1}.{questionIndex + 1}
+                        </span>
+                        {question.label}
+                      </dt>
+                      <dd className="whitespace-pre-wrap break-words">
+                        {shownValue || "Not answered"}
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            </CardBody>
+          </Card>
+        ))}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Button variant="primary" onClick={submit} disabled={sending}>
+            {sending
+              ? "Sending"
+              : existing.data
+                ? "Resubmit to Legal"
+                : "Submit to Legal"}
+          </Button>
+          <Button
+            variant="default"
+            onClick={() => setReviewing(false)}
+            disabled={sending}
+          >
+            Back to the form
+          </Button>
+          {formError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {formError}
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              A request number is created once Legal has your request.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      noValidate
+      className="space-y-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (check()) {
+          setReviewing(true);
+          globalThis.scrollTo({ top: 0 });
+        }
+      }}
+    >
+      <PageTitle title={label} subtitle={templateLine ?? undefined} />
+
+      <Card>
+        <CardHeader title="Which organisation is making this request?" />
+        <CardBody>
+          {existing.data || entities.length <= 1 ? (
+            <p className="text-sm text-muted-foreground">
+              {ENTITY_NAMES[raisingFor] ?? raisingFor}
+            </p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {entities.map((code) => (
+                <label
+                  key={code}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-3 rounded-md border p-3 text-sm",
+                    raisingFor === code
+                      ? "border-heading bg-heading/[0.07]"
+                      : "hover:bg-foreground/[0.04]",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="entity"
+                    checked={raisingFor === code}
+                    onChange={() => {
+                      setRaisingFor(code);
+                      setEntity(code);
+                      set("existing_counterparty", "");
+                    }}
+                    className="h-4 w-4 accent-[hsl(var(--brand))]"
+                  />
+                  {ENTITY_NAMES[code] ?? code}
+                </label>
+              ))}
+            </div>
+          )}
+          <p className="mt-2 text-xs text-muted-foreground">
+            Requested by {me?.name}, {me?.email}.
+          </p>
+        </CardBody>
+      </Card>
+
+      {sections.map((section, sectionIndex) => (
+        <Card key={section.key}>
+          <CardHeader
+            title={`${sectionIndex + 1}. ${section.title}`}
+            subtitle={section.intent}
+          />
+          <CardBody className="space-y-5">
+            {section.questions.map((question, questionIndex) => {
+              const group = [
+                "choice",
+                "multi",
+                "counterparty",
+                "file",
+              ].includes(question.type);
+              const Wrapper = group ? "fieldset" : "div";
+              return (
+                <Wrapper key={question.name} className="space-y-1.5">
+                  {group ? (
+                    <legend className="mb-1.5 text-sm font-medium">
+                      <span className="mr-1.5 tabular-nums text-muted-foreground">
+                        {sectionIndex + 1}.{questionIndex + 1}
+                      </span>
+                      {question.label}
+                      {question.required ? (
+                        <span className="ml-1.5 text-2xs text-muted-foreground">
+                          required
+                        </span>
+                      ) : null}
+                    </legend>
+                  ) : (
+                    <label
+                      htmlFor={`intake-${question.name}`}
+                      className="block text-sm font-medium"
+                    >
+                      <span className="mr-1.5 tabular-nums text-muted-foreground">
+                        {sectionIndex + 1}.{questionIndex + 1}
+                      </span>
+                      {question.label}
+                      {question.required ? (
+                        <span className="ml-1.5 text-2xs text-muted-foreground">
+                          required
+                        </span>
+                      ) : null}
+                    </label>
+                  )}
+                  {question.help_text ? (
+                    <p className="text-xs text-muted-foreground">
+                      {question.help_text}
+                    </p>
+                  ) : null}
+                  {control(question)}
+                  {errors[question.name] ? (
+                    <p
+                      id={errorId(question.name)}
+                      className="flex items-start gap-1 text-xs text-destructive"
+                    >
+                      <span aria-hidden>&#9888;</span>
+                      <span>{errors[question.name]}</span>
+                    </p>
+                  ) : null}
+                </Wrapper>
+              );
+            })}
+          </CardBody>
+        </Card>
+      ))}
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <Button type="submit" variant="primary">
+          Review your request
+        </Button>
+        <Button
+          type="button"
+          variant="default"
+          onClick={() => router.push("/portal")}
+        >
+          Cancel
+        </Button>
+        {formError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {formError}
+          </p>
+        ) : null}
+      </div>
+    </form>
+  );
+}

@@ -15,12 +15,15 @@ from datetime import date
 from typing import Any
 
 from app.core.errors import Refused
+from app.domain import template_fields
 from app.services import placeholders
 from app.services.checks import CheckResult, run_all
 from app.services.checks import Clause as CheckClause
 from app.services.hashing import content_hash
+from app.services.merge_fields import parse_amount
 
 VARIABLE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 FIXED_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
@@ -63,9 +66,12 @@ def _coerce(value: Any, declared_type: str) -> Any:
     if value is None:
         return None
     if declared_type == "date" and isinstance(value, str):
-        return date.fromisoformat(value)
-    if declared_type == "number":
-        return float(value)
+        return date.fromisoformat(value.strip()[:10])
+    if declared_type in ("number", "currency", "money"):
+        amount = parse_amount(value)
+        if amount is None:
+            raise ValueError(value)
+        return amount
     if declared_type == "boolean":
         return bool(value)
     return value
@@ -77,47 +83,80 @@ def _format(value: Any, declared_type: str, fmt: str | None) -> str:
         return ""
     if declared_type == "date":
         parsed = value if isinstance(value, date) else date.fromisoformat(str(value))
-        return parsed.strftime(fmt or "%d %B %Y")
-    if declared_type == "number":
-        return f"{float(value):,.2f}"
-    if declared_type == "currency":
-        return f"{float(value):,.2f}"
+        return parsed.strftime(fmt) if fmt else f"{parsed.day} {parsed:%B %Y}"
+    if declared_type in ("number", "currency", "money"):
+        return f"{value:,.2f}"
     return str(value)
+
+INVALID = {
+    "date": "is not a date. Use the format 2026-12-04.",
+    "number": "is not an amount. Use digits, for example 1500000.",
+    "currency": "is not an amount. Use digits, for example 1500000.",
+    "money": "is not an amount. Use digits, for example 1500000.",
+    "email": "is not an email address.",
+}
 
 def validate_variables(
     declared: list[dict], supplied: dict[str, Any]
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[str], set[str]]:
     """Resolve declared variables against supplied facts.
 
     Generation fails safely and reports the missing variable rather than
-    emitting a placeholder into a document (LOP-M03-US-04).
+    emitting a placeholder into a document (LOP-M03-US-04). An optional field
+    with no value follows its omission rule: it reads "Not applicable", or its
+    name is returned so the paragraph holding it is removed.
     """
     resolved: dict[str, Any] = {}
     missing: list[str] = []
+    removed: set[str] = set()
 
     for declaration in declared:
         name = declaration["name"]
+        label = declaration.get("label", name)
         declared_type = declaration.get("type", "string")
         raw = supplied.get(name, declaration.get("default"))
-        if raw in (None, ""):
-            if declaration.get("mandatory", True):
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            omit = declaration.get("omit")
+            if omit == "remove":
+                removed.add(name)
+            elif omit == "not_applicable":
+                resolved[name] = template_fields.NOT_APPLICABLE
+                continue
+            elif declaration.get("mandatory", True):
                 missing.append(
-                    f"{declaration.get('label', name)} is required by this template "
-                    f"and is not present on the matter record."
+                    f"{label} is required by this template and has no value. "
+                    f"Enter it or add it to the record it comes from."
                 )
-            resolved[name] = None
+            resolved[name] = ""
             continue
 
-        value = _coerce(raw, declared_type)
+        try:
+            value = _coerce(raw, declared_type)
+        except (TypeError, ValueError):
+            missing.append(f"{label} {INVALID.get(declared_type, 'is not valid.')}")
+            resolved[name] = ""
+            continue
+        if declared_type == "email" and not EMAIL.fullmatch(str(raw).strip()):
+            missing.append(f"{label} {INVALID['email']}")
         pattern = declaration.get("pattern")
         if pattern and not re.fullmatch(pattern, str(raw)):
             missing.append(
-                f"{declaration.get('label', name)} does not satisfy the validation rule "
-                f"declared by the template."
+                f"{label} does not satisfy the validation rule declared by the template."
             )
         resolved[name] = _format(value, declared_type, declaration.get("format"))
 
-    return resolved, missing
+    return resolved, missing, removed
+
+def omit_paragraphs(text: str, removed: set[str]) -> str:
+    """Drop each paragraph that holds a field whose omission rule removes it."""
+    if not removed or not text:
+        return text
+    kept = [
+        paragraph
+        for paragraph in text.split("\n\n")
+        if not any(name in removed for name in VARIABLE.findall(paragraph))
+    ]
+    return "\n\n".join(kept)
 
 def evaluate_condition(expression: str | None, facts: dict[str, Any]) -> bool:
     """Evaluate a template section condition.
@@ -159,7 +198,7 @@ def generate(
     ``clause_texts`` maps a clause reference to its approved record, so the
     assembled document can state where each clause came from.
     """
-    values, missing = validate_variables(declared_variables, facts)
+    values, missing, removed = validate_variables(declared_variables, facts)
     if missing:
         raise Refused(
             "This document cannot be generated from the record as it stands.", missing
@@ -228,7 +267,17 @@ def generate(
             # lambda that closes over a loop variable is a bug waiting for
             # someone to move the call.
             def substitute(text: str, scope: dict = scope) -> str:
-                return VARIABLE.sub(lambda m: str(scope.get(m.group(1), "")), text)
+                return VARIABLE.sub(
+                    lambda m: m.group(0)
+                    if scope.get(m.group(1)) is None
+                    else str(scope[m.group(1)]),
+                    text,
+                )
+
+            kept_text = omit_paragraphs(raw_text, removed)
+            if raw_text.strip() and not kept_text.strip():
+                continue
+            raw_text = kept_text
 
             raw_heading = section.get("heading", "")
 
@@ -240,8 +289,11 @@ def generate(
                 # a name against a line before anyone has agreed to stand
                 # behind it. Filling one party's line with the other party's
                 # signatory is what happened the first time this was tried.
-                rendered = raw_text
-                heading = raw_heading
+                # Named placeholders are the exception: {{entity_signatory_name}}
+                # says which party it belongs to, so it is filled by name and
+                # only the bracket blanks are left for signing.
+                rendered = substitute(raw_text)
+                heading = substitute(raw_heading)
                 provenance = "signature_block"
             else:
                 rendered, unfilled = placeholders.resolve(
@@ -278,6 +330,16 @@ def generate(
                 f"{item['label']}: {item['remedy']}"
                 for item in placeholders.diagnose(sorted(unresolved))
             ],
+        )
+
+    leftover = [
+        f"{block.number} {block.heading}".strip() + f": {match.group(0)} was never filled."
+        for block in blocks
+        for match in VARIABLE.finditer(f"{block.heading}\n{block.text}")
+    ]
+    if leftover:
+        raise Refused(
+            "This document still has placeholders the template did not declare.", leftover
         )
 
     checks = run_all(

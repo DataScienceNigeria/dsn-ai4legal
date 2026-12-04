@@ -63,6 +63,7 @@ class AttachmentOut(ApiModel):
     content_type: str
     size_bytes: int
     scan_status: str
+    purpose: str | None = None
     created_at: datetime
 
 
@@ -89,6 +90,11 @@ class RequestOut(ApiModel):
     acknowledged_at: datetime | None
     created_at: datetime
     answers: dict[str, Any]
+    requester_department: str | None = None
+    urgent: bool = False
+    urgency_reason: str | None = None
+    counterparty_deadline: date | None = None
+    guided: bool = False
     attachments: list[AttachmentOut] = Field(default_factory=list)
 
 
@@ -175,6 +181,7 @@ class RequestAnswer(BaseModel):
     name: str
     label: str
     value: str
+    number: str | None = None
 
 
 class AttachmentBrief(BaseModel):
@@ -183,6 +190,28 @@ class AttachmentBrief(BaseModel):
     content_type: str
     size_bytes: int
     scan_status: str
+    purpose: str | None = None
+
+
+class AnswerSection(BaseModel):
+    key: str
+    number: str | None = None
+    title: str
+    answers: list[RequestAnswer] = Field(default_factory=list)
+
+
+class RouteSuggestion(BaseModel):
+    agreement_type: str
+    label: str
+
+
+class ProposedRoute(BaseModel):
+    template: str | None = None
+    template_candidates: list[str] = Field(default_factory=list)
+    agreement_type: str
+    agreement_label: str
+    also_consider: list[RouteSuggestion] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
 
 
 class RequestDetail(BaseModel):
@@ -196,6 +225,10 @@ class RequestDetail(BaseModel):
     purpose: str | None = None
     requester_name: str | None = None
     requester_email: str | None = None
+    requester_department: str | None = None
+    urgent: bool = False
+    urgency_reason: str | None = None
+    counterparty_deadline: date | None = None
     proposed_counterparty: str | None = None
     required_date: date | None = None
     value_amount: float | None = None
@@ -207,6 +240,9 @@ class RequestDetail(BaseModel):
     status: str
     submitted_at: datetime
     answers: list[RequestAnswer] = Field(default_factory=list)
+    sections: list[AnswerSection] = Field(default_factory=list)
+    original_sections: list[AnswerSection] = Field(default_factory=list)
+    proposed_route: ProposedRoute | None = None
     attachments: list[AttachmentBrief] = Field(default_factory=list)
 
 

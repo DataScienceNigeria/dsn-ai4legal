@@ -34,6 +34,7 @@ from app.db.models.matter import DecisionRecord, Matter, MatterTransition
 from app.db.models.organisation import Organisation, User, UserEntity
 from app.db.models.platform import Connector, MemoryChunk, RetentionPolicy
 from app.db.session import owner_session
+from app.domain import intake_form
 from app.domain.enums import (
     AssessmentStage,
     AssessmentType,
@@ -358,7 +359,7 @@ def seed_request_types(session) -> dict[str, RequestType]:
             "mandatory_fields": ["counterparty", "purpose", "required_date"],
         },
         {
-            "code": "something_else",
+            "code": "something_else_legacy",
             "business_label": "Something else",
             "description": "Describe it in your own words and Legal will route it.",
             "agreement_type": "unknown",
@@ -382,6 +383,10 @@ def seed_request_types(session) -> dict[str, RequestType]:
             "mandatory_fields": ["purpose"],
         },
     ]
+
+    for definition in definitions:
+        definition["active"] = False
+    definitions.extend(intake_form.request_type_rows())
 
     types: dict[str, RequestType] = {}
     for definition in definitions:

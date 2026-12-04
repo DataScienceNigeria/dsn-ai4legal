@@ -76,6 +76,19 @@ class ValidationFailed(PlatformError):
         super().__init__(detail, status.HTTP_422_UNPROCESSABLE_ENTITY, field_errors)
 
 
+class TemplateRejected(ValidationFailed):
+    """A template upload refused by its placeholder check, one row per problem."""
+
+    def __init__(self, detail: str, problems: list[dict]):
+        super().__init__(detail, {"file": detail})
+        self.problems = problems
+
+    def payload(self) -> dict:
+        body = super().payload()
+        body["problems"] = self.problems
+        return body
+
+
 class Conflict(PlatformError):
     code = "conflict"
 

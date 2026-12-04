@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 
-from fastapi import APIRouter, File, Request, Response, UploadFile
-from sqlalchemy import select
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
+from sqlalchemy import select, union
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, client_ip
 from app.core.errors import NotFound, ValidationFailed
-from app.db.models.contract import Approval
+from app.db.models.contract import Approval, Contract
+from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
 from app.db.models.intake import Attachment, RequestType
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
-from app.domain import brief
+from app.domain import brief, intake_form
 from app.domain.enums import ApprovalDecision, MatterState, Role
 from app.schemas.intake import (
     AttachmentOut,
@@ -35,9 +37,7 @@ from app.schemas.intake import (
 from app.services import notifications, sequences, storage
 from app.services.hashing import file_hash
 
-DOCX_MEDIA_TYPE = (
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-)
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 REQUEST_NOT_FOUND = "That request was not found."
 
@@ -84,14 +84,64 @@ def brief_sections(principal: CurrentUser) -> list[dict]:
     return [dict(section) for section in brief.SECTIONS]
 
 
+@router.get("/form")
+def intake_definition(principal: CurrentUser) -> dict:
+    """The guided intake: its sections, questions, options and conditions.
+
+    The form renders from this and the server validates against it, so the two
+    cannot drift.
+    """
+    return intake_form.definition()
+
+
+def _known_counterparty_ids(entity: str):
+    return union(
+        select(Contract.counterparty_id).where(
+            Contract.entity == entity, Contract.counterparty_id.is_not(None)
+        ),
+        select(Matter.counterparty_id).where(
+            Matter.entity == entity, Matter.counterparty_id.is_not(None)
+        ),
+    )
+
+
+@router.get("/counterparty-names")
+def counterparty_names(
+    db: Db,
+    principal: CurrentUser,
+    entity: str,
+    search: Annotated[str, Query(max_length=100)] = "",
+) -> list[dict]:
+    """Names of counterparties the organisation has worked with, for a requester
+    to pick from. Names only: addresses, risk and contract data stay with Legal."""
+    if not principal.in_entity(entity):
+        raise NotFound("That entity is not available to you.")
+    stmt = select(Counterparty.id, Counterparty.legal_name).where(
+        Counterparty.merged_into_id.is_(None),
+        Counterparty.id.in_(_known_counterparty_ids(entity)),
+    )
+    if search.strip():
+        stmt = stmt.where(Counterparty.legal_name.ilike(f"%{search.strip()}%"))
+    rows = db.execute(stmt.order_by(Counterparty.legal_name).limit(50)).all()
+    return [{"id": str(row.id), "legal_name": row.legal_name} for row in rows]
+
+
 @router.get("/types", response_model=list[RequestTypeOut])
-def list_request_types(db: Db, principal: CurrentUser) -> list[RequestType]:
+def list_request_types(
+    db: Db,
+    principal: CurrentUser,
+    retired: Annotated[str | None, Query(max_length=64)] = None,
+) -> list[RequestType]:
     """Request types in business language, so a requester need not know legal
-    categories (LOP-M01-US-01)."""
+    categories (LOP-M01-US-01). ``retired`` adds one retired type by code, so a
+    request raised on it before the guided intake can still be answered."""
+    shown = RequestType.active.is_(True)
+    if retired:
+        shown = shown | (RequestType.code == retired)
     return list(
         db.execute(
             select(RequestType)
-            .where(RequestType.active.is_(True))
+            .where(shown)
             .order_by(RequestType.sort_order, RequestType.business_label)
         ).scalars()
     )
@@ -160,61 +210,233 @@ def number_problem(value: object) -> str | None:
     return None
 
 
-@router.post("", response_model=RequestOut, status_code=201)
-def create_request(
-    payload: RequestCreate,
+MAX_INTAKE_FILES = 20
+
+Uploads = Annotated[list[UploadFile] | None, File()]
+
+
+def _read_answers(raw: str) -> dict:
+    try:
+        answers = json.loads(raw)
+    except ValueError:
+        answers = None
+    if not isinstance(answers, dict):
+        raise ValidationFailed(
+            "The answers could not be read.", {"answers": "Send the answers as a JSON object."}
+        )
+    return answers
+
+
+def _check_files(uploads: dict[str, list[UploadFile]]) -> tuple[dict, dict[str, str]]:
+    """Every file checked before any is stored, with each problem named."""
+    accepted: dict[str, list[tuple[str, str, bytes]]] = {}
+    errors: dict[str, str] = {}
+    if sum(len(files) for files in uploads.values()) > MAX_INTAKE_FILES:
+        errors["supporting_documents"] = f"Attach at most {MAX_INTAKE_FILES} files in total."
+        return accepted, errors
+    for name, files in uploads.items():
+        problems = []
+        for upload in files:
+            data = upload.file.read()
+            filename = upload.filename or ""
+            content_type = upload.content_type or "application/octet-stream"
+            try:
+                storage.validate_upload(filename, content_type, data)
+            except ValidationFailed as exc:
+                problems.append(f"{filename or 'A file'}: {' '.join(exc.field_errors.values())}")
+                continue
+            accepted.setdefault(name, []).append((filename, content_type, data))
+        if problems:
+            errors[name] = " ".join(problems)
+    return accepted, errors
+
+
+def _scan_files(accepted: dict, principal, entity: str, reference: str) -> None:
+    refused: dict[str, list[str]] = {}
+    for name, files in accepted.items():
+        for filename, _, data in files:
+            clean, detail = storage.scan_upload(data)
+            if clean:
+                continue
+            audit.record_refusal(
+                action="upload_quarantined",
+                object_type="request",
+                object_id=reference,
+                actor_id=principal.user_id,
+                actor_label=principal.name,
+                entity=entity,
+                detail=detail,
+            )
+            refused.setdefault(name, []).append(filename)
+    if refused:
+        raise ValidationFailed(
+            "A file was refused by the scan and nothing was stored.",
+            {name: f"Refused: {', '.join(files)}." for name, files in refused.items()},
+        )
+
+
+def _store_files(db, record: RequestRecord, accepted: dict, principal) -> None:
+    for name, files in accepted.items():
+        for filename, content_type, data in files:
+            key = storage.upload_key(f"requests/{record.reference}", filename)
+            storage.store.put(key, data, content_type)
+            db.add(
+                Attachment(
+                    request_id=record.id,
+                    filename=storage.sanitize_filename(filename, "attachment"),
+                    content_type=content_type,
+                    size_bytes=len(data),
+                    storage_key=key,
+                    content_hash=file_hash(data),
+                    scan_status="clean",
+                    purpose=name,
+                    uploaded_by_id=uuid.UUID(principal.user_id),
+                )
+            )
+    db.flush()
+
+
+def _counterparty_problem(db, entity: str, value: str | None) -> str | None:
+    if not value or value == intake_form.NOT_LISTED["value"]:
+        return None
+    try:
+        chosen = uuid.UUID(value)
+    except ValueError:
+        return "Choose a counterparty from the list."
+    known = db.execute(
+        select(Counterparty.id).where(
+            Counterparty.id == chosen,
+            Counterparty.merged_into_id.is_(None),
+            Counterparty.id.in_(_known_counterparty_ids(entity)),
+        )
+    ).first()
+    return None if known else "Choose a counterparty from the list."
+
+
+def _validated_intake(
+    db, principal, request_type: RequestType, entity: str, raw: str, uploads: dict, held: dict
+) -> tuple[dict, dict]:
+    """The clean answers and the files to store, or every problem at once."""
+    answers = _read_answers(raw)
+    accepted, errors = _check_files(uploads)
+    counts = {name: held.get(name, 0) + len(files) for name, files in uploads.items()}
+    counts.update({name: n for name, n in held.items() if name not in counts})
+    clean, answer_errors = intake_form.validate(request_type.code, answers, counts, date.today())
+    errors = {**answer_errors, **errors}
+    problem = _counterparty_problem(db, entity, clean.get("existing_counterparty"))
+    if problem:
+        errors["existing_counterparty"] = problem
+    if errors:
+        raise ValidationFailed(
+            "This request cannot be submitted until the highlighted answers are fixed.", errors
+        )
+    return clean, accepted
+
+
+def _apply_answers(record: RequestRecord, request_type: RequestType, clean: dict) -> None:
+    def yes(name: str) -> bool:
+        return clean.get(name) == intake_form.YES
+
+    def as_date(name: str) -> date | None:
+        return date.fromisoformat(clean[name]) if clean.get(name) else None
+
+    chosen = clean.get("existing_counterparty")
+    value = clean.get("contract_value")
+    record.subject = clean["project_name"]
+    record.purpose = clean["agreement_purpose"]
+    record.proposed_counterparty = clean["counterparty_legal_name"]
+    record.counterparty_id = (
+        uuid.UUID(chosen) if chosen and chosen != intake_form.NOT_LISTED["value"] else None
+    )
+    record.required_date = as_date("legal_completion_date")
+    record.value_amount = (
+        Decimal(value) if value and value != intake_form.NOT_YET_KNOWN["value"] else None
+    )
+    record.value_currency = clean.get("contract_currency") or "NGN"
+    record.personal_data = yes("personal_data_access")
+    record.special_category_data = bool(
+        set(clean.get("data_types") or []) & intake_form.SPECIAL_CATEGORY_DATA
+    )
+    record.third_party_confidential = yes("confidential_info")
+    record.leaves_nigeria = yes("outside_nigeria")
+    record.privacy_flag = any(
+        [
+            record.personal_data,
+            record.special_category_data,
+            record.third_party_confidential,
+            record.leaves_nigeria,
+        ]
+    )
+    record.requester_department = clean["department"]
+    record.urgent = yes("urgent")
+    record.urgency_reason = clean.get("urgency_reason")
+    record.counterparty_deadline = as_date("counterparty_deadline")
+    record.answers = clean
+    record.proposed_route = intake_form.propose_route(
+        request_type.code, request_type.agreement_type, clean, record.entity
+    )
+
+
+@router.post("/intake", response_model=RequestOut, status_code=201)
+def submit_intake(
     db: Db,
     principal: CurrentUser,
     http_request: Request,
+    request_type_code: Annotated[str, Form(max_length=64)],
+    entity: Annotated[str, Form(max_length=3)],
+    answers: Annotated[str, Form(max_length=200_000)],
+    counterparty_draft: Uploads = None,
+    supporting_documents: Uploads = None,
 ) -> RequestRecord:
-    request_type = db.execute(
-        select(RequestType).where(RequestType.code == payload.request_type_code)
-    ).scalar_one_or_none()
-    if request_type is None:
-        raise NotFound("That request type is not available.")
+    """The guided intake, answers and documents together in one call.
 
-    if not principal.in_entity(payload.entity):
+    Everything is checked before anything is stored, so a request is never
+    left half made, and a request number exists only for a request that was
+    accepted.
+    """
+    request_type = db.execute(
+        select(RequestType).where(
+            RequestType.code == request_type_code, RequestType.active.is_(True)
+        )
+    ).scalar_one_or_none()
+    if request_type is None or request_type.code not in intake_form.TYPE_CODES:
+        raise NotFound("That request type is not available.")
+    if not principal.in_entity(entity):
         raise NotFound("That entity is not available to you.")
 
-    errors = validate_mandatory(request_type, payload)
-    if errors:
-        raise ValidationFailed(
-            "This request cannot be submitted while required information is missing.",
-            errors,
-        )
-
-    privacy_flag = any(
-        [
-            payload.personal_data,
-            payload.special_category_data,
-            payload.third_party_confidential,
-            payload.leaves_nigeria,
-        ]
-    )
+    uploads = {
+        "counterparty_draft": counterparty_draft or [],
+        "supporting_documents": supporting_documents or [],
+    }
+    clean, accepted = _validated_intake(db, principal, request_type, entity, answers, uploads, {})
+    _scan_files(accepted, principal, entity, "new request")
 
     record = RequestRecord(
         reference=sequences.new_request_reference(db),
-        entity=payload.entity,
+        entity=entity,
         request_type_id=request_type.id,
         requester_id=uuid.UUID(principal.user_id),
-        subject=payload.subject,
-        purpose=payload.purpose,
-        proposed_counterparty=payload.proposed_counterparty,
-        counterparty_id=payload.counterparty_id,
-        required_date=payload.required_date,
-        value_amount=payload.value_amount,
-        value_currency=payload.value_currency,
-        personal_data=payload.personal_data,
-        special_category_data=payload.special_category_data,
-        third_party_confidential=payload.third_party_confidential,
-        leaves_nigeria=payload.leaves_nigeria,
-        privacy_flag=privacy_flag,
-        answers=payload.answers,
         status=MatterState.SUBMITTED.value,
         acknowledged_at=datetime.now(UTC),
     )
+    _apply_answers(record, request_type, clean)
+    record.original_answers = clean
     db.add(record)
     db.flush()
+    _store_files(db, record, accepted, principal)
+    privacy_flag = record.privacy_flag
+
+    if record.urgent:
+        notifications.raise_for_role(
+            db,
+            role=Role.COUNSEL.value,
+            entity=record.entity,
+            kind="urgent_request",
+            title=f"Urgent request {record.reference}",
+            body=f"{principal.name} marked {record.subject} as urgent: {record.urgency_reason}",
+            href="/workspace/triage",
+            reference=record.reference,
+        )
 
     notifications.notify(
         db,
@@ -284,6 +506,11 @@ def resubmit_request(
             {"status": "Only a request returned to you for information can be edited."},
         )
 
+    if record.original_answers is not None:
+        raise ValidationFailed(
+            "This request was raised through the guided intake.",
+            {"status": "Update it through the guided intake form."},
+        )
     request_type = db.get(RequestType, record.request_type_id)
     if request_type is None or payload.request_type_code != request_type.code:
         raise ValidationFailed(
@@ -325,6 +552,86 @@ def resubmit_request(
     )
     record.answers = payload.answers
     record.status = MatterState.IN_TRIAGE.value
+
+    notifications.raise_for_role(
+        db,
+        role=Role.COUNSEL.value,
+        entity=record.entity,
+        kind="request_resubmitted",
+        title=f"{record.reference} resubmitted",
+        body=f"{principal.name} answered the request for information on {record.subject}.",
+        href="/workspace/triage",
+        reference=record.reference,
+    )
+    audit.record(
+        db,
+        action="request_resubmitted",
+        object_type="request",
+        object_id=record.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=record.entity,
+        before_state=before,
+        after_state={
+            "status": record.status,
+            "subject": record.subject,
+            "answers": record.answers,
+            "privacy_flag": record.privacy_flag,
+        },
+        ip_address=client_ip(http_request),
+        session_id=principal.session_id,
+    )
+    db.flush()
+    return record
+
+
+@router.put("/{request_id}/intake", response_model=RequestOut)
+def resubmit_intake(
+    request_id: uuid.UUID,
+    db: Db,
+    principal: CurrentUser,
+    http_request: Request,
+    answers: Annotated[str, Form(max_length=200_000)],
+    counterparty_draft: Uploads = None,
+    supporting_documents: Uploads = None,
+) -> RequestRecord:
+    """The requester answers what Legal asked for and sends a guided request back.
+
+    The answers as first submitted stay in ``original_answers``; only the
+    working answers change. Files already attached still count.
+    """
+    record = db.get(RequestRecord, request_id)
+    if record is None or str(record.requester_id) != principal.user_id:
+        raise NotFound(REQUEST_NOT_FOUND)
+    if record.status != MatterState.RETURNED_FOR_INFORMATION.value:
+        raise ValidationFailed(
+            "This request is with Legal and cannot be changed from here.",
+            {"status": "Only a request returned to you for information can be edited."},
+        )
+    if record.original_answers is None:
+        raise ValidationFailed(
+            "This request predates the guided intake.",
+            {"status": "Update it through the earlier form."},
+        )
+    request_type = db.get(RequestType, record.request_type_id)
+
+    held: dict[str, int] = {}
+    for attachment in record.attachments:
+        if attachment.purpose:
+            held[attachment.purpose] = held.get(attachment.purpose, 0) + 1
+    uploads = {
+        "counterparty_draft": counterparty_draft or [],
+        "supporting_documents": supporting_documents or [],
+    }
+    clean, accepted = _validated_intake(
+        db, principal, request_type, record.entity, answers, uploads, held
+    )
+    _scan_files(accepted, principal, record.entity, record.reference)
+
+    before = {"subject": record.subject, "answers": record.answers}
+    _apply_answers(record, request_type, clean)
+    record.status = MatterState.IN_TRIAGE.value
+    _store_files(db, record, accepted, principal)
 
     notifications.raise_for_role(
         db,
@@ -485,17 +792,13 @@ def get_request(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Reques
     if record is None:
         raise NotFound(REQUEST_NOT_FOUND)
     owns_it = str(record.requester_id) == principal.user_id
-    if not owns_it and not principal.has_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN
-    ):
+    if not owns_it and not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN):
         raise NotFound(REQUEST_NOT_FOUND)
     return record
 
 
 @router.get("/{request_id}/status")
-def request_status(
-    request_id: uuid.UUID, db: Db, principal: CurrentUser
-) -> RequestStatusOut:
+def request_status(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> RequestStatusOut:
     record = get_request(request_id, db, principal)
     return _status_for(db, record)
 
@@ -510,9 +813,7 @@ def _draft_waiting_on(db, principal, record: RequestRecord) -> AwaitingConfirmat
     only by the person it is waiting on. Legal reads the same document from the
     matter, where it belongs to them.
     """
-    matter = db.execute(
-        select(Matter).where(Matter.request_id == record.id)
-    ).scalar_one_or_none()
+    matter = db.execute(select(Matter).where(Matter.request_id == record.id)).scalar_one_or_none()
 
     waiting = _pending_confirmation(db, record, matter)
     if waiting is None or str(record.requester_id) != principal.user_id:
@@ -531,16 +832,20 @@ def _pending_confirmation(db, record: RequestRecord, matter) -> AwaitingConfirma
     if matter is None:
         return None
 
-    approval = db.execute(
-        select(Approval)
-        .where(
-            Approval.matter_id == matter.id,
-            Approval.approver_id == record.requester_id,
-            Approval.decision == ApprovalDecision.PENDING.value,
-            Approval.invalidated_by_event.is_(None),
+    approval = (
+        db.execute(
+            select(Approval)
+            .where(
+                Approval.matter_id == matter.id,
+                Approval.approver_id == record.requester_id,
+                Approval.decision == ApprovalDecision.PENDING.value,
+                Approval.invalidated_by_event.is_(None),
+            )
+            .order_by(Approval.step_index)
         )
-        .order_by(Approval.step_index)
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if approval is None or approval.document_id is None:
         return None
 
@@ -665,9 +970,7 @@ def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respons
 
 
 def _status_for(db, record: RequestRecord) -> RequestStatusOut:
-    matter = db.execute(
-        select(Matter).where(Matter.request_id == record.id)
-    ).scalar_one_or_none()
+    matter = db.execute(select(Matter).where(Matter.request_id == record.id)).scalar_one_or_none()
 
     current_status = matter.status if matter else record.status
     request_type = db.get(RequestType, record.request_type_id)

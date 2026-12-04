@@ -2,9 +2,17 @@
 
 import * as React from "react";
 
-import { Button, Card, CardBody, CardHeader, Notice, Pill, Refusal } from "@/components/ui";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  Notice,
+  Pill,
+  Refusal,
+} from "@/components/ui";
 import { upload } from "@/lib/api";
-import { useAction } from "@/lib/hooks";
+import { useAction, useApi } from "@/lib/hooks";
 
 type Attached = { name: string; size: number };
 
@@ -18,8 +26,18 @@ function kilobytes(size: number): string {
   so the refusal is shown here as a refusal.
 */
 export function Attachments({ requestId }: Readonly<{ requestId: string }>) {
+  const stored = useApi<{
+    attachments: { filename: string; size_bytes: number }[];
+  }>(`/requests/${requestId}`);
   const [attached, setAttached] = React.useState<Attached[]>([]);
   const [justStored, setJustStored] = React.useState<Attached | null>(null);
+
+  React.useEffect(() => {
+    const files = stored.data?.attachments ?? [];
+    setAttached(
+      files.map((file) => ({ name: file.filename, size: file.size_bytes })),
+    );
+  }, [stored.data]);
   const input = React.useRef<HTMLInputElement>(null);
 
   const send = useAction(async (file: File) => {
@@ -46,7 +64,12 @@ export function Attachments({ requestId }: Readonly<{ requestId: string }>) {
                 event.target.value = "";
               }}
             />
-            <Button variant="primary" disabled={send.busy} loading={send.busy} onClick={() => input.current?.click()}>
+            <Button
+              variant="primary"
+              disabled={send.busy}
+              loading={send.busy}
+              onClick={() => input.current?.click()}
+            >
               {send.busy ? "Uploading" : "Attach a file"}
             </Button>
           </>
@@ -63,15 +86,16 @@ export function Attachments({ requestId }: Readonly<{ requestId: string }>) {
 
         {justStored ? (
           <Notice tone="good" title={`${justStored.name} is attached`}>
-            {kilobytes(justStored.size)}, scanned and stored under object lock. Legal can see it
-            now. Attach another if you have one, or you are done here.
+            {kilobytes(justStored.size)}, scanned and stored under object lock.
+            Legal can see it now. Attach another if you have one, or you are
+            done here.
           </Notice>
         ) : null}
 
         {attached.length === 0 ? (
           <Notice tone="info" title="Nothing attached yet">
-            Files are scanned and stored under object lock. Once attached, a file cannot be
-            quietly replaced, only superseded.
+            Files are scanned and stored under object lock. Once attached, a
+            file cannot be quietly replaced, only superseded.
           </Notice>
         ) : (
           <ul className="space-y-1.5">

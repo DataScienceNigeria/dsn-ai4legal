@@ -35,6 +35,7 @@ class RequestType(UUIDPrimaryKey, Timestamped, Base):
     drafting_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     tier_1_auto_issue: Mapped[bool] = mapped_column(Boolean, default=False)
 
+
 class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     """A request remains a request until Legal accepts it (PRD section 7.1)."""
 
@@ -64,6 +65,14 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     privacy_flag: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
     answers: Mapped[dict] = mapped_column(JSONB, default=dict)
+    original_answers: Mapped[dict | None] = mapped_column(JSONB)
+    """The answers exactly as first submitted. Never rewritten, so a resubmission
+    after a request for information cannot erase what was originally said."""
+    requester_department: Mapped[str | None] = mapped_column(String(255))
+    urgent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    urgency_reason: Mapped[str | None] = mapped_column(Text)
+    counterparty_deadline: Mapped[date | None] = mapped_column(Date)
+    proposed_route: Mapped[dict | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(
         String(40), default=MatterState.SUBMITTED.value, nullable=False, index=True
     )
@@ -77,9 +86,15 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     request_type: Mapped[RequestType] = relationship()
+
+    @property
+    def guided(self) -> bool:
+        return self.original_answers is not None
+
     attachments: Mapped[list["Attachment"]] = relationship(
         back_populates="request", cascade="all, delete-orphan"
     )
+
 
 class Attachment(UUIDPrimaryKey, Timestamped, Base):
     """Supporting documents, virus scanned before storage (PRD LOP-M01-US-04)."""
@@ -105,6 +120,8 @@ class Attachment(UUIDPrimaryKey, Timestamped, Base):
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     scan_status: Mapped[str] = mapped_column(String(24), default="clean")
+    purpose: Mapped[str | None] = mapped_column(String(48))
+    """Which intake question the file answers, such as ``counterparty_draft``."""
     uploaded_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
     )

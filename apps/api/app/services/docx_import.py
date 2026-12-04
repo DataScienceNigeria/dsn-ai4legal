@@ -106,6 +106,23 @@ class NotADocx(ValueError):
     """The upload is not a readable Word file."""
 
 
+DECLARATION = re.compile(rb"<!\s*(?:doctype|entity)", re.IGNORECASE)
+
+
+def refuse_declarations(xml: bytes) -> None:
+    """Refuse a part that declares a document type or entity anywhere in it.
+
+    Word never writes one, and without a DTD the parser has no entity to
+    expand or fetch. The whole part is scanned: a prolog padded with comments
+    pushes a declaration past any fixed-length prefix.
+    """
+    if DECLARATION.search(xml):
+        raise NotADocx(
+            "That file declares an XML document type or entity. A Word template does not, "
+            "and it has not been parsed."
+        )
+
+
 def read_paragraphs(data: bytes) -> list[Paragraph]:
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
@@ -127,12 +144,7 @@ def read_paragraphs(data: bytes) -> list[Paragraph]:
             "That file could not be read as a Word document. Save it as .docx and try again."
         ) from exc
 
-    lowered = xml[:4096].lower()
-    if b"<!doctype" in lowered or b"<!entity" in lowered:
-        raise NotADocx(
-            "That file declares an XML document type or entity. A Word template does not, "
-            "and it has not been parsed."
-        )
+    refuse_declarations(xml)
 
     try:
         root = ElementTree.fromstring(xml)
@@ -160,8 +172,25 @@ def read_paragraphs(data: bytes) -> list[Paragraph]:
     return paragraphs
 
 
+def paragraph_text(node) -> str:
+    """The paragraph's text with its line breaks and tabs kept.
+
+    A notice block written as "Attention: ...", "Address: ..." on separate lines
+    of one paragraph otherwise reads back as a single run-on line.
+    """
+    parts: list[str] = []
+    for element in node.iter():
+        if element.tag == f"{WORD_NS}t":
+            parts.append(element.text or "")
+        elif element.tag in (f"{WORD_NS}br", f"{WORD_NS}cr"):
+            parts.append("\n")
+        elif element.tag == f"{WORD_NS}tab":
+            parts.append(" ")
+    return "\n".join(line.strip() for line in "".join(parts).split("\n")).strip()
+
+
 def _paragraph(node, index: int) -> Paragraph | None:
-    text = "".join(run.text or "" for run in node.iter(f"{WORD_NS}t")).strip()
+    text = paragraph_text(node)
     if not text:
         return None
     style_node = node.find(f"{WORD_NS}pPr/{WORD_NS}pStyle")

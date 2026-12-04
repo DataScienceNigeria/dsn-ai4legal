@@ -16,7 +16,7 @@ from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFa
 from app.db.models.contract import Approval, SignatureRequest
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document, ReviewFinding
-from app.db.models.intake import Attachment, RequestType
+from app.db.models.intake import Attachment, Request, RequestType
 from app.db.models.library import ClauseVersion, Template, TemplateVersion
 from app.db.models.matter import Matter, MatterTransition
 from app.db.models.organisation import Organisation
@@ -40,7 +40,7 @@ from app.schemas.matters import (
     RoundSummary,
 )
 from app.services import approvals as approval_service
-from app.services import autoissue, docx_comments, docx_import, memory, storage
+from app.services import autoissue, docx_comments, docx_import, memory, merge_fields, storage
 from app.services import checks as check_service
 from app.services.generation import generate, render_docx, validate_variables
 from app.services.hashing import file_hash
@@ -329,6 +329,55 @@ def adopt_attachment_as_paper(
     return _to_out(document)
 
 
+def _record_values(db, matter: Matter, organisation, counterparty) -> tuple[dict, dict]:
+    request = db.get(Request, matter.request_id) if matter.request_id else None
+    return merge_fields.collect(
+        matter=matter,
+        organisation=organisation,
+        counterparty=counterparty,
+        answers=request.answers if request else None,
+        today=date.today(),
+        address_of=registered_address,
+    )
+
+
+@router.get("/matters/{matter_id}/template-values")
+def template_values(
+    matter_id: uuid.UUID, template_reference: str, db: Db, principal: CurrentUser
+) -> list[dict]:
+    """Each field the template declares, with the value the records give it.
+
+    The generate form asks only for what is left, and shows where every other
+    value comes from so Legal can overwrite one that is wrong.
+    """
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    matter = db.get(Matter, matter_id)
+    if matter is None:
+        raise NotFound("That matter was not found.")
+    access.ensure_matter(db, principal, matter, "That matter was not found.")
+    version = db.execute(
+        select(TemplateVersion).where(TemplateVersion.reference == template_reference)
+    ).scalar_one_or_none()
+    if version is None:
+        raise NotFound("That template version was not found.")
+    organisation = db.execute(
+        select(Organisation).where(Organisation.entity_code == matter.entity)
+    ).scalar_one_or_none()
+    counterparty = (
+        db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
+    )
+    values, sources = _record_values(db, matter, organisation, counterparty)
+    merge_fields.apply(values, sources, {})
+    return [
+        {
+            **item,
+            "value": None if values.get(item["name"]) is None else str(values[item["name"]]),
+            "filled_from": sources.get(item["name"]),
+        }
+        for item in version.variables or []
+    ]
+
+
 @router.post("/documents/generate", status_code=201)
 def generate_document(
     payload: GenerateRequest, db: Db, principal: CurrentUser
@@ -403,10 +452,14 @@ def generate_document(
         **payload.facts,
     }
 
+    merged, sources = _record_values(db, matter, organisation, counterparty)
+    merge_fields.apply(merged, sources, payload.facts)
+    facts.update(merged)
+
     # Every blocker in one answer. Raising at the first group meant a matter
     # with no counterparty never said which template facts were also missing,
     # so it was fixed one refusal at a time.
-    _, missing = validate_variables(
+    _, missing, _ = validate_variables(
         [
             declaration
             for declaration in version.variables or []
@@ -459,6 +512,11 @@ def generate_document(
         template_version_ref=version.reference,
         clause_versions=result.clause_references,
         input_values=result.values,
+        input_sources={
+            name: sources.get(name, "legal")
+            for name, value in result.values.items()
+            if value not in (None, "")
+        },
         blocks=[
             {
                 "key": b.key,

@@ -72,10 +72,18 @@ export type TriageRow = {
   age_hours: number;
   suggested_tier: string;
   required_date: string | null;
+  counterparty_deadline: string | null;
+  urgent: boolean;
+  requester_department: string | null;
   subject: string;
 };
 
-export type RequestAnswer = { name: string; label: string; value: string };
+export type RequestAnswer = {
+  name: string;
+  label: string;
+  value: string;
+  number?: string | null;
+};
 
 export type AttachmentBrief = {
   id: string;
@@ -83,6 +91,23 @@ export type AttachmentBrief = {
   content_type: string;
   size_bytes: number;
   scan_status: string;
+  purpose: string | null;
+};
+
+export type AnswerSection = {
+  key: string;
+  number?: string | null;
+  title: string;
+  answers: RequestAnswer[];
+};
+
+export type ProposedRoute = {
+  template: string | null;
+  template_candidates: string[];
+  agreement_type: string;
+  agreement_label: string;
+  also_consider: { agreement_type: string; label: string }[];
+  reasons: string[];
 };
 
 export type RequestDetail = {
@@ -94,6 +119,10 @@ export type RequestDetail = {
   purpose: string | null;
   requester_name: string | null;
   requester_email: string | null;
+  requester_department: string | null;
+  urgent: boolean;
+  urgency_reason: string | null;
+  counterparty_deadline: string | null;
   proposed_counterparty: string | null;
   required_date: string | null;
   value_amount: number | null;
@@ -105,6 +134,9 @@ export type RequestDetail = {
   status: string;
   submitted_at: string;
   answers: RequestAnswer[];
+  sections: AnswerSection[];
+  original_sections: AnswerSection[];
+  proposed_route: ProposedRoute | null;
   attachments: AttachmentBrief[];
 };
 
@@ -226,7 +258,12 @@ export type Block = {
   novel: boolean;
 };
 
-export type Check = { name: string; passed: boolean; detail: string; items: string[] };
+export type Check = {
+  name: string;
+  passed: boolean;
+  detail: string;
+  items: string[];
+};
 
 export type DocumentRecord = {
   id: string;
@@ -558,7 +595,12 @@ export type Communication = {
   attachments: MailAttachment[];
 };
 
-export type Source = { reference: string; kind: string; detail: string | null; quote: string | null };
+export type Source = {
+  reference: string;
+  kind: string;
+  detail: string | null;
+  quote: string | null;
+};
 
 export type Answer = {
   interaction_id: string;
@@ -668,10 +710,20 @@ export type Assessment = {
   captured: Record<string, unknown>;
   imported_fields: string[];
   imported_from: string | null;
-  risks: { risk: string; likelihood: string; impact: string; control: string }[];
+  risks: {
+    risk: string;
+    likelihood: string;
+    impact: string;
+    control: string;
+  }[];
   controls: { control: string; status: string }[];
   testing_evidence: { test: string; result: string; date: string }[];
-  conditions: { name: string; detail: string; satisfied: boolean; due_date?: string }[];
+  conditions: {
+    name: string;
+    detail: string;
+    satisfied: boolean;
+    due_date?: string;
+  }[];
   residual_risk_decision: string | null;
   residual_risk_reason: string | null;
   residual_risk_owner_id: string | null;
@@ -695,7 +747,12 @@ export type OperationalReport = {
   sla_breaches: number;
   near_breaches: number;
   blocked: number;
-  by_owner: { owner_id: string | null; owner_name: string; open_matters: number; breached: number }[];
+  by_owner: {
+    owner_id: string | null;
+    owner_name: string;
+    open_matters: number;
+    breached: number;
+  }[];
   turnaround_median_hours: number | null;
   obligations_overdue: number;
   reviews_overdue: number;
@@ -747,7 +804,11 @@ export type ExposureReport = {
   deviations_accepted: number;
   by_severity: Record<string, number>;
   by_authority: Record<string, number>;
-  clauses_conceded: { clause_category: string; conceded: number; critical_or_material: number }[];
+  clauses_conceded: {
+    clause_category: string;
+    conceded: number;
+    critical_or_material: number;
+  }[];
   unusual_liability_positions: {
     reference: string;
     agreement_type: string;
@@ -1105,7 +1166,12 @@ export type Closure = {
   settled: number;
   total: number;
   blocking: string[];
-  groups: { key: string; title: string; intent: string; items: ClosureItem[] }[];
+  groups: {
+    key: string;
+    title: string;
+    intent: string;
+    items: ClosureItem[];
+  }[];
 };
 
 export type Term = { key: string; label: string };

@@ -75,14 +75,14 @@ const ENTITY_HINT =
 
 const COUNTERPARTY_PAPER = "their_paper";
 
-export default function NewRequest() {
+export function LegacyRequest() {
   const { code } = useParams<{ code: string }>();
   const router = useRouter();
   const { me, entity, setEntity } = useSession();
   const editing = useSearchParams().get("request");
   const existing = useApi<ExistingRequest>(editing ? `/requests/${editing}` : null);
 
-  const types = useApi<RequestType[]>("/requests/types");
+  const types = useApi<RequestType[]>(`/requests/types?retired=${encodeURIComponent(code)}`);
   const sections = useApi<BriefSection[]>("/requests/brief-sections");
   const type = types.data?.find((item) => item.code === code);
 

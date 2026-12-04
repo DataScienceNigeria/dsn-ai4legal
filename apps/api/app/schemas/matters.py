@@ -161,6 +161,10 @@ class TemplateVariable(BaseModel):
     pattern: str | None = None
     format: str | None = None
     default: Any = None
+    #: Where the value is filled from, named in the field dictionary.
+    source: str | None = None
+    #: The omission rule of an optional field: not_applicable or remove.
+    omit: str | None = None
 
 
 class TemplatePlaceholder(BaseModel):
@@ -190,6 +194,8 @@ class TemplateVersionOut(ApiModel):
     #: Set where this version came from a Word document. It is what makes the
     #: clause candidates extracted at import reachable from the template.
     import_id: UUID | None = None
+    source_url: str | None = None
+    source_filename: str | None = None
     #: Blanks written the way a Word template writes them, [Company Name]
     #: rather than {{company_name}}, derived from the body rather than stored.
     #: An imported template declares no variables, so without this the

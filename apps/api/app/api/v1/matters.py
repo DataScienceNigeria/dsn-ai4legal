@@ -22,7 +22,7 @@ from app.db.models.matter import (
     MatterTransition,
 )
 from app.db.models.organisation import User
-from app.domain import tiering
+from app.domain import intake_form, tiering
 from app.domain.enums import AUTHORITY_MATRIX, AuthorityLevel, MatterState, RiskTier, Role
 from app.domain.sla import ClockSegment, evaluate
 from app.domain.state_machine import (
@@ -73,9 +73,12 @@ def _tier_inputs(record: RequestRecord, counterparty: Counterparty | None) -> ti
         personal_data=record.personal_data,
         special_category_data=record.special_category_data,
         cross_border_transfer=record.leaves_nigeria,
-        deviates_from_template=bool(record.answers.get("their_paper")),
+        deviates_from_template=bool(record.answers.get("their_paper"))
+        or request_type.code == intake_form.COUNTERPARTY_REVIEW
+        or record.answers.get("draft_provided") == intake_form.YES,
         no_approved_position=bool(record.answers.get("no_approved_position")),
-        long_term_or_exclusive=bool(record.answers.get("exclusivity")),
+        long_term_or_exclusive=bool(record.answers.get("exclusivity"))
+        or record.answers.get("exclusive") == intake_form.YES,
     )
 
 
@@ -133,7 +136,11 @@ def triage_queue(
                     [MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value]
                 ),
             )
-            .order_by(RequestRecord.required_date.asc().nulls_last(), RequestRecord.created_at)
+            .order_by(
+                RequestRecord.urgent.desc(),
+                RequestRecord.required_date.asc().nulls_last(),
+                RequestRecord.created_at,
+            )
         ).scalars()
     )
 
@@ -156,6 +163,9 @@ def triage_queue(
                 "age_hours": round(age.total_seconds() / 3600, 1),
                 "suggested_tier": outcome.tier.value,
                 "required_date": record.required_date,
+                "counterparty_deadline": record.counterparty_deadline,
+                "urgent": record.urgent,
+                "requester_department": record.requester_department,
                 "subject": record.subject,
             }
         )
@@ -281,8 +291,25 @@ def _readable(value: object) -> str:
     return str(value)
 
 
+def _guided_sections(db, record: RequestRecord, answers: dict | None) -> list[dict]:
+    if not answers:
+        return []
+    sections = intake_form.answer_sections(record.request_type.code, answers)
+    chosen = answers.get("existing_counterparty")
+    counterparty = None
+    if chosen and chosen != intake_form.NOT_LISTED["value"]:
+        counterparty = db.get(Counterparty, uuid.UUID(chosen))
+    for section in sections:
+        for answer in section["answers"]:
+            if answer["name"] == "existing_counterparty" and counterparty:
+                answer["value"] = counterparty.legal_name
+    return sections
+
+
 def _request_detail(db, record: RequestRecord) -> RequestDetail:
     requester = db.get(User, record.requester_id)
+    sections = _guided_sections(db, record, record.answers if record.guided else None)
+    original = _guided_sections(db, record, record.original_answers)
     return RequestDetail(
         id=record.id,
         reference=record.reference,
@@ -292,6 +319,10 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
         purpose=record.purpose,
         requester_name=requester.name if requester else None,
         requester_email=requester.work_email if requester else None,
+        requester_department=record.requester_department,
+        urgent=record.urgent,
+        urgency_reason=record.urgency_reason,
+        counterparty_deadline=record.counterparty_deadline,
         proposed_counterparty=record.proposed_counterparty,
         required_date=record.required_date,
         value_amount=float(record.value_amount) if record.value_amount is not None else None,
@@ -302,7 +333,10 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
         leaves_nigeria=record.leaves_nigeria,
         status=record.status,
         submitted_at=record.created_at,
-        answers=_answer_labels(record),
+        answers=[] if record.guided else _answer_labels(record),
+        sections=sections,
+        original_sections=original if original != sections else [],
+        proposed_route=record.proposed_route,
         attachments=[
             AttachmentBrief(
                 id=attachment.id,
@@ -310,6 +344,7 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
                 content_type=attachment.content_type,
                 size_bytes=attachment.size_bytes,
                 scan_status=attachment.scan_status,
+                purpose=attachment.purpose,
             )
             for attachment in record.attachments
         ],
@@ -363,9 +398,7 @@ def accept_request(
         if lowering and not tiering.may_lower_tier(
             principal.is_head_of_legal, payload.tier_change_reason
         ):
-            raise Forbidden(
-                "A tier may only be lowered by the legal lead, with a recorded reason."
-            )
+            raise Forbidden("A tier may only be lowered by the legal lead, with a recorded reason.")
         if not payload.tier_change_reason:
             raise ValidationFailed(
                 "A tier change must be recorded with a reason.",

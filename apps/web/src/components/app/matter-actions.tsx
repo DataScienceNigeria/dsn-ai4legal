@@ -38,7 +38,13 @@ import { titleCase } from "@/lib/utils";
 const TIERS = ["tier_1", "tier_2", "tier_3", "tier_4"];
 const LINK_TYPES = ["related", "supersedes", "amends", "parent", "child"];
 
-type Variable = { name: string; label?: string; mandatory?: boolean; type?: string };
+type Variable = {
+  name: string;
+  label?: string;
+  mandatory?: boolean;
+  type?: string;
+  source?: string;
+};
 
 /*
   A template declares the variables it needs. The generator supplies the ones
@@ -167,6 +173,150 @@ function FactFields({
   );
 }
 
+type MergeField = {
+  name: string;
+  label: string;
+  type: string;
+  source: string;
+  mandatory: boolean;
+  omit: string | null;
+  value: string | null;
+  filled_from: string | null;
+};
+
+const FILLED_FROM: Record<string, string> = {
+  organisation: "the entity record",
+  counterparty: "the counterparty record",
+  intake: "the request",
+  matter: "the matter",
+  derived: "calculated",
+};
+
+const OMIT_HINT: Record<string, string> = {
+  not_applicable: "Optional. Left blank, it reads Not applicable.",
+  remove: "Optional. Left blank, the paragraph that holds it is removed.",
+};
+
+const EMAIL_FORMAT = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const AMOUNT_FORMAT = /^\d[\d,]*(\.\d{1,2})?$/;
+
+export function mergeFieldProblems(
+  fields: MergeField[],
+  facts: Record<string, string>,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const field of fields) {
+    if (field.type === "signing") continue;
+    const typed = (facts[field.name] ?? "").trim();
+    const value = typed || (field.value ?? "");
+    if (!value) {
+      if (field.mandatory) errors[field.name] = `Enter the ${field.label.toLowerCase()}.`;
+      continue;
+    }
+    if (typed.length > 5000) errors[field.name] = "Keep this to 5,000 characters.";
+    else if (field.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(value))
+      errors[field.name] = "Choose a date.";
+    else if (field.type === "money" && !AMOUNT_FORMAT.test(value))
+      errors[field.name] = "Use digits, for example 1500000 or 1,500,000.00.";
+    else if (field.type === "email" && !EMAIL_FORMAT.test(value))
+      errors[field.name] = "Enter an email address, for example name@example.com.";
+  }
+  return errors;
+}
+
+function MergeFields({
+  fields,
+  facts,
+  errors,
+  onChange,
+}: Readonly<{
+  fields: MergeField[];
+  facts: Record<string, string>;
+  errors: Record<string, string>;
+  onChange: (name: string, value: string) => void;
+}>) {
+  const editable = fields.filter((field) => field.type !== "signing");
+  const filled = editable.filter((field) => field.value && !(field.name in facts));
+  const asked = editable.filter((field) => !field.value || field.name in facts);
+  const [showFilled, setShowFilled] = React.useState(false);
+
+  const input = (field: MergeField) => {
+    const value = facts[field.name] ?? field.value ?? "";
+    const change = (next: string) => onChange(field.name, next);
+    if (field.type === "long_text")
+      return (
+        <Textarea
+          data-field={field.name}
+          value={value}
+          maxLength={5000}
+          onChange={(event) => change(event.target.value)}
+        />
+      );
+    return (
+      <Input
+        data-field={field.name}
+        type={field.type === "date" ? "date" : field.type === "email" ? "email" : "text"}
+        inputMode={field.type === "money" ? "decimal" : undefined}
+        value={value}
+        maxLength={field.type === "money" ? 20 : 1000}
+        onChange={(event) => change(event.target.value)}
+      />
+    );
+  };
+
+  const hint = (field: MergeField) => {
+    if (field.value && field.filled_from && !(field.name in facts))
+      return `From ${FILLED_FROM[field.filled_from] ?? field.filled_from}. Change it here if it is wrong.`;
+    if (field.omit) return OMIT_HINT[field.omit];
+    return "The records do not give this. Enter it for this document.";
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {asked.map((field) => (
+          <div key={field.name} className={field.type === "long_text" ? "sm:col-span-2" : undefined}>
+            <Field
+              label={field.label}
+              required={field.mandatory}
+              hint={hint(field)}
+              error={errors[field.name]}
+            >
+              {input(field)}
+            </Field>
+          </div>
+        ))}
+      </div>
+      {filled.length ? (
+        <div className="rounded-md border p-3">
+          <button
+            type="button"
+            className="text-sm font-medium"
+            aria-expanded={showFilled}
+            onClick={() => setShowFilled((shown) => !shown)}
+          >
+            {showFilled ? "Hide" : "Show"} the {filled.length} values filled from the records
+          </button>
+          {showFilled ? (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {filled.map((field) => (
+                <Field
+                  key={field.name}
+                  label={field.label}
+                  hint={hint(field)}
+                  error={errors[field.name]}
+                >
+                  {input(field)}
+                </Field>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function GenerateDialog({
   matter,
   open,
@@ -181,9 +331,26 @@ function GenerateDialog({
 
   const chosen = templates.find((template) => template.code === code);
   const variables = (chosen?.current?.variables ?? []) as unknown as Variable[];
+  const dictionary = variables.some((variable) => "source" in variable && variable.source);
+  const merge = useApi<MergeField[]>(
+    open && dictionary && chosen?.current
+      ? `/matters/${matter.id}/template-values${query({ template_reference: chosen.current.reference })}`
+      : null,
+    [open, chosen?.current?.reference],
+  );
+  const mergeFields = dictionary ? (merge.data ?? []) : [];
+  const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
+  const form = React.useRef<HTMLDivElement>(null);
 
   const generate = useAction(async () => {
     if (!chosen?.current) return;
+    const found = mergeFieldProblems(mergeFields, facts);
+    setFieldErrors(found);
+    const first = mergeFields.find((field) => found[field.name]);
+    if (first) {
+      form.current?.querySelector<HTMLElement>(`[data-field="${first.name}"]`)?.focus();
+      return;
+    }
     const body = {
       template_reference: chosen.current.reference,
       matter_id: matter.id,
@@ -214,6 +381,12 @@ function GenerateDialog({
       onClose={onClose}
       footer={
         <>
+          {Object.keys(fieldErrors).length ? (
+            <span role="alert" className="mr-auto text-sm text-destructive">
+              {Object.keys(fieldErrors).length} field
+              {Object.keys(fieldErrors).length > 1 ? "s need" : " needs"} a value or a correction.
+            </span>
+          ) : null}
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
@@ -259,14 +432,28 @@ function GenerateDialog({
         <Input value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
 
-      {chosen ? (
-        <FactFields
-          variables={variables}
-          placeholders={chosen.current?.placeholders ?? []}
-          facts={facts}
-          onChange={(key, value) => setFacts((previous) => ({ ...previous, [key]: value }))}
-        />
-      ) : null}
+      <div ref={form}>
+        {chosen && dictionary ? (
+          merge.loading ? (
+            <Spinner label="Reading the values the records give" />
+          ) : (
+            <MergeFields
+              fields={mergeFields}
+              facts={facts}
+              errors={fieldErrors}
+              onChange={(key, value) => setFacts((previous) => ({ ...previous, [key]: value }))}
+            />
+          )
+        ) : null}
+        {chosen && !dictionary ? (
+          <FactFields
+            variables={variables}
+            placeholders={chosen.current?.placeholders ?? []}
+            facts={facts}
+            onChange={(key, value) => setFacts((previous) => ({ ...previous, [key]: value }))}
+          />
+        ) : null}
+      </div>
 
       {tierOne ? (
         <label className="flex items-start gap-2.5 rounded-md border p-3 text-sm">

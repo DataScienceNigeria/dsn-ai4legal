@@ -197,6 +197,11 @@ class TemplateVersion(UUIDPrimaryKey, Timestamped, Base):
     # blocks does not, and is rendered from them on demand instead.
     source_key: Mapped[str | None] = mapped_column(String(512))
     source_hash: Mapped[str | None] = mapped_column(String(64))
+    source_url: Mapped[str | None] = mapped_column(String(2048))
+    """The SharePoint link of the Word file this version was imported from."""
+    source_filename: Mapped[str | None] = mapped_column(String(255))
+    check_report: Mapped[dict | None] = mapped_column(JSONB)
+    """The placeholder check the uploaded file passed, with its warnings."""
     import_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("template_import.id", ondelete="SET NULL")
     )

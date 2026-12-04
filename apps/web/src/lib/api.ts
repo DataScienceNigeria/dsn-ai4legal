@@ -10,6 +10,15 @@ export type ProblemDetail = {
   message: string;
   field_errors?: Record<string, string>;
   reasons?: string[];
+  problems?: TemplateProblem[];
+};
+
+export type TemplateProblem = {
+  severity: "error" | "warning";
+  kind: string;
+  message: string;
+  location: string;
+  excerpt: string;
 };
 
 export class ApiError extends Error {
@@ -26,6 +35,10 @@ export class ApiError extends Error {
 
   get reasons(): string[] {
     return this.problem.reasons ?? [];
+  }
+
+  get problems(): TemplateProblem[] {
+    return this.problem.problems ?? [];
   }
 }
 
@@ -212,13 +225,17 @@ export function query(params: Record<string, string | number | boolean | null | 
 /* Multipart where the body is more than one file field. Same headers and the
    same error shaping as the rest, because a refusal from an upload has to read
    like every other refusal. */
-export async function postForm<T>(path: string, form: FormData): Promise<T> {
+export async function postForm<T>(
+  path: string,
+  form: FormData,
+  method: "POST" | "PUT" = "POST",
+): Promise<T> {
   const headers: Record<string, string> = { "X-Entity": getEntity() };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const response = await fetch(`${BASE}/api/v1${path}`, {
-    method: "POST",
+    method,
     headers,
     body: form,
     cache: "no-store",

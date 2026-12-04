@@ -34,6 +34,9 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     template_version_ref: Mapped[str | None] = mapped_column(String(40))
     clause_versions: Mapped[list[str]] = mapped_column(JSONB, default=list)
     input_values: Mapped[dict] = mapped_column(JSONB, default=dict)
+    input_sources: Mapped[dict | None] = mapped_column(JSONB)
+    """Where each inserted value came from: organisation, counterparty, intake,
+    matter, derived, signing or legal."""
     blocks: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     storage_key: Mapped[str | None] = mapped_column(String(512))
