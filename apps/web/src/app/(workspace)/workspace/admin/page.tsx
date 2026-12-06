@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { Icon, type IconName } from "@/components/app/icons";
 import { MfaEnrolment } from "@/components/app/mfa-enrolment";
+import { RetiredLibrary } from "@/components/app/retired-library";
 import { useRoles, useSession } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import {
@@ -1832,6 +1833,8 @@ function QualitySamples() {
 
 export default function Administration() {
   const [tab, setTab] = React.useState("retention");
+  const { has } = useRoles();
+  const seesRetired = has("head_of_legal", "admin");
 
   return (
     <div className="space-y-6">
@@ -1849,6 +1852,7 @@ export default function Administration() {
           { id: "organisation", label: "Organisation" },
           { id: "security", label: "Your security" },
           { id: "quality", label: "Quality sample" },
+          ...(seesRetired ? [{ id: "retired", label: "Retired library" }] : []),
           { id: "audit", label: "Audit" },
         ]}
         active={tab}
@@ -1862,6 +1866,7 @@ export default function Administration() {
       {tab === "organisation" ? <Organisations /> : null}
       {tab === "security" ? <MfaEnrolment /> : null}
       {tab === "quality" ? <QualitySamples /> : null}
+      {tab === "retired" && seesRetired ? <RetiredLibrary /> : null}
       {tab === "audit" ? <Audit /> : null}
     </div>
   );

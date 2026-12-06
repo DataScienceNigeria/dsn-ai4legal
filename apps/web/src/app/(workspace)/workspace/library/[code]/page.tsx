@@ -11,6 +11,7 @@ import {
   ProposeVersion,
   VersionDecision,
 } from "@/components/app/library-actions";
+import { RetireItem } from "@/components/app/retire-item";
 import { useRoles, useSession } from "@/components/app/session";
 import { SuperDocEditor } from "@/components/app/superdoc-editor";
 import {
@@ -68,6 +69,7 @@ function TemplateHeader({
   onToggleMode,
   onExtract,
   onChanged,
+  onRetired,
 }: Readonly<{
   template: Template;
   version: TemplateVersion | undefined;
@@ -80,6 +82,7 @@ function TemplateHeader({
   onToggleMode: () => void;
   onExtract: () => void;
   onChanged: () => void;
+  onRetired: (message: string) => void;
 }>) {
   return (
     <PageTitle
@@ -144,6 +147,7 @@ function TemplateHeader({
               />
             ) : null}
           </More>
+          <RetireItem kind="template" id={template.id} label={`${template.code}, ${template.name}`} onDone={onRetired} />
         </>
       }
     />
@@ -288,6 +292,9 @@ export default function TemplatePage() {
         canExtract={Boolean(draft?.import_id) && has("head_of_legal", "admin")}
         onExtract={() => setExtracting(true)}
         onChanged={() => template.reload()}
+        onRetired={(message) =>
+          router.push(`/workspace/library?tab=templates&retired=${encodeURIComponent(message)}`)
+        }
       />
 
       <StartDraftDialog

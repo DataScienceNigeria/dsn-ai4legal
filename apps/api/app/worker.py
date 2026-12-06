@@ -578,6 +578,8 @@ def rebuild_memory() -> dict:
             select(ClauseVersion).where(ClauseVersion.status == VersionStatus.APPROVED.value)
         ).scalars():
             clause = session.get(Clause, version.clause_id)
+            if clause is not None and clause.retired_at is not None:
+                continue
             for entity in (clause.entity_applicability if clause else None) or ["EAI"]:
                 memory.index_clause_version(
                     session,

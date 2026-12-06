@@ -17,7 +17,7 @@ from app.db.models.contract import Approval, SignatureRequest
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document, ReviewFinding
 from app.db.models.intake import Attachment, Request, RequestType
-from app.db.models.library import ClauseVersion, Template, TemplateVersion
+from app.db.models.library import Clause, ClauseVersion, Template, TemplateVersion
 from app.db.models.matter import Matter, MatterTransition
 from app.db.models.organisation import Organisation
 from app.db.models.platform import QualitySample
@@ -58,7 +58,9 @@ def _clause_texts(db, references: list[str]) -> dict[str, dict]:
     today = date.today()
     out: dict[str, dict] = {}
     for version in db.execute(
-        select(ClauseVersion).where(ClauseVersion.reference.in_(references))
+        select(ClauseVersion)
+        .join(Clause, Clause.id == ClauseVersion.clause_id)
+        .where(ClauseVersion.reference.in_(references), Clause.retired_at.is_(None))
     ).scalars():
         if version.status != VersionStatus.APPROVED.value:
             continue
@@ -411,6 +413,26 @@ def generate_document(
         )
 
     template = db.get(Template, version.template_id)
+    if template and template.retired_at is not None:
+        refusals.append(f"{template.code} is retired and can no longer generate.")
+    retired_clauses = sorted(
+        {
+            clause.category
+            for clause in db.execute(
+                select(Clause)
+                .join(ClauseVersion, ClauseVersion.clause_id == Clause.id)
+                .where(
+                    ClauseVersion.reference.in_(version.clause_references or []),
+                    Clause.retired_at.is_not(None),
+                )
+            ).scalars()
+        }
+    )
+    if retired_clauses:
+        refusals.append(
+            f"The template uses retired clauses: {', '.join(retired_clauses)}. "
+            "Update the template or restore them."
+        )
     if template and matter.entity not in (template.entity_applicability or []):
         refusals.append(
             f"{template.code} does not apply to {matter.entity}."

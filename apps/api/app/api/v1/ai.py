@@ -611,7 +611,7 @@ def position_history(
     clause = db.execute(
         select(Clause).where(Clause.category == category.upper())
     ).scalar_one_or_none()
-    if clause is None:
+    if clause is None or clause.retired_at is not None:
         raise NotFound("That clause category was not found.")
 
     current = max(
@@ -1239,6 +1239,8 @@ def _playbook_positions(db, playbook: Playbook, entity: str) -> str:
     lines = []
     for code in codes:
         variant = variants.get(code)
+        if variant is not None and variant.clause.retired_at is not None:
+            continue
         current = (
             max(
                 (v for v in variant.versions if v.status == VersionStatus.APPROVED.value),

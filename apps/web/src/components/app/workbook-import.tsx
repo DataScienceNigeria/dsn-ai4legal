@@ -5,6 +5,7 @@ import * as React from "react";
 
 import { Icon } from "@/components/app/icons";
 import { ABSENT_TONE, ProposeVersion, VersionDecision } from "@/components/app/library-actions";
+import { RetireItem } from "@/components/app/retire-item";
 import { useRoles } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import {
@@ -259,7 +260,10 @@ function PublishPlaybook({ playbook, onDone }: Readonly<{ playbook: Playbook; on
   );
 }
 
-export function PlaybookList({ entity }: Readonly<{ entity: string }>) {
+export function PlaybookList({
+  entity,
+  onRetired,
+}: Readonly<{ entity: string; onRetired: (message: string) => void }>) {
   const { has } = useRoles();
   const canPublish = has("head_of_legal", "admin");
   const playbooks = useApi<Playbook[]>("/playbooks", [entity]);
@@ -278,7 +282,7 @@ export function PlaybookList({ entity }: Readonly<{ entity: string }>) {
         isEmpty={!playbooks.data?.length}
         emptyTitle="No playbook applies to this entity yet"
       >
-        <Row cols="minmax(0,1fr) 6rem 7rem 9rem 8rem" head>
+        <Row cols="minmax(0,1fr) 6rem 7rem 9rem 12rem" head>
           <div>Playbook</div>
           <div>Clauses</div>
           <div>Drafts</div>
@@ -287,7 +291,7 @@ export function PlaybookList({ entity }: Readonly<{ entity: string }>) {
         </Row>
         {(playbooks.data ?? []).map((playbook) => (
           <React.Fragment key={playbook.id}>
-            <Row cols="minmax(0,1fr) 6rem 7rem 9rem 8rem">
+            <Row cols="minmax(0,1fr) 6rem 7rem 9rem 12rem">
               <button
                 type="button"
                 className="min-w-0 text-left"
@@ -305,8 +309,17 @@ export function PlaybookList({ entity }: Readonly<{ entity: string }>) {
               <div>
                 <Pill tone={playbook.active ? "good" : "warn"}>{playbook.active ? "In use" : "Not published"}</Pill>
               </div>
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
                 {canPublish ? <PublishPlaybook playbook={playbook} onDone={() => playbooks.reload()} /> : null}
+                <RetireItem
+                  kind="playbook"
+                  id={playbook.id}
+                  label={playbook.name}
+                  onDone={(message) => {
+                    onRetired(message);
+                    playbooks.reload();
+                  }}
+                />
               </div>
             </Row>
             {open === playbook.id ? (

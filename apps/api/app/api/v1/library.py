@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core import audit
@@ -48,6 +49,7 @@ from app.services import (
     library_workbook,
     memory,
     placeholders,
+    retirement,
     storage,
     template_check,
 )
@@ -107,11 +109,20 @@ def _current_template_version(template: Template) -> TemplateVersion | None:
     return max(approved, key=lambda v: (v.major, v.minor), default=None)
 
 
+
+def _refuse_retired(item, label: str) -> None:
+    if item is not None and item.retired_at is not None:
+        raise Conflict(f"{label} is retired. Head of Legal or an admin can restore it from Admin.")
+
 @router.get("/clauses")
 def list_clauses(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[ClauseOut]:
     """A requester never sees the clause library (PRD section 5.2)."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    clauses = list(db.execute(select(Clause).order_by(Clause.category)).scalars())
+    clauses = list(
+        db.execute(
+            select(Clause).where(Clause.retired_at.is_(None)).order_by(Clause.category)
+        ).scalars()
+    )
     return [
         _clause_out(clause, entity)
         for clause in clauses
@@ -143,6 +154,7 @@ def create_clause(payload: ClauseCreate, db: Db, principal: CurrentUser) -> Clau
 
     category = payload.category.strip().upper()
     existing = db.execute(select(Clause).where(Clause.category == category)).scalar_one_or_none()
+    _refuse_retired(existing, f"{category}")
     if existing is not None:
         raise Conflict(
             f"{category} already exists as {existing.name}. Propose a version on it "
@@ -199,6 +211,7 @@ def propose_clause_version(
     ).scalar_one_or_none()
     if clause is None:
         raise NotFound("That clause category was not found.")
+    _refuse_retired(clause, clause.category)
     if clause.variants and not any(v.variant_id is None for v in clause.versions):
         raise Conflict(
             f"{clause.category} is held as variants, one per entity and agreement type. "
@@ -399,6 +412,12 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
     version = clause_version or template_version
     if version is None:
         raise NotFound("That version was not found.")
+    owner = (
+        db.get(Clause, clause_version.clause_id)
+        if clause_version
+        else db.get(Template, template_version.template_id)
+    )
+    _refuse_retired(owner, reference)
     if version.status != VersionStatus.DRAFT.value:
         raise Conflict(f"{reference} is {version.status} and cannot be published again.")
 
@@ -521,7 +540,9 @@ def reject_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
 def list_templates(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[TemplateOut]:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
     out = []
-    for template in db.execute(select(Template).order_by(Template.name)).scalars():
+    for template in db.execute(
+        select(Template).where(Template.retired_at.is_(None)).order_by(Template.name)
+    ).scalars():
         if entity not in (template.entity_applicability or []):
             continue
         model = TemplateOut.model_validate(template)
@@ -632,6 +653,7 @@ def import_agreement_template(
     template = db.execute(
         select(Template).where(Template.code == template_code)
     ).scalar_one_or_none()
+    _refuse_retired(template, template_code)
     if template is not None:
         open_draft = next(
             (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
@@ -973,6 +995,7 @@ def save_template_source(
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
+    _refuse_retired(template, template.code)
 
     draft = next(
         (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
@@ -1033,6 +1056,7 @@ def rebuild_template_source(code: str, db: Db, principal: CurrentUser) -> dict:
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
+    _refuse_retired(template, template.code)
 
     draft = next(
         (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
@@ -1075,6 +1099,7 @@ def propose_template_version(
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
 
+    _refuse_retired(template, template.code)
     open_drafts = [v for v in template.versions if v.status == VersionStatus.DRAFT.value]
     if open_drafts:
         raise Conflict(
@@ -1195,6 +1220,7 @@ def playbooks_for(db, agreement_type: str | None, entity: str) -> list[Playbook]
             select(Playbook)
             .where(
                 Playbook.agreement_type == agreement_type,
+                Playbook.retired_at.is_(None),
                 (Playbook.entity == entity) | Playbook.entity.is_(None),
             )
             .order_by(Playbook.subtype)
@@ -1209,7 +1235,10 @@ def list_playbooks(db: Db, principal: CurrentUser, entity: WorkingEntity) -> lis
         playbook_out(playbook, db)
         for playbook in db.execute(
             select(Playbook)
-            .where((Playbook.entity == entity) | Playbook.entity.is_(None))
+            .where(
+                (Playbook.entity == entity) | Playbook.entity.is_(None),
+                Playbook.retired_at.is_(None),
+            )
             .order_by(Playbook.agreement_type, Playbook.subtype)
         ).scalars()
     ]
@@ -1245,6 +1274,7 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
     playbook = db.get(Playbook, playbook_id, with_for_update=True)
     if playbook is None:
         raise NotFound("That playbook was not found.")
+    _refuse_retired(playbook, playbook.name)
 
     variants = _playbook_variants(db, playbook)
     codes = {r.get("variant") for r in playbook.required_clauses or [] if r.get("variant")}
@@ -1442,3 +1472,29 @@ def accept_import_candidates(
             "published, so nothing imported is house position yet."
         ),
     }
+
+
+class RetireIn(BaseModel):
+    reason: str = Field(default="", max_length=4000)
+
+
+@router.post("/library/{kind}/{item_id}/retire")
+def retire_item(
+    kind: str, item_id: uuid.UUID, payload: RetireIn, db: Db, principal: CurrentUser
+) -> Ack:
+    """Delete in the library. The item is retired, never erased."""
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    return Ack(message=retirement.retire(db, kind, item_id, payload.reason, principal))
+
+
+@router.post("/library/{kind}/{item_id}/restore")
+def restore_item(kind: str, item_id: uuid.UUID, db: Db, principal: CurrentUser) -> Ack:
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    return Ack(message=retirement.restore(db, kind, item_id, principal))
+
+
+@router.get("/library/retired")
+def list_retired(db: Db, principal: CurrentUser) -> list[dict]:
+    """The admin panel's record of everything retired from the library."""
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    return retirement.retired_items(db)

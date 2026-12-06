@@ -317,7 +317,8 @@ def search(
     for template in db.execute(
         select(Template)
         .where(
-            or_(func.lower(Template.code).like(term), func.lower(Template.name).like(term))
+            or_(func.lower(Template.code).like(term), func.lower(Template.name).like(term)),
+            Template.retired_at.is_(None),
         )
         .order_by(Template.code)
         .limit(limit)

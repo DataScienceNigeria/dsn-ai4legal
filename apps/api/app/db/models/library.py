@@ -25,7 +25,20 @@ from app.db.base import Base, Timestamped, UUIDPrimaryKey
 from app.domain.enums import VersionStatus
 
 
-class Clause(UUIDPrimaryKey, Timestamped, Base):
+class Retirable:
+    """Retired: out of the library, search and drafting, but never erased.
+
+    Agreements record the template and clause versions they were built from,
+    so the record stays and Head of Legal or an admin can restore it.
+    """
+
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    retired_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    retired_reason: Mapped[str | None] = mapped_column(String(500))
+
+class Clause(Retirable, UUIDPrimaryKey, Timestamped, Base):
     """A clause category with an owner. Versions hold the text."""
 
     __tablename__ = "clause"
@@ -138,7 +151,7 @@ class ClauseVersion(UUIDPrimaryKey, Timestamped, Base):
     clause: Mapped[Clause] = relationship(back_populates="versions")
     variant: Mapped[ClauseVariant | None] = relationship(back_populates="versions")
 
-class Template(UUIDPrimaryKey, Timestamped, Base):
+class Template(Retirable, UUIDPrimaryKey, Timestamped, Base):
     """An agreement template. Only an approved, effective version may generate."""
 
     __tablename__ = "template"
@@ -208,7 +221,7 @@ class TemplateVersion(UUIDPrimaryKey, Timestamped, Base):
 
     template: Mapped[Template] = relationship(back_populates="versions")
 
-class Playbook(UUIDPrimaryKey, Timestamped, Base):
+class Playbook(Retirable, UUIDPrimaryKey, Timestamped, Base):
     """Per agreement type, the clauses we require and how far we will move.
 
     A playbook may be one entity's and one sub-type's: DSN's general service

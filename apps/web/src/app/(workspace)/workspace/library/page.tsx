@@ -10,6 +10,7 @@ import {
   ProposeVersion,
 } from "@/components/app/library-actions";
 import { useRoles, useSession } from "@/components/app/session";
+import { RetireItem } from "@/components/app/retire-item";
 import { ClauseVariants, ExportWorkbook, PlaybookList } from "@/components/app/workbook-import";
 import {
   Card,
@@ -45,11 +46,13 @@ function ClauseTab({
   current,
   canPropose,
   onSelect,
+  onRetired,
 }: Readonly<{
   clauses: ReturnType<typeof useApi<Clause[]>>;
   current: Clause | undefined;
   canPropose: boolean;
   onSelect: (category: string) => void;
+  onRetired: (message: string) => void;
 }>) {
   // With nothing published the split layout reads as a broken table: a 16rem
   // sidebar holding nothing beside an empty pane, narrower than every other
@@ -145,6 +148,20 @@ function ClauseTab({
             </div>
           </Card>
 
+          <div className="min-w-0 space-y-3">
+          {current ? (
+            <div className="flex justify-end">
+              <RetireItem
+                kind="clause"
+                id={current.id}
+                label={`${current.category}, ${current.name}`}
+                onDone={(message) => {
+                  onSelect("");
+                  onRetired(message);
+                }}
+              />
+            </div>
+          ) : null}
           {current?.variants?.length ? (
             <ClauseVariants
               key={current.id}
@@ -240,6 +257,7 @@ function ClauseTab({
           ) : (
             <Empty title="Choose a clause category" />
           )}
+          </div>
         </div>
   );
 }
@@ -255,6 +273,11 @@ export default function Library() {
     if (wanted && ["clauses", "templates", "playbooks"].includes(wanted)) setTab(wanted);
   }, [params]);
   const [selected, setSelected] = React.useState<string | null>(null);
+  const [retired, setRetired] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const message = params.get("retired");
+    if (message) setRetired(message);
+  }, [params]);
 
   const clauses = useApi<Clause[]>("/clauses", [entity]);
   const templates = useApi<Template[]>("/templates", [entity]);
@@ -263,6 +286,10 @@ export default function Library() {
   >("/library/review-due", [entity]);
 
   const current = clauses.data?.find((clause) => clause.category === selected) ?? clauses.data?.[0];
+  const afterRetire = (message: string, reload: () => void) => {
+    setRetired(message);
+    reload();
+  };
 
   if (clauses.error) {
     return <Refusal title="The clause library is not available to you" reason={clauses.error.message} />;
@@ -286,6 +313,12 @@ export default function Library() {
           ) : null
         }
       />
+
+      {retired ? (
+        <Notice tone="good" title="Deleted">
+          {retired}
+        </Notice>
+      ) : null}
 
       {reviews.data?.some((row) => row.overdue) ? (
         <Notice tone="warn" title="Some versions are past their review date">
@@ -312,9 +345,10 @@ export default function Library() {
           current={current}
           canPropose={canPropose}
           onSelect={setSelected}
+          onRetired={(message) => afterRetire(message, clauses.reload)}
         />
       ) : null}
-      {tab === "playbooks" ? <PlaybookList entity={entity} /> : null}
+      {tab === "playbooks" ? <PlaybookList entity={entity} onRetired={setRetired} /> : null}
       {tab === "templates" ? (
         <div className="space-y-4">
         <Card>
@@ -324,12 +358,13 @@ export default function Library() {
             actions={canPropose ? <AddTemplate onDone={() => templates.reload()} /> : null}
           />
           <div>
-            <Row cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem" head>
+            <Row cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem 5.5rem" head>
               <div>Template</div>
               <div>Version</div>
               <div>Status</div>
               <div>Effective</div>
               <div>Review due</div>
+              <div />
             </Row>
             {templates.loading ? (
               <Spinner />
@@ -337,7 +372,7 @@ export default function Library() {
               <Empty title="No template applies to this entity" />
             ) : (
               templates.data.map((template) => (
-                <Row key={template.id} cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem">
+                <Row key={template.id} cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem 5.5rem">
                   <div>
                     <Link
                       href={`/workspace/library/${template.code}`}
@@ -359,6 +394,14 @@ export default function Library() {
                   </div>
                   <div className="text-xs">{formatDate(template.current?.effective_date)}</div>
                   <div className="text-xs">{formatDate(template.current?.review_date)}</div>
+                  <div className="flex justify-end">
+                    <RetireItem
+                      kind="template"
+                      id={template.id}
+                      label={`${template.code}, ${template.name}`}
+                      onDone={(message) => afterRetire(message, templates.reload)}
+                    />
+                  </div>
                 </Row>
               ))
             )}
