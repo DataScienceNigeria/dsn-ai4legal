@@ -38,32 +38,6 @@ CATEGORY_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("NOTC", ("notices",)),
 )
 
-HEADING_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)*)[\.\)]?\s+(.{2,120})$")
-
-#: Real templates do not all number their clauses 1, 1.1, 1.2. Three further
-#: conventions turned up the first time actual paper was imported, and without
-#: them a whole agreement came back as one candidate clause.
-#:
-#: "Article IV: Entire Agreement", and its Section and Clause variants. Split
-#: by hand rather than by one regex, because the single expression that covered
-#: every keyword and every numeral form was harder to read than the thing it
-#: was matching.
-ARTICLE_WORDS = frozenset(
-    {"article", "section", "clause", "schedule", "annex", "annexure", "appendix"}
-)
-ARTICLE_NUMERAL = re.compile(r"^([ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[:.)\u2013\u2014-]?$", re.I)
-
-#: "B. Exclusions. For the purposes of this Agreement, ..." and its numbered
-#: form, "1. KNOWLEDGE AND EXPERIENCE. The Sponsor shall be ...". The heading
-#: runs on into the clause, so what follows the full stop is body, not title.
-LETTERED_PATTERN = re.compile(
-    r"^\s*\(?([\dA-Za-z.]{1,6})[.)]\s+([A-Z][^.]{2,70})\.\s+(\S.*)$"
-)
-
-#: A line of underscores is a fill-in blank, and a checkbox is an option. Both
-#: are sometimes bold, and neither is a heading.
-FILLER_PATTERN = re.compile(r"^[\s_\u2610\u2611\u2612.:-]*$")
-
 #: A Word template is prose. Anything claiming to expand past this is either
 #: corrupt or a decompression bomb, and either way it is not a template.
 MAX_DOCUMENT_XML_BYTES = 64 * 1024 * 1024
@@ -74,9 +48,6 @@ class Paragraph:
     index: int
     text: str
     style: str
-    #: Every run carrying text is bold. In paper that numbers nothing, this is
-    #: what tells a clause heading apart from the clause.
-    bold: bool = False
 
 
 @dataclass
@@ -88,10 +59,12 @@ class CandidateClause:
     first_paragraph: int
     last_paragraph: int
     confidence: float
+    role: str = "clause"
 
     def as_dict(self) -> dict:
         return {
             "number": self.number,
+            "role": self.role,
             "heading": self.heading,
             "text": self.text,
             "proposed_category": self.proposed_category,
@@ -195,7 +168,7 @@ def _paragraph(node, index: int) -> Paragraph | None:
         return None
     style_node = node.find(f"{WORD_NS}pPr/{WORD_NS}pStyle")
     style = style_node.get(f"{WORD_NS}val", "") if style_node is not None else ""
-    return Paragraph(index=index, text=text, style=style, bold=_all_runs_bold(node))
+    return Paragraph(index=index, text=text, style=style)
 
 
 def _looks_like_parallel_blocks(rows: list[list]) -> bool:
@@ -248,84 +221,6 @@ def _table_paragraphs(table) -> list:
     return list(table.iter(f"{WORD_NS}p"))
 
 
-def _all_runs_bold(node) -> bool:
-    """True when every run carrying text in this paragraph is bold.
-
-    Partly bold is not a heading. A clause that emphasises two words in the
-    middle of a sentence would otherwise be read as one.
-    """
-    runs = [
-        run
-        for run in node.iter(f"{WORD_NS}r")
-        if "".join(t.text or "" for t in run.iter(f"{WORD_NS}t")).strip()
-    ]
-    if not runs:
-        return False
-    for run in runs:
-        bold = run.find(f"{WORD_NS}rPr/{WORD_NS}b")
-        if bold is None or bold.get(f"{WORD_NS}val") in {"0", "false"}:
-            return False
-    return True
-
-
-@dataclass(frozen=True)
-class Heading:
-    number: str
-    title: str
-    #: What is left of the paragraph once the heading is taken off it. A run-in
-    #: heading carries its own clause, and dropping the remainder would lose
-    #: the text the clause is made of.
-    remainder: str = ""
-
-
-def _article_heading(text: str) -> Heading | None:
-    """"Article IV: Entire Agreement", and the Section and Clause variants."""
-    words = text.split()
-    if len(words) < 2 or words[0].lower().rstrip(".:") not in ARTICLE_WORDS:
-        return None
-
-    numeral = ARTICLE_NUMERAL.match(words[1])
-    if numeral is None:
-        return None
-
-    title = " ".join(words[2:]).lstrip(":.\u2013\u2014- ").strip()
-    if len(title.split()) > 12:
-        return None
-    return Heading(numeral.group(1).upper(), title or text.strip())
-
-
-def _is_heading(paragraph: Paragraph) -> Heading | None:
-    text = paragraph.text
-
-    if paragraph.style.lower().startswith("heading"):
-        match = HEADING_PATTERN.match(text)
-        if match:
-            return Heading(match.group(1), match.group(2).strip())
-        return Heading("", text)
-
-    article = _article_heading(text)
-    if article is not None:
-        return article
-
-    # Before the plain numbered pattern, which would otherwise swallow a short
-    # run-in clause whole and call the entire paragraph a heading.
-    match = LETTERED_PATTERN.match(text)
-    if match:
-        return Heading(match.group(1), match.group(2).strip(), match.group(3).strip())
-
-    match = HEADING_PATTERN.match(text)
-    if match and len(match.group(2).split()) <= 12:
-        return Heading(match.group(1), match.group(2).strip())
-
-    if paragraph.bold and 1 <= len(text.split()) <= 12 and not FILLER_PATTERN.match(text):
-        return Heading("", text.rstrip(".").strip())
-
-    if text.isupper() and 2 <= len(text.split()) <= 10:
-        return Heading("", text.title())
-
-    return None
-
-
 def propose_category(heading: str, body: str) -> tuple[str | None, float]:
     """Map a candidate to a library category on the heading first.
 
@@ -347,85 +242,64 @@ def propose_category(heading: str, body: str) -> tuple[str | None, float]:
 
 
 def extract(data: bytes) -> tuple[list[CandidateClause], dict]:
-    paragraphs = read_paragraphs(data)
-    if not paragraphs:
+    """Split a Word file into candidate clauses with the numbers Word displays.
+
+    The split follows the document's own structure: Word's automatic numbering
+    is computed from numbering.xml, and the title, parties, recitals and
+    execution blocks are kept apart from the numbered clauses, so they are
+    never given a clause number of their own.
+    """
+    from app.services import docx_structure
+
+    structure = docx_structure.read(data)
+    if not structure.paragraphs:
         raise NotADocx("That Word file has no readable paragraphs.")
 
     candidates: list[CandidateClause] = []
-    current: dict | None = None
-
-    for paragraph in paragraphs:
-        heading = _is_heading(paragraph)
-        if heading is not None:
-            if current:
-                candidates.append(_close(current))
-            current = {
-                "number": heading.number,
-                "heading": heading.title,
-                "body": [heading.remainder] if heading.remainder else [],
-                "first": paragraph.index,
-                "last": paragraph.index,
-            }
-            continue
-        if current is None:
-            current = {
-                "number": "",
-                "heading": "Preamble",
-                "body": [],
-                "first": paragraph.index,
-                "last": paragraph.index,
-            }
-        current["body"].append(paragraph.text)
-        current["last"] = paragraph.index
-
-    if current:
-        candidates.append(_close(current))
+    for block in docx_structure.blocks(structure, provenance="template_text", spans=True):
+        category, confidence = (
+            propose_category(block["heading"], block["text"])
+            if block["role"] == "clause"
+            else (None, 0.2)
+        )
+        candidates.append(
+            CandidateClause(
+                number=block["number"],
+                heading=block["heading"] or block["role"].title(),
+                text=block["text"],
+                proposed_category=category,
+                first_paragraph=block["first"],
+                last_paragraph=block["last"],
+                confidence=confidence,
+                role=block["role"],
+            )
+        )
 
     provenance = {
         "source_hash": hashlib.sha256(data).hexdigest(),
-        "paragraph_count": len(paragraphs),
+        "paragraph_count": len(structure.paragraphs),
         "candidate_count": len(candidates),
-        "method": "deterministic heading and numbering split",
+        "method": "Word numbering and structural roles",
+        "missing_numbering": structure.missing_lists,
     }
     return candidates, provenance
 
 
-def _close(current: dict) -> CandidateClause:
-    body = "\n\n".join(current["body"]).strip()
-    category, confidence = propose_category(current["heading"], body)
-    return CandidateClause(
-        number=current["number"],
-        heading=current["heading"],
-        text=body,
-        proposed_category=category,
-        first_paragraph=current["first"],
-        last_paragraph=current["last"],
-        confidence=confidence,
-    )
-
-
 def read_blocks(data: bytes) -> list[dict]:
-    """The document as numbered blocks, in the shape review reads.
+    """The document as blocks, in the shape review reads.
 
     Counterparty paper arrives as a file and has to become something the
     playbook comparison can walk clause by clause. The split is the same
-    deterministic heading and numbering split used for a template import, so
-    what a reviewer sees on screen is what the model was given.
+    structure reader used for a template import and for generation, so the
+    clause numbers on screen are the ones Word shows.
 
     Every block is marked as counterparty text. That is the whole point of
     keeping it apart from a generated document: nothing here came from an
     approved clause, and nothing here may be presented as house position.
     """
-    candidates, _ = extract(data)
-    return [
-        {
-            "key": f"cp{index}",
-            "number": candidate.number or str(index),
-            "heading": candidate.heading,
-            "text": candidate.text,
-            "provenance": "counterparty",
-            "source_reference": None,
-            "novel": False,
-        }
-        for index, candidate in enumerate(candidates, start=1)
-    ]
+    from app.services import docx_structure
+
+    structure = docx_structure.read(data)
+    if not structure.paragraphs:
+        raise NotADocx("That Word file has no readable paragraphs.")
+    return docx_structure.blocks(structure, provenance="counterparty", key_prefix="cp")

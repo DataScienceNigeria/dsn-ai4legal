@@ -5,9 +5,9 @@ import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { DriveReview } from "@/components/app/drive-review";
-import { useRoles, useSession } from "@/components/app/session";
+import { useRoles } from "@/components/app/session";
 import { ProvenancePill } from "@/components/app/status";
-import { SuperDocEditor, type DocumentMode } from "@/components/app/superdoc-editor";
+import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
   Card,
@@ -26,17 +26,18 @@ import { useAction, useApi } from "@/lib/hooks";
 import type { DocumentRecord } from "@/lib/types";
 import { cn, formatDateTime, titleCase } from "@/lib/utils";
 
-const MODES: { id: DocumentMode; label: string; detail: string }[] = [
-  { id: "viewing", label: "Viewing", detail: "Read only, tracked changes shown" },
-  { id: "suggesting", label: "Suggesting", detail: "Edits are recorded as tracked changes" },
-  { id: "editing", label: "Editing", detail: "Direct edit, attributed to you" },
-];
+const ROLE_LABELS: Record<string, string> = {
+  title: "Title",
+  parties: "Parties",
+  recitals: "Recitals",
+  definitions: "Definitions",
+  schedule: "Schedule",
+  signature: "Execution block",
+};
 
 export default function DocumentScreen() {
   const { documentId } = useParams<{ documentId: string }>();
-  const { me } = useSession();
-  const [mode, setMode] = React.useState<DocumentMode>("suggesting");
-  const [showEditor, setShowEditor] = React.useState(false);
+  const [showViewer, setShowViewer] = React.useState(false);
 
   const { has } = useRoles();
   const { data, loading, error, reload } = useApi<DocumentRecord>(`/documents/${documentId}`);
@@ -93,6 +94,7 @@ export default function DocumentScreen() {
         detail: check.detail,
         items: check.items,
         count: check.items.length,
+        blocking: Boolean(check.blocking),
       }));
 
     const covered = fromChecks.flatMap((finding) =>
@@ -103,10 +105,18 @@ export default function DocumentScreen() {
         const text = item.toLowerCase();
         return !covered.some((seen) => text.includes(seen));
       })
-      .map((item) => ({ title: item, detail: "", items: [] as string[], count: 1 }));
+      .map((item) => ({
+        title: item,
+        detail: "",
+        items: [] as string[],
+        count: 1,
+        blocking: false,
+      }));
 
     return [...fromChecks, ...extras];
   }, [data]);
+
+  const blocking = findings.filter((finding) => finding.blocking).length;
 
   if (loading) return <Spinner />;
   if (error) return <Refusal title="That document was not found" reason={error.message} />;
@@ -136,8 +146,8 @@ export default function DocumentScreen() {
         }
         actions={
           <>
-            <Button variant={showEditor ? "default" : "primary"} onClick={() => setShowEditor((v) => !v)}>
-              {showEditor ? "Close the editor" : "Open in the editor"}
+            <Button variant={showViewer ? "default" : "primary"} onClick={() => setShowViewer((v) => !v)}>
+              {showViewer ? "Close the document" : "View the document"}
             </Button>
             <Button disabled={save.busy} loading={save.busy} onClick={() => void save.run(document.name)}>
               Download
@@ -160,50 +170,22 @@ export default function DocumentScreen() {
         </Notice>
       ) : null}
 
-      {document.document_type === "draft" && !document.immutable && has("counsel", "head_of_legal", "admin") ? (
+      {(document.document_type === "draft" || document.drive_url) &&
+      has("counsel", "head_of_legal", "admin") ? (
         <DriveReview document={document} onChange={reload} />
       ) : null}
 
-      {showEditor ? (
+      {showViewer ? (
         <Card>
           <CardHeader
-            title="Document editor"
-            subtitle="DOCX-native, with tracked changes. The platform copy stays authoritative."
-            actions={
-              <div className="flex rounded-md bg-muted p-0.5">
-                {MODES.map((option) => (
-                  <button
-                    key={option.id}
-                    title={option.detail}
-                    onClick={() => setMode(option.id)}
-                    className={cn(
-                      "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
-                      mode === option.id
-                        ? "bg-card text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+            title="The Word file"
+            subtitle={
+              document.drive_url && !document.immutable
+                ? "Read only. Edit the draft in Google Drive, then pull it in."
+                : "Read only. This is the file the platform holds."
             }
           />
-          <CardBody>
-            {document.immutable && mode !== "viewing" ? (
-              <Notice tone="warn" title="An executed copy cannot be edited">
-                Switch to viewing. To change what was signed, record an amendment against the
-                contract instead.
-              </Notice>
-            ) : (
-              <SuperDocEditor
-                source={`/documents/${document.id}/download`}
-                documentName={document.name}
-                mode={document.immutable ? "viewing" : mode}
-                user={{ name: me?.name ?? "Legal", email: me?.email ?? "" }}
-              />
-            )}
-          </CardBody>
+          <WordViewer source={`/documents/${document.id}/download`} documentName={document.name} />
         </Card>
       ) : null}
 
@@ -220,8 +202,14 @@ export default function DocumentScreen() {
               document.blocks.map((block) => (
                 <div key={block.key} className="border-b p-4 last:border-b-0">
                   <div className="flex items-start justify-between gap-3">
-                    <div className="text-sm font-semibold">
-                      {block.number} {block.heading}
+                    <div className="flex items-baseline gap-2 text-sm font-semibold">
+                      {block.number ? <span className="tabular-nums">{block.number}</span> : null}
+                      <span>{block.heading}</span>
+                      {block.role && block.role !== "clause" ? (
+                        <span className="text-2xs font-normal text-muted-foreground">
+                          {ROLE_LABELS[block.role] ?? titleCase(block.role)}
+                        </span>
+                      ) : null}
                     </div>
                     <ProvenancePill
                       provenance={block.provenance}
@@ -251,21 +239,24 @@ export default function DocumentScreen() {
             that "Numbering unique: 1" in one card was the same fact as
             "numbering unique" in the other.
 
-            Advisory, and shown as advisory. This used to sit across the top of
-            the page in a refusal banner, in the same red the platform uses
-            when it has actually refused. Nothing here stops a document being
-            approved, signed or executed; only tier 1 auto-issue treats an open
-            item as disqualifying, because that is the one path with nobody
-            reading. A warning that looks like a refusal teaches people to
-            ignore refusals.
+            Mostly advisory, and shown as advisory. Numbering that is missing,
+            duplicated or out of sequence, and a cross-reference that points at
+            nothing, are the exception: those stop approval and signature, and
+            are marked as blocking here so the reader knows why.
           */}
           <Card>
             <CardHeader
               title="Before you approve"
-              subtitle="Assembled mechanically and read back. None of this blocks approval or signature."
+              subtitle={
+                blocking
+                  ? "Assembled mechanically and read back. Items marked blocking stop approval and signature until corrected."
+                  : "Assembled mechanically and read back. None of this blocks approval or signature."
+              }
               actions={
                 <span className="flex items-center gap-2">
-                  {findings.length ? (
+                  {blocking ? (
+                    <Pill tone="bad">{blocking} blocking</Pill>
+                  ) : findings.length ? (
                     <Pill tone="warn">{findings.length} to read</Pill>
                   ) : (
                     <Pill tone="good">Nothing outstanding</Pill>
@@ -291,7 +282,10 @@ export default function DocumentScreen() {
                   {findings.map((finding) => (
                     <li key={finding.title}>
                       <div className="flex items-baseline justify-between gap-3">
-                        <span className="font-medium">{finding.title}</span>
+                        <span className="flex items-center gap-2 font-medium">
+                          {finding.title}
+                          {finding.blocking ? <Pill tone="bad">Blocking</Pill> : null}
+                        </span>
                         {finding.count > 1 ? (
                           <span className="shrink-0 text-2xs text-muted-foreground">
                             {finding.count} places
@@ -320,8 +314,9 @@ export default function DocumentScreen() {
                 </ul>
               ) : (
                 <div className="text-sm leading-relaxed text-muted-foreground">
-                  Defined terms, cross-references, numbering, placeholders and date logic were
-                  all checked mechanically, and nothing was left unresolved at assembly.
+                  Defined terms, cross-references, schedule references, clause numbering,
+                  placeholders and date logic were all checked mechanically, and nothing was
+                  left unresolved at assembly.
                 </div>
               )}
             </CardBody>

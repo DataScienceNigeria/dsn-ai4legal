@@ -11,8 +11,6 @@ htmlcov/
 
 # Node
 node_modules/
-# Copied out of @superdoc/docx-engine at predev, not authored here.
-apps/web/public/superdoc/
 .next/
 out/
 *.tsbuildinfo
@@ -40,10 +38,6 @@ celerybeat-schedule*
 # the scanner configuration and the source specification.
 CLAUDE.md
 docs/
-# Anchored. A bare `scripts/` matches a directory of that name at any depth, so
-# it also swallowed apps/web/scripts, which holds the SuperDoc worker sync that
-# `prebuild` runs. The build then failed on a clone with a missing module and
-# nothing to say where it went.
 backups/
 _design_ref/
 sonar-project.properties
@@ -66,3 +60,5 @@ DSN and EqualyzAI Legal Playbook & Clause Library.xlsx
 DSN and EqualyzAI Legal Playbook revised 6 Nov 1.xlsx
 Legal Platform Contract Templates (Placeholder Ready)/
 artifacts/
+fix.md
+AI for Legal Platform - Observations and Solutions.pdf

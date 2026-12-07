@@ -23,7 +23,6 @@ const SIGNING = process.env.OPENSIGN_CLIENT_URL ?? "http://localhost:3200";
 
 const nextConfig = {
   reactStrictMode: true,
-  transpilePackages: ["superdoc"],
   eslint: { ignoreDuringBuilds: true },
   async rewrites() {
     return [

@@ -65,8 +65,8 @@ def test_upload_check_reads_split_runs_and_names_each_problem():
         "malformed",
         "obsolete",
         "unknown",
-        "unsupported",
     ]
+    assert "project_name" in report.placeholders
     assert all(problem.location for problem in report.errors)
 
 

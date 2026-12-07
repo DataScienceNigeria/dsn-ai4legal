@@ -58,6 +58,8 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     drive_version: Mapped[str | None] = mapped_column(String(32))
     """The Drive file's version number when this copy was pulled from it."""
     drive_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    drive_modified_by_name: Mapped[str | None] = mapped_column(String(256))
+    drive_modified_by_email: Mapped[str | None] = mapped_column(String(320))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""

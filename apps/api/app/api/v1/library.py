@@ -35,20 +35,24 @@ from app.schemas.matters import (
     ClauseOut,
     ClauseVariantOut,
     ClauseVersionOut,
+    DraftAddition,
     ImportAcceptance,
     ImportCandidateAcceptance,
+    OpenDraftOut,
     TemplateOut,
     TemplatePlaceholder,
     TemplateVersionOut,
     VersionDiff,
     VersionDiffLine,
     VersionProposal,
+    WithdrawProposal,
 )
 from app.services import (
     docx_import,
     library_workbook,
     memory,
     placeholders,
+    proposals,
     retirement,
     storage,
     template_check,
@@ -184,6 +188,8 @@ def create_clause(payload: ClauseCreate, db: Db, principal: CurrentUser) -> Clau
         effective_date=payload.effective_date,
         review_date=payload.review_date,
         provenance=payload.change_summary or "First version of a new clause.",
+        change_summary=payload.change_summary or "First version of a new clause.",
+        proposed_by_id=uuid.UUID(principal.user_id),
     )
     db.add(version)
     db.flush()
@@ -202,7 +208,7 @@ def create_clause(payload: ClauseCreate, db: Db, principal: CurrentUser) -> Clau
 
 @router.post("/clauses/{category}/versions", response_model=ClauseVersionOut, status_code=201)
 def propose_clause_version(
-    category: str, payload: VersionProposal, db: Db, principal: CurrentUser
+    category: str, payload: VersionProposal, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> ClauseVersion:
     """Proposals create a draft version rather than editing in place."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
@@ -218,20 +224,14 @@ def propose_clause_version(
             "Propose the change on the variant it applies to."
         )
 
-    open_drafts = [
-        v
-        for v in clause.versions
-        if v.status == VersionStatus.DRAFT.value and v.variant_id is None
-    ]
-    if open_drafts:
-        raise Conflict(
-            f"{open_drafts[0].reference} is already an open proposal on this clause. "
-            "Concurrent proposals must be merged before publication."
-        )
+    item = _clause_item(clause)
+    draft = proposals.open_draft(v for v in clause.versions if v.variant_id is None)
+    replace_reason = proposals.gate(db, item, draft, payload, principal)
 
     current = _current_clause_version(clause)
-    major = current.major if current else 1
-    minor = (current.minor + 1) if current else 1
+    major, minor = library_workbook.next_number(
+        [v for v in clause.versions if v.variant_id is None], current
+    )
 
     version = ClauseVersion(
         clause_id=clause.id,
@@ -248,9 +248,13 @@ def propose_clause_version(
         review_date=payload.review_date,
         supersedes_id=current.id if current else None,
         provenance=payload.change_summary,
+        change_summary=payload.change_summary.strip(),
+        proposed_by_id=uuid.UUID(principal.user_id),
     )
     db.add(version)
     db.flush()
+    if replace_reason:
+        proposals.close_as_replaced(db, item, draft, version, principal, entity, replace_reason)
 
     audit.record(
         db,
@@ -304,12 +308,9 @@ def propose_variant_version(
     if variant is None or entity not in variant.entities:
         raise NotFound("That clause variant was not found.")
 
-    open_drafts = [v for v in variant.versions if v.status == VersionStatus.DRAFT.value]
-    if open_drafts:
-        raise Conflict(
-            f"{open_drafts[0].reference} is already an open proposal on this variant. "
-            "Publish or withdraw it first."
-        )
+    item = _variant_item(variant)
+    draft = proposals.open_draft(variant.versions)
+    replace_reason = proposals.gate(db, item, draft, payload, principal)
 
     current = _current_of(variant.versions)
     major, minor = library_workbook.next_number(variant.versions, current)
@@ -331,6 +332,8 @@ def propose_variant_version(
         review_date=payload.review_date,
         supersedes_id=current.id if current else None,
         provenance=payload.change_summary.strip(),
+        change_summary=payload.change_summary.strip(),
+        proposed_by_id=uuid.UUID(principal.user_id),
     )
     if not version.house_position.strip():
         raise ValidationFailed(
@@ -338,6 +341,8 @@ def propose_variant_version(
         )
     db.add(version)
     db.flush()
+    if replace_reason:
+        proposals.close_as_replaced(db, item, draft, version, principal, entity, replace_reason)
 
     audit.record(
         db,
@@ -423,8 +428,10 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
 
     if clause_version is not None and clause_version.variant_id is not None:
         _require_sources([clause_version])
+    flags: list[str] = []
     if template_version is not None:
         _require_clean_placeholders(template_version)
+        flags = _flag_missing_word_source(template_version)
     model = ClauseVersion if clause_version else TemplateVersion
     _approve(db, model, version, uuid.UUID(principal.user_id))
 
@@ -448,23 +455,64 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
         object_id=reference,
         actor_id=principal.user_id,
         actor_label=principal.name,
-        after_state={"status": VersionStatus.APPROVED.value},
+        after_state={"status": VersionStatus.APPROVED.value, "flags": flags},
     )
     return Ack(
-        message=(f"{reference} published. The previous version is superseded and remains readable.")
+        message=" ".join(
+            [
+                f"{reference} published. The previous version is superseded and remains "
+                "readable.",
+                *flags,
+            ]
+        )
     )
 
 
 def _require_clean_placeholders(version: TemplateVersion) -> None:
     if not any("source" in item for item in version.variables or []):
         return
-    problems = template_check.rehearse(version.body or [], version.variables or [])
+    source = None
+    if version.source_key:
+        try:
+            source = storage.store.get(version.source_key)
+        except storage.DocumentMissing:
+            source = None
+    problems = template_check.rehearse(version.body or [], version.variables or [], source)
     if problems:
         raise Refused(
             f"{version.reference} did not fill every placeholder in a trial run, so it "
             "has not been published.",
             problems,
         )
+
+
+NO_WORD_SOURCE = (
+    "This version has no Word file, so documents generated from it are rebuilt from "
+    "saved text without the template's styles, numbering, tables, headers or footers. "
+    "Upload the Word template to keep them."
+)
+
+
+def _flag_missing_word_source(version: TemplateVersion) -> list[str]:
+    if version.source_key:
+        return []
+    report = dict(version.check_report or {})
+    warnings = [w for w in report.get("warnings", []) if w.get("kind") != "no_word_source"]
+    warnings.append(
+        {
+            "severity": "warning",
+            "kind": "no_word_source",
+            "message": NO_WORD_SOURCE,
+            "location": version.reference,
+            "excerpt": "",
+            "name": None,
+        }
+    )
+    report["warnings"] = warnings
+    report.setdefault("errors", [])
+    report.setdefault("placeholders", [])
+    version.check_report = report
+    return [NO_WORD_SOURCE]
 
 
 def _require_sources(versions: list[ClauseVersion]) -> None:
@@ -511,29 +559,158 @@ def _months_later(start: date, months: int) -> date:
 
 
 @router.post("/versions/{reference}/reject")
-def reject_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
-    version = (
-        db.execute(
-            select(ClauseVersion).where(ClauseVersion.reference == reference)
-        ).scalar_one_or_none()
-        or db.execute(
-            select(TemplateVersion).where(TemplateVersion.reference == reference)
-        ).scalar_one_or_none()
-    )
-    if version is None:
-        raise NotFound("That version was not found.")
+def reject_version(
+    reference: str,
+    db: Db,
+    principal: CurrentUser,
+    entity: WorkingEntity,
+    payload: WithdrawProposal | None = None,
+) -> Ack:
+    """Withdraw an open proposal.
 
-    version.status = VersionStatus.WITHDRAWN.value
-    audit.record(
-        db,
-        action="version_rejected",
-        object_type="version",
-        object_id=reference,
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-    )
+    The proposer may withdraw their own. Head of Legal or an admin may withdraw
+    someone else's, with a reason the proposer is told.
+    """
+    principal.require_role(*proposals.PROPOSAL_ROLES)
+    version, item = _proposal_by_reference(db, reference, entity)
+    proposals.withdraw(db, item, version, principal, entity, payload.reason if payload else None)
     return Ack(message=f"{reference} withdrawn. The current version is unchanged.")
+
+
+def _clause_item(clause: Clause) -> proposals.Item:
+    return proposals.Item(
+        kind="clause",
+        code=clause.category,
+        name=clause.name,
+        href=f"/workspace/library?tab=clauses&clause={clause.category}",
+    )
+
+
+def _variant_item(variant: ClauseVariant) -> proposals.Item:
+    return proposals.Item(
+        kind="variant",
+        code=variant.code,
+        name=variant.title,
+        href=f"/workspace/library?tab=clauses&clause={variant.clause.category}",
+    )
+
+
+def _template_item(template: Template) -> proposals.Item:
+    return proposals.Item(
+        kind="template",
+        code=template.code,
+        name=template.name,
+        href=f"/workspace/library/{template.code}",
+    )
+
+
+def _proposal_by_reference(db, reference: str, entity: str):
+    clause_version = db.execute(
+        select(ClauseVersion).where(ClauseVersion.reference == reference)
+    ).scalar_one_or_none()
+    if clause_version is not None:
+        if clause_version.variant is not None:
+            if entity not in clause_version.variant.entities:
+                raise NotFound("That version was not found.")
+            return clause_version, _variant_item(clause_version.variant)
+        return clause_version, _clause_item(clause_version.clause)
+    template_version = db.execute(
+        select(TemplateVersion).where(TemplateVersion.reference == reference)
+    ).scalar_one_or_none()
+    if template_version is None:
+        raise NotFound("That version was not found.")
+    return template_version, _template_item(template_version.template)
+
+
+@router.get("/library/{kind}/{code}/open-draft", response_model=OpenDraftOut | None)
+def get_open_draft(
+    kind: str, code: str, db: Db, principal: CurrentUser, entity: WorkingEntity
+) -> dict | None:
+    """The proposal already open on a clause, clause variant or template.
+
+    Shown before a new proposal is written, so nobody starts one only to have
+    it refused.
+    """
+    principal.require_role(*proposals.PROPOSAL_ROLES)
+    if kind == "clause":
+        clause = db.execute(
+            select(Clause).where(Clause.category == code.upper())
+        ).scalar_one_or_none()
+        if clause is None:
+            raise NotFound("That clause category was not found.")
+        item = _clause_item(clause)
+        draft = proposals.open_draft(v for v in clause.versions if v.variant_id is None)
+    elif kind == "variant":
+        variant = db.execute(
+            select(ClauseVariant).where(ClauseVariant.code == code.upper())
+        ).scalar_one_or_none()
+        if variant is None or entity not in variant.entities:
+            raise NotFound("That clause variant was not found.")
+        item = _variant_item(variant)
+        draft = proposals.open_draft(variant.versions)
+    elif kind == "template":
+        template = db.execute(
+            select(Template).where(Template.code == code)
+        ).scalar_one_or_none()
+        if template is None:
+            raise NotFound(TEMPLATE_NOT_FOUND)
+        item = _template_item(template)
+        draft = proposals.open_draft(template.versions)
+    else:
+        raise NotFound("Choose a clause, a clause variant or a template.")
+    return proposals.describe(db, item, draft, principal) if draft else None
+
+
+@router.put("/versions/{reference}/draft", response_model=ClauseVersionOut)
+def add_to_clause_draft(
+    reference: str,
+    payload: DraftAddition,
+    db: Db,
+    principal: CurrentUser,
+    entity: WorkingEntity,
+) -> ClauseVersion:
+    """Add a change to a clause proposal that is already open.
+
+    Any member of the legal team may, rather than opening a competing
+    proposal. The wording is replaced, the summary keeps every contributor's
+    note under their name, and the proposer is told.
+    """
+    principal.require_role(*proposals.PROPOSAL_ROLES)
+    version, item = _proposal_by_reference(db, reference, entity)
+    if not isinstance(version, ClauseVersion):
+        raise Conflict(
+            "A template proposal is changed by uploading a revised Word file to it."
+        )
+    proposals.require_open(version)
+    summary = proposals.checked_summary(payload.change_summary)
+    _checked_proposal(
+        VersionProposal(
+            change_summary=summary,
+            house_position=payload.house_position,
+            standard_position=payload.standard_position,
+            fallbacks=payload.fallbacks,
+            unacceptable_position=payload.unacceptable_position,
+        )
+    )
+    before = {
+        "house_position": version.house_position,
+        "fallbacks": version.fallbacks,
+        "unacceptable_position": version.unacceptable_position,
+    }
+    if payload.house_position is not None:
+        version.house_position = payload.house_position
+    if payload.standard_position is not None:
+        version.standard_position = payload.standard_position
+    if payload.fallbacks is not None:
+        version.fallbacks = [f.model_dump() for f in payload.fallbacks]
+    if payload.unacceptable_position is not None:
+        version.unacceptable_position = payload.unacceptable_position
+    proposals.append_summary(version, principal, summary)
+    db.flush()
+    proposals.record_addition(
+        db, item, version, principal, entity, summary, {"before": before}
+    )
+    return version
 
 
 @router.get("/templates")
@@ -644,8 +821,8 @@ def import_agreement_template(
     if report.errors:
         count = len(report.errors)
         raise TemplateRejected(
-            f"The placeholders in this file have {count} problem{'s' if count > 1 else ''}. "
-            "Correct them in Word and upload it again.",
+            f"This file has {count} problem{'s' if count > 1 else ''} that would stop it "
+            "generating correctly. Correct them in Word and upload it again.",
             [problem.as_dict() for problem in report.problems],
         )
 
@@ -659,10 +836,7 @@ def import_agreement_template(
             (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
         )
         if open_draft is not None:
-            raise Conflict(
-                f"{open_draft.reference} is already an open draft of {template.name}. "
-                "Publish or withdraw it before importing another version."
-            )
+            proposals.refuse_while_open(db, _template_item(template), open_draft, principal)
     major, minor = _next_version(template, version_label)
 
     key = storage.upload_key(f"templates/{entity}", filename)
@@ -721,6 +895,7 @@ def import_agreement_template(
         source_filename=filename,
         check_report=report.as_dict(),
         import_id=record.id,
+        proposed_by_id=uuid.UUID(principal.user_id),
     )
     db.add(version)
     db.flush()
@@ -841,6 +1016,7 @@ def _block_from(candidate) -> dict:
         "number": candidate.number,
         "heading": candidate.heading,
         "text": candidate.text,
+        "role": candidate.role,
     }
 
 
@@ -983,64 +1159,86 @@ def save_template_source(
     code: str,
     db: Db,
     principal: CurrentUser,
+    entity: WorkingEntity,
     file: Annotated[UploadFile, File()],
+    change_summary: Annotated[str, Form()] = "",
 ) -> dict:
-    """Save an edit to the template's open draft.
+    """Add a change to the template's open draft by uploading a revised Word file.
 
     Only a draft. An approved version is what documents were generated from
     and what approvals were bound to, so editing one in place would change the
-    past. Propose a new version instead, which is the path that exists.
+    past. The file is scanned and checked like an import, and refused with
+    each problem when it would not generate. The draft's blocks and fields
+    are rebuilt from the new file, and the proposer is told.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(*proposals.PROPOSAL_ROLES)
+    summary = proposals.checked_summary(change_summary)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
     _refuse_retired(template, template.code)
 
-    draft = next(
-        (v for v in template.versions if v.status == VersionStatus.DRAFT.value), None
-    )
+    draft = proposals.open_draft(template.versions)
     if draft is None:
         raise Conflict(
-            "This template has no open draft. Propose a change first, which creates one, "
-            "and edit that."
-        )
-
-    if _source_missing(draft):
-        raise Conflict(
-            "The original file of this draft is missing, so an edit cannot be saved over "
-            "it. Start editing from the rebuilt version first, which records that the "
-            "original was replaced."
+            f"{template.name} has no open proposal to add to. Propose a change first, "
+            "which opens one."
         )
 
     data = file.file.read()
-    digest = storage.validate_upload(f"{code}.docx", DOCX_MEDIA_TYPE, data)
+    filename = file.filename or f"{code}.docx"
+    digest = storage.validate_upload(filename, DOCX_MEDIA_TYPE, data)
     if digest == draft.source_hash:
-        return {"revision": draft.reference, "saved": False, "message": "Nothing changed."}
+        raise ValidationFailed(
+            "This file is the same as the one already on the proposal.",
+            {"file": "Choose the revised Word file."},
+        )
 
     clean, scan_detail = storage.scan_upload(data)
     if not clean:
         raise ValidationFailed(
-            "That version was refused and has not been saved.", {"file": scan_detail}
+            "That file was refused and has not been saved.", {"file": scan_detail}
         )
 
+    try:
+        report = template_check.scan(data)
+        candidates, _ = docx_import.extract(data)
+    except docx_import.NotADocx as exc:
+        raise ValidationFailed(str(exc), {"file": str(exc)}) from exc
+    if report.errors:
+        count = len(report.errors)
+        raise TemplateRejected(
+            f"This file has {count} problem{'s' if count > 1 else ''} that would stop it "
+            "generating correctly, and has not been saved. Correct them in Word and upload "
+            "it again.",
+            [problem.as_dict() for problem in report.problems],
+        )
+
+    before = {"file": draft.source_key, "hash": draft.source_hash}
     draft.source_key = f"templates/{template.code}/{draft.reference}-{digest[:12]}.docx"
     draft.source_hash = digest
+    draft.source_filename = filename
+    draft.check_report = report.as_dict()
+    draft.body = [_block_from(candidate) for candidate in candidates]
+    draft.variables = template_fields.declarations(report.placeholders)
     storage.store.put(draft.source_key, data, DOCX_MEDIA_TYPE)
+    proposals.append_summary(draft, principal, summary)
+    db.flush()
 
-    audit.record(
+    proposals.record_addition(
         db,
-        action="template_draft_edited",
-        object_type="template",
-        object_id=template.code,
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-        after_state={"version": draft.reference, "hash": digest},
+        _template_item(template),
+        draft,
+        principal,
+        entity,
+        summary,
+        {"before": before, "file": filename, "hash": digest},
     )
     return {
         "revision": draft.reference,
         "saved": True,
         "saved_at": datetime.now(UTC).isoformat(),
+        "message": f"Your change was added to {draft.reference}.",
     }
 
 
@@ -1092,7 +1290,7 @@ def rebuild_template_source(code: str, db: Db, principal: CurrentUser) -> dict:
 
 @router.post("/templates/{code}/versions", response_model=TemplateVersionOut, status_code=201)
 def propose_template_version(
-    code: str, payload: VersionProposal, db: Db, principal: CurrentUser
+    code: str, payload: VersionProposal, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> TemplateVersion:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
@@ -1100,16 +1298,12 @@ def propose_template_version(
         raise NotFound(TEMPLATE_NOT_FOUND)
 
     _refuse_retired(template, template.code)
-    open_drafts = [v for v in template.versions if v.status == VersionStatus.DRAFT.value]
-    if open_drafts:
-        raise Conflict(
-            f"{open_drafts[0].reference} is already an open proposal. Concurrent "
-            "proposals must be merged before publication."
-        )
+    item = _template_item(template)
+    draft = proposals.open_draft(template.versions)
+    replace_reason = proposals.gate(db, item, draft, payload, principal)
 
     current = _current_template_version(template)
-    major = current.major if current else 1
-    minor = (current.minor + 1) if current else 1
+    major, minor = library_workbook.next_number(template.versions, current)
 
     version = TemplateVersion(
         template_id=template.id,
@@ -1130,9 +1324,21 @@ def propose_template_version(
         source_key=current.source_key if current else None,
         source_hash=current.source_hash if current else None,
         import_id=current.import_id if current else None,
+        proposed_by_id=uuid.UUID(principal.user_id),
     )
     db.add(version)
     db.flush()
+    if replace_reason:
+        proposals.close_as_replaced(db, item, draft, version, principal, entity, replace_reason)
+    audit.record(
+        db,
+        action="template_version_proposed",
+        object_type="template_version",
+        object_id=version.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={"summary": payload.change_summary},
+    )
     return version
 
 

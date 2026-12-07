@@ -3,9 +3,10 @@
 import * as React from "react";
 
 import { Icon } from "@/components/app/icons";
+import { OpenProposalCard, reasonProblem, WithdrawDialog } from "@/components/app/open-proposal";
 import { StepUpGate } from "@/components/app/step-up";
 import { useRoles, useSession } from "@/components/app/session";
-import { SuperDocEditor } from "@/components/app/superdoc-editor";
+import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
   Card,
@@ -23,9 +24,9 @@ import {
   Select,
   Textarea,
 } from "@/components/ui";
-import { api, download, postForm, type TemplateProblem } from "@/lib/api";
+import { api, ApiError, download, postForm, type TemplateProblem } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
-import type { Clause, Fallback, Playbook } from "@/lib/types";
+import type { Clause, Fallback, OpenDraft, Playbook } from "@/lib/types";
 import { cn, titleCase } from "@/lib/utils";
 
 const AUTHORITIES = ["house", "fallback_1", "fallback_2", "fallback_3", "outside"];
@@ -54,6 +55,8 @@ export function ProposeVersion({
   current,
   onDone,
   variant = "dark",
+  replace = null,
+  onClosed,
 }: Readonly<{
   kind: "clause" | "variant" | "template";
   code: string;
@@ -67,6 +70,8 @@ export function ProposeVersion({
   /* "default" inside a More menu, which takes away a button's fill: the dark
      variant's light text was left on the menu's light panel. */
   variant?: "dark" | "default";
+  replace?: string | null;
+  onClosed?: () => void;
 }>) {
   const [open, setOpen] = React.useState(false);
   const [summary, setSummary] = React.useState("");
@@ -76,6 +81,32 @@ export function ProposeVersion({
   const [fallbacks, setFallbacks] = React.useState<(Fallback & { id: string })[]>([]);
   const [effective, setEffective] = React.useState("");
   const [review, setReview] = React.useState("");
+  const [replacing, setReplacing] = React.useState<string | null>(null);
+  const [replaceReason, setReplaceReason] = React.useState("");
+  const [replaceError, setReplaceError] = React.useState<string | null>(null);
+  const [raced, setRaced] = React.useState<OpenDraft | null>(null);
+  const replaceId = React.useId();
+  const existing = useApi<OpenDraft | null>(
+    open ? `/library/${kind}/${code}/open-draft` : null,
+    [open, kind, code],
+  );
+  const draft = raced ?? existing.data;
+  const showDraft = Boolean(draft) && replacing !== draft?.reference;
+
+  React.useEffect(() => {
+    if (!replace) return;
+    setReplacing(replace);
+    setOpen(true);
+  }, [replace]);
+
+  const close = () => {
+    onClosed?.();
+    setOpen(false);
+    setReplacing(null);
+    setReplaceReason("");
+    setReplaceError(null);
+    setRaced(null);
+  };
 
   React.useEffect(() => {
     if (!open) return;
@@ -96,20 +127,42 @@ export function ProposeVersion({
       variant: `/clause-variants/${code}/versions`,
       template: `/templates/${code}/versions`,
     }[kind];
-    await api(path, {
-      method: "POST",
-      body: {
-        change_summary: summary,
+    if (replacing) {
+      const problem = reasonProblem(replaceReason);
+      setReplaceError(problem);
+      if (problem) {
+        document.getElementById(replaceId)?.focus();
+        return;
+      }
+    }
+    try {
+      await api(path, {
+        method: "POST",
+        body: {
+          change_summary: summary,
+          replaces: replacing ?? undefined,
+          replace_reason: replacing ? replaceReason.trim() : undefined,
         house_position: housePosition || undefined,
         standard_position: kind === "variant" ? standardPosition || undefined : undefined,
         unacceptable_position: unacceptable || undefined,
         fallbacks: fallbacks.length ? fallbacks : undefined,
-        effective_date: effective || undefined,
-        review_date: review || undefined,
-      },
-    });
+          effective_date: effective || undefined,
+          review_date: review || undefined,
+        },
+      });
+    } catch (exception) {
+      if (exception instanceof ApiError && exception.problem.open_draft) {
+        setRaced(exception.problem.open_draft as OpenDraft);
+        setReplacing(null);
+        return;
+      }
+      if (exception instanceof ApiError && exception.fieldErrors.replace_reason) {
+        setReplaceError(exception.fieldErrors.replace_reason);
+      }
+      throw exception;
+    }
     onDone();
-    setOpen(false);
+    close();
     setSummary("");
   });
 
@@ -122,19 +175,48 @@ export function ProposeVersion({
 
   return (
     <>
-      <Button size="sm" variant={variant} onClick={() => setOpen(true)}>
-        <Icon name="rename" className="h-4 w-4" />
-        Propose a change
-      </Button>
+      {replace ? null : (
+        <Button size="sm" variant={variant} onClick={() => setOpen(true)}>
+          <Icon name="rename" className="h-4 w-4" />
+          Propose a change
+        </Button>
+      )}
       <Modal
-        open={open}
-        title={`Propose a new ${kind === "template" ? "template" : "clause"} version`}
+        open={open && showDraft && Boolean(draft)}
+        title="A proposal is already open"
+        subtitle="Only one proposal can be open at a time. Add your change to it, withdraw it, or replace it."
+        width="lg"
+        onClose={close}
+        footer={<Button onClick={close}>Close</Button>}
+      >
+        {draft ? (
+          <OpenProposalCard
+            draft={draft}
+            onChanged={() => {
+              setRaced(null);
+              existing.reload();
+              onDone();
+            }}
+            onReplace={() => {
+              setReplacing(draft.reference);
+              setReplaceError(null);
+            }}
+          />
+        ) : null}
+      </Modal>
+      <Modal
+        open={open && !showDraft && !existing.loading}
+        title={
+          replacing
+            ? `Replace ${replacing} with a new proposal`
+            : `Propose a new ${kind === "template" ? "template" : "clause"} version`
+        }
         subtitle="This creates a draft. It is not house position and cannot generate anything until it is published."
         width="lg"
-        onClose={() => setOpen(false)}
+        onClose={close}
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={close}>Cancel</Button>
             <Button
               variant="primary"
               disabled={summary.trim().length < 10 || propose.busy}
@@ -145,6 +227,26 @@ export function ProposeVersion({
           </>
         }
       >
+        {replacing ? (
+          <Field
+            label={`Why ${replacing} is being replaced`}
+            required
+            hint="Recorded on the audit trail and sent to the proposer. 3 to 500 characters."
+            error={replaceError}
+          >
+            <Textarea
+              id={replaceId}
+              rows={2}
+              maxLength={550}
+              value={replaceReason}
+              aria-invalid={Boolean(replaceError)}
+              onChange={(event) => {
+                setReplaceReason(event.target.value);
+                if (replaceError) setReplaceError(reasonProblem(event.target.value));
+              }}
+            />
+          </Field>
+        ) : null}
         <Field
           label="What is changing and why"
           required
@@ -265,9 +367,16 @@ export function ProposeVersion({
 export function VersionDecision({
   reference,
   status,
+  proposedById,
   onDone,
-}: Readonly<{ reference: string; status: string; onDone: () => void }>) {
+}: Readonly<{
+  reference: string;
+  status: string;
+  proposedById?: string | null;
+  onDone: () => void;
+}>) {
   const { has } = useRoles();
+  const { me } = useSession();
   const [confirming, setConfirming] = React.useState<"publish" | "reject" | null>(null);
 
   const act = useAction(async (action: string) => {
@@ -286,7 +395,7 @@ export function VersionDecision({
       </Button>
       <Button size="sm" variant="destructive" onClick={() => setConfirming("reject")}>
         <Icon name="trash" className="h-4 w-4" />
-        Reject
+        Withdraw
       </Button>
       <Confirm
         open={confirming === "publish"}
@@ -298,16 +407,16 @@ export function VersionDecision({
         onCancel={() => setConfirming(null)}
         onConfirm={() => void act.run("publish")}
       />
-      <Confirm
+      <WithdrawDialog
         open={confirming === "reject"}
-        title={`Reject ${reference}`}
-        detail="The draft is withdrawn. The version in force is unchanged."
-        confirmLabel="Withdraw it"
-        destructive
-        busy={act.busy}
-        error={act.error?.message}
-        onCancel={() => setConfirming(null)}
-        onConfirm={() => void act.run("reject")}
+        reference={reference}
+        proposer={null}
+        needsReason={!proposedById || proposedById !== me?.id}
+        onClose={() => setConfirming(null)}
+        onDone={() => {
+          setConfirming(null);
+          onDone();
+        }}
       />
       <StepUpGate action="Publishing a library version" state={act} />
     </>
@@ -860,18 +969,10 @@ export function DocumentReader({
   open: boolean;
   onClose: () => void;
 }>) {
-  const { me } = useSession();
-
   return (
     <Modal open={open} title={title} subtitle={subtitle} width="lg" onClose={onClose}>
       {open ? (
-        <SuperDocEditor
-          source={source}
-          documentName={name}
-          mode="viewing"
-          exportable={false}
-          user={{ name: me?.name ?? "Reader", email: me?.email ?? "" }}
-        />
+        <WordViewer source={source} documentName={name} downloadable={false} />
       ) : null}
     </Modal>
   );
@@ -1046,7 +1147,12 @@ export function ClauseVersionList({
                 <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
                   {version.house_position}
                 </span>
-                <VersionDecision reference={version.reference} status={version.status} onDone={onChanged} />
+                <VersionDecision
+                  reference={version.reference}
+                  status={version.status}
+                  proposedById={version.proposed_by_id}
+                  onDone={onChanged}
+                />
               </div>
             ))}
           </div>

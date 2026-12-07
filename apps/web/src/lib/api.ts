@@ -11,6 +11,7 @@ export type ProblemDetail = {
   field_errors?: Record<string, string>;
   reasons?: string[];
   problems?: TemplateProblem[];
+  open_draft?: unknown;
 };
 
 export type TemplateProblem = {

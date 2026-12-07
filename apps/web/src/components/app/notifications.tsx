@@ -17,6 +17,9 @@ const KIND_LABEL: Record<string, string> = {
   findings_raised: "Review",
   request_returned: "Request",
   request_resubmitted: "Request",
+  proposal_change_added: "Proposal",
+  proposal_withdrawn: "Proposal",
+  proposal_replaced: "Proposal",
 };
 
 function age(iso: string): string {

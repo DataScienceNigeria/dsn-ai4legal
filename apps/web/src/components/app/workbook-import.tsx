@@ -197,7 +197,12 @@ export function ClauseVariants({
                   {canPropose && !variant.versions.some((v) => v.status === "draft") ? (
                     <ProposeVersion kind="variant" code={variant.code} current={shown} onDone={onChanged} />
                   ) : null}
-                  <VersionDecision reference={shown.reference} status={shown.status} onDone={onChanged} />
+                  <VersionDecision
+                  reference={shown.reference}
+                  status={shown.status}
+                  proposedById={shown.proposed_by_id}
+                  onDone={onChanged}
+                />
                 </div>
               </div>
               <Positions version={shown} />

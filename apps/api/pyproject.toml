@@ -21,6 +21,7 @@ dependencies = [
     "azure-identity>=1.15",
     "python-docx>=1.1",
     "docxtpl>=0.19",
+    "lxml>=5.3",
     "openai>=1.60",
     "pgvector>=0.3.6",
     # Pure Python, no transitive dependencies. The enrolment QR is drawn on

@@ -4,8 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import * as React from "react";
 
-import { useSession } from "@/components/app/session";
-import { SuperDocEditor } from "@/components/app/superdoc-editor";
+import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
   Card,
@@ -31,7 +30,6 @@ const ASKS: Record<string, string> = {
 export default function ReadForConfirmation() {
   const { approvalId } = useParams<{ approvalId: string }>();
   const router = useRouter();
-  const { me } = useSession();
 
   const waiting = useApi<AwaitingDecision[]>("/approvals/awaiting");
   const [asking, setAsking] = React.useState<string | null>(null);
@@ -126,12 +124,10 @@ export default function ReadForConfirmation() {
 
       <Card>
         <CardBody className="p-0 sm:p-0">
-          <SuperDocEditor
+          <WordViewer
             source={`/documents/${row.document_id}/download`}
             documentName={row.document_name}
-            mode="viewing"
-            exportable={false}
-            user={{ name: me?.name ?? "Reviewer", email: me?.email ?? "" }}
+            downloadable={false}
             height="min(calc(100vh - 20rem), 78vh)"
           />
         </CardBody>

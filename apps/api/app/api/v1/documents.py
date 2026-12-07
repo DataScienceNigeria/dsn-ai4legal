@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import secrets
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Annotated
 
@@ -12,7 +16,14 @@ from sqlalchemy import func, select, text
 from app.api.v1.counterparties import registered_address
 from app.core import access, audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
+from app.core.errors import (
+    Conflict,
+    Forbidden,
+    NotFound,
+    PlatformError,
+    Refused,
+    ValidationFailed,
+)
 from app.db.models.contract import Approval, SignatureRequest
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document, ReviewFinding
@@ -35,20 +46,45 @@ from app.schemas.matters import (
     AutoIssueRequest,
     DocumentOut,
     DriveLinkIn,
+    DriveStatusOut,
     FindingDecision,
     FindingOut,
     GenerateRequest,
     RoundSummary,
 )
 from app.services import approvals as approval_service
-from app.services import autoissue, docx_comments, docx_import, drive, memory, merge_fields, storage
-from app.services import checks as check_service
-from app.services.generation import generate, render_docx, validate_variables
+from app.services import (
+    autoissue,
+    docx_comments,
+    docx_import,
+    docx_structure,
+    drive,
+    memory,
+    merge_fields,
+    storage,
+    structure_checks,
+    template_check,
+)
+from app.services.generation import (
+    generate,
+    generate_from_word,
+    render_docx,
+    validate_variables,
+)
 from app.services.hashing import file_hash
 
 DOCUMENT_NOT_FOUND = "That document was not found."
 
+logger = logging.getLogger(__name__)
+
+DRIVE_CLOSED_SIGNED = "Signed copy. This is the final version; pulling from Drive is closed."
+SOURCE_SAVE_CLOSED = (
+    "Documents are not edited in the platform. Edit the draft in Google Drive and bring "
+    "it in with Pull latest. For their paper, add the revised file to the matter."
+)
+
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+GENERATED_FILE = "/generated/"
 
 router = APIRouter(tags=["documents"])
 
@@ -494,14 +530,35 @@ def generate_document(
     if refusals:
         raise Refused("This document cannot be generated.", refusals)
 
-    result = generate(
-        template_reference=version.reference,
-        body=version.body,
-        declared_variables=version.variables,
-        facts=facts,
-        clause_texts=_clause_texts(db, version.clause_references or []),
-        expected_parties=[facts["our_entity"], counterparty.legal_name],
-    )
+    expected_parties = [facts["our_entity"], counterparty.legal_name]
+    if version.source_key:
+        try:
+            source = storage.store.get(version.source_key)
+        except storage.DocumentMissing as exc:
+            raise Refused(
+                "This document cannot be generated.",
+                [
+                    f"The Word file of {version.reference} is missing from the document "
+                    "store, so the template's own formatting and numbering cannot be used. "
+                    "Upload the template file again."
+                ],
+            ) from exc
+        result = generate_from_word(
+            template_reference=version.reference,
+            source=source,
+            declared_variables=version.variables or [],
+            facts=facts,
+            expected_parties=expected_parties,
+        )
+    else:
+        result = generate(
+            template_reference=version.reference,
+            body=version.body,
+            declared_variables=version.variables,
+            facts=facts,
+            clause_texts=_clause_texts(db, version.clause_references or []),
+            expected_parties=expected_parties,
+        )
 
     # Generation is deterministic, so two callers asking for the same document
     # produce the same hash. Without this lock both pass the check below and
@@ -549,6 +606,7 @@ def generate_document(
                 "provenance": b.provenance,
                 "source_reference": b.source_reference,
                 "novel": b.novel,
+                "role": b.role,
             }
             for b in result.blocks
         ],
@@ -560,6 +618,12 @@ def generate_document(
         open_items=result.open_items,
         consistency_checks=[c.as_dict() for c in result.checks],
     )
+    if result.file is not None:
+        document.storage_key = (
+            f"matters/{matter.number}{GENERATED_FILE}{version.reference}-"
+            f"{result.content_hash[:12]}.docx"
+        )
+        storage.store.put(document.storage_key, result.file, DOCX_MEDIA_TYPE)
     db.add(document)
     db.flush()
 
@@ -602,14 +666,67 @@ def generate_document(
             "hash": document.content_hash,
             "template": version.reference,
             "clauses": result.clause_references,
+            "generated_from": "word_source" if result.file is not None else "saved_text",
+            "source_hash": version.source_hash if result.file is not None else None,
+            "file": document.storage_key,
+            "validation": "passed"
+            if all(c.passed or not c.blocking for c in result.checks)
+            else "blocked",
         },
     )
     return _to_out(document)
 
 
+def _expected_parties(db, document: Document) -> list[str]:
+    matter = db.get(Matter, document.matter_id) if document.matter_id else None
+    counterparty = (
+        db.get(Counterparty, matter.counterparty_id)
+        if matter and matter.counterparty_id
+        else None
+    )
+    organisation = (
+        db.execute(
+            select(Organisation).where(Organisation.entity_code == document.entity)
+        ).scalar_one_or_none()
+        if document.entity
+        else None
+    )
+    return [
+        name
+        for name in (
+            organisation.legal_name if organisation else None,
+            counterparty.legal_name if counterparty else None,
+        )
+        if name
+    ]
+
+
+def _file_checks(data: bytes, expected: list[str] | None, ours: bool) -> list:
+    """Numbering, references and the rest, read from the Word file itself."""
+    structure = docx_structure.read(data)
+    items, schedules = structure_checks.items_from_structure(structure)
+    checks = structure_checks.run_document(items, schedules, expected or None)
+    if ours:
+        checks.append(template_check.output_check(data))
+    return checks
+
+
+def _check_rows(checks: list) -> tuple[list[dict], list[str]]:
+    return [check.as_dict() for check in checks], [
+        f"{check.name.replace('_', ' ')}: {item}"
+        for check in checks
+        if not check.passed
+        for item in check.items
+    ]
+
+
 def _to_out(document: Document) -> DocumentOut:
     model = DocumentOut.model_validate(document)
-    model.signed_copy_held = bool(document.storage_key) and document.immutable
+    model.signed_copy_held = (
+        bool(document.storage_key)
+        and document.immutable
+        and GENERATED_FILE not in document.storage_key
+    )
     return model
 
 
@@ -619,7 +736,7 @@ def get_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Docu
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
     access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
-    return _to_out(document)
+    return _with_drive_state(db, document)
 
 
 @router.get("/documents/{document_id}/signed")
@@ -635,7 +752,7 @@ def signed_copy(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respo
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
     access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
-    if not document.storage_key:
+    if not document.storage_key or GENERATED_FILE in document.storage_key:
         raise NotFound(
             "No signed copy is held for this document. It may not have been executed "
             "through the signing service."
@@ -769,121 +886,17 @@ def list_documents(
     return [_to_out(d) for d in documents]
 
 
-@router.put("/documents/{document_id}/source", response_model=DocumentOut)
-def save_document_source(
-    document_id: uuid.UUID,
-    db: Db,
-    principal: CurrentUser,
-    file: Annotated[UploadFile, File()],
-) -> DocumentOut:
-    """Save an edit to their paper, as a new version of it.
-
-    Every change to a counterparty draft is made here, by a person. The review
-    suggests and says which clause it is about; the wording that goes in is
-    typed by whoever is accountable for it, which is the only arrangement where
-    the document and the record of who changed it cannot drift apart.
-
-    A new version rather than an edit in place. The previous one is what a
-    round of findings was raised against, and rewriting it would leave those
-    findings describing a document that no longer exists.
-    """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN, Role.COUNSEL)
-
-    document = db.get(Document, document_id)
-    if document is None:
-        raise NotFound(DOCUMENT_NOT_FOUND)
-    if document.immutable:
-        raise Conflict(
-            "This is the executed copy and cannot be edited. To change what was signed, "
-            "record an amendment against the contract."
-        )
-    if document.document_type != DocumentType.COUNTERPARTY.value:
-        raise Conflict(
-            "Only counterparty paper is edited here. A document generated from an approved "
-            "template is changed by changing the template or the facts it was built from."
-        )
-
-    matter = db.get(Matter, document.matter_id) if document.matter_id else None
-    if matter is None:
-        raise NotFound("That matter was not found.")
-
-    data = file.file.read()
-    digest = storage.validate_upload(document.name, DOCX_MEDIA_TYPE, data)
-    if digest == document.content_hash:
-        return _to_out(document)
-
-    superseding = db.execute(
-        select(Document).where(Document.supersedes_id == document.id)
-    ).scalars().first()
-    if superseding is not None:
-        raise Conflict(
-            f"{document.name} has already been superseded by version {superseding.version}. "
-            "Edit that one, or your changes would fork the draft."
-        )
-
-    try:
-        blocks = docx_import.read_blocks(data)
-    except docx_import.NotADocx as exc:
-        raise ValidationFailed("That file could not be read.", {"file": str(exc)}) from exc
-
-    key = storage.upload_key(f"matters/{matter.number}/counterparty", document.name)
-    storage.store.put(key, data, DOCX_MEDIA_TYPE)
-
-    edited = Document(
-        matter_id=matter.id,
-        entity=matter.entity,
-        name=document.name,
-        document_type=DocumentType.COUNTERPARTY.value,
-        version=document.version + 1,
-        template_version_ref=None,
-        clause_versions=[],
-        input_values={},
-        blocks=blocks,
-        content_hash=digest,
-        storage_key=key,
-        classification=document.classification,
-        generated_by_id=uuid.UUID(principal.user_id),
-        generated_at=datetime.now(UTC),
-        novel_clause_count=0,
-        open_items=list(document.open_items),
-        consistency_checks=[],
-        supersedes_id=document.id,
-    )
-    db.add(edited)
-    db.flush()
-
-    audit.record(
-        db,
-        action="counterparty_paper_edited",
-        object_type="document",
-        object_id=str(edited.id),
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-        entity=matter.entity,
-        after_state={
-            "matter": matter.number,
-            "from": str(document.id),
-            "version": edited.version,
-            "hash": digest,
-        },
-    )
-    return _to_out(edited)
-
-
-def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
+@router.put("/documents/{document_id}/source")
+def save_document_source(document_id: uuid.UUID, principal: CurrentUser) -> None:
+    """Refused. Edits are made in Google Drive and brought in with a pull."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    document = db.get(Document, document_id)
-    if document is None:
-        raise NotFound(DOCUMENT_NOT_FOUND)
-    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
-    if document.immutable or document.document_type != DocumentType.DRAFT.value:
-        raise Conflict(
-            "Only a generated draft is reviewed in Google Drive. Executed copies and "
-            "counterparty paper are not."
-        )
+    raise Conflict(SOURCE_SAVE_CLOSED)
+
+
+def _later_version(db, document: Document) -> Document | None:
     if document.matter_id is None:
-        raise Conflict("Only a draft on a matter is reviewed in Google Drive.")
-    later = db.execute(
+        return None
+    return db.execute(
         select(Document)
         .where(
             Document.matter_id == document.matter_id,
@@ -892,11 +905,81 @@ def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
         )
         .order_by(Document.version.desc())
     ).scalars().first()
+
+
+def drive_closed_reason(db, document: Document) -> str | None:
+    """Why this copy no longer takes a pull from Drive, or None while it does."""
+    if document.immutable or document.document_type == DocumentType.EXECUTED.value:
+        return DRIVE_CLOSED_SIGNED
+    later = _later_version(db, document)
     if later is not None:
-        raise Conflict(
-            f"This is not the latest version. Version {later.version} is, so use that one."
+        return (
+            f"Superseded by version {later.version}. Pulling from Drive is closed on this "
+            "copy; use the latest version instead."
         )
+    return None
+
+
+def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    closed = drive_closed_reason(db, document)
+    if closed:
+        raise Conflict(closed)
+    if document.document_type != DocumentType.DRAFT.value:
+        raise Conflict(
+            "Only a generated draft is reviewed in Google Drive. Counterparty paper is not."
+        )
+    if document.matter_id is None:
+        raise Conflict("Only a draft on a matter is reviewed in Google Drive.")
     return document
+
+
+@contextmanager
+def _drive_failure_reference(document: Document, act: str) -> Iterator[None]:
+    """Log a failed Drive call under a short reference the person can quote."""
+    try:
+        yield
+    except PlatformError as exc:
+        reference = secrets.token_hex(4).upper()
+        logger.warning(
+            "Drive %s failed for document %s, reference %s: %s %s",
+            act,
+            document.id,
+            reference,
+            exc.detail,
+            exc.field_errors or "",
+            exc_info=exc.__cause__ is not None,
+        )
+        exc.detail = f"{exc.detail} Nothing was changed. Reference: {reference}"
+        raise
+    except Exception as exc:
+        reference = secrets.token_hex(4).upper()
+        logger.exception(
+            "Drive %s failed for document %s, reference %s", act, document.id, reference
+        )
+        raise drive.DriveUnavailable(
+            f"The {act} from Google Drive failed. Nothing was changed. Reference: {reference}"
+        ) from exc
+
+
+def _drive_modified_at(meta: drive.DriveMeta) -> datetime | None:
+    if not meta.modified_at:
+        return None
+    return datetime.fromisoformat(meta.modified_at.replace("Z", "+00:00"))
+
+
+def _drive_state(document: Document, meta: drive.DriveMeta, trigger: str) -> dict:
+    return {
+        "trigger": trigger,
+        "drive_file_id": document.drive_file_id,
+        "drive_version": meta.version or None,
+        "drive_modified_at": meta.modified_at or None,
+        "drive_modified_by": meta.modified_by_email or meta.modified_by_name or None,
+    }
 
 
 @router.put("/documents/{document_id}/drive-link", response_model=DocumentOut)
@@ -927,51 +1010,66 @@ def save_drive_link(
     return _to_out(document)
 
 
-@router.post("/documents/{document_id}/drive-pull", response_model=DocumentOut)
-def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
-    """Fetch the Drive file as it stands now and save it as the next version.
+def pull_latest(db, document: Document, principal, trigger: str) -> Document:
+    """Freeze the Drive file as it stands now and return the copy that holds it.
 
-    The new version holds the file itself, so what is approved and signed is
-    exactly what was pulled, whatever happens to the Drive file afterwards.
+    The same document comes back when Drive has nothing newer, so a pull or a
+    submission with no Drive change never makes a version. The new version holds
+    the file itself, so what is approved and signed is exactly what was pulled,
+    whatever happens to the Drive file afterwards.
     """
-    document = _editable_agreement(db, document_id, principal)
     if not document.drive_file_id:
         raise ValidationFailed(
             "Save the Drive link before pulling.", {"url": "A Drive link is required."}
         )
 
-    pulled = drive.fetch(document.drive_file_id)
-    digest = storage.validate_upload(document.name, DOCX_MEDIA_TYPE, pulled.data)
-    if digest == document.content_hash:
-        return _to_out(document)
-    clean, scan_detail = storage.scan_upload(pulled.data)
-    if not clean:
-        raise ValidationFailed(
-            "The file from Drive failed the malware scan.", {"file": scan_detail}
+    with _drive_failure_reference(document, "pull"):
+        meta = drive.metadata(document.drive_file_id)
+        if meta.version and meta.version == document.drive_version:
+            _record_unchanged_pull(db, document, principal, meta, trigger)
+            return document
+        pulled = drive.download(document.drive_file_id, meta)
+        digest = storage.validate_upload(document.name, DOCX_MEDIA_TYPE, pulled.data)
+        if digest == document.content_hash:
+            _record_unchanged_pull(db, document, principal, meta, trigger)
+            return document
+        clean, scan_detail = storage.scan_upload(pulled.data)
+        if not clean:
+            raise ValidationFailed(
+                "The file from Drive failed the malware scan.", {"file": scan_detail}
+            )
+        try:
+            blocks = docx_import.read_blocks(pulled.data)
+        except docx_import.NotADocx as exc:
+            raise ValidationFailed(
+                "The file from Drive could not be read.", {"file": str(exc)}
+            ) from exc
+        if not blocks:
+            raise ValidationFailed(
+                "The file from Drive could not be read.", {"file": "It has no text in it."}
+            )
+        for block in blocks:
+            block["provenance"] = "drive_edit"
+        checks, open_items = _check_rows(
+            _file_checks(pulled.data, _expected_parties(db, document), ours=True)
         )
-    try:
-        blocks = docx_import.read_blocks(pulled.data)
-    except docx_import.NotADocx as exc:
-        raise ValidationFailed(
-            "The file from Drive could not be read.", {"file": str(exc)}
-        ) from exc
-    if not blocks:
-        raise ValidationFailed(
-            "The file from Drive could not be read.", {"file": "It has no text in it."}
-        )
-    for block in blocks:
-        block["provenance"] = "drive_edit"
 
-    matter = db.get(Matter, document.matter_id)
-    if matter is None:
-        raise NotFound("That matter was not found.")
-    previous = db.execute(select(Document.id).where(Document.matter_id == matter.id)).all()
-    key = storage.upload_key(f"matters/{matter.number}/drive", f"{document.name}.docx")
-    storage.store.put(key, pulled.data, DOCX_MEDIA_TYPE)
-
-    modified_at = None
-    if pulled.modified_at:
-        modified_at = datetime.fromisoformat(pulled.modified_at.replace("Z", "+00:00"))
+        matter = db.get(Matter, document.matter_id)
+        if matter is None:
+            raise NotFound("That matter was not found.")
+        held = db.execute(
+            select(Document.version).where(
+                Document.matter_id == matter.id, Document.content_hash == digest
+            )
+        ).scalar_one_or_none()
+        if held is not None:
+            raise Conflict(
+                f"The Drive file is identical to version {held} already on this matter, "
+                "so there is nothing new to pull."
+            )
+        previous = db.execute(select(Document.id).where(Document.matter_id == matter.id)).all()
+        key = storage.upload_key(f"matters/{matter.number}/drive", f"{document.name}.docx")
+        storage.store.put(key, pulled.data, DOCX_MEDIA_TYPE)
 
     version = Document(
         matter_id=document.matter_id,
@@ -991,13 +1089,15 @@ def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> D
         generated_by_id=uuid.UUID(principal.user_id),
         generated_at=datetime.now(UTC),
         novel_clause_count=0,
-        open_items=[],
-        consistency_checks=[],
+        open_items=open_items,
+        consistency_checks=checks,
         supersedes_id=document.id,
         drive_url=document.drive_url,
         drive_file_id=document.drive_file_id,
-        drive_version=pulled.version or None,
-        drive_modified_at=modified_at,
+        drive_version=meta.version or None,
+        drive_modified_at=_drive_modified_at(meta),
+        drive_modified_by_name=meta.modified_by_name or None,
+        drive_modified_by_email=meta.modified_by_email or None,
     )
     db.add(version)
     db.flush()
@@ -1014,13 +1114,75 @@ def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> D
             "from": str(document.id),
             "version": version.version,
             "hash": digest,
-            "drive_file_id": document.drive_file_id,
-            "drive_version": pulled.version,
-            "drive_modified_at": pulled.modified_at,
+            **_drive_state(document, meta, trigger),
         },
     )
     db.flush()
-    return _to_out(version)
+    return version
+
+
+def _record_unchanged_pull(db, document: Document, principal, meta: drive.DriveMeta, trigger: str):
+    document.drive_version = meta.version or document.drive_version
+    document.drive_modified_at = _drive_modified_at(meta) or document.drive_modified_at
+    document.drive_modified_by_name = meta.modified_by_name or document.drive_modified_by_name
+    document.drive_modified_by_email = meta.modified_by_email or document.drive_modified_by_email
+    audit.record(
+        db,
+        action="document_drive_unchanged",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        after_state={"version": document.version, **_drive_state(document, meta, trigger)},
+    )
+    db.flush()
+
+
+def _with_drive_state(db, document: Document) -> DocumentOut:
+    model = _to_out(document)
+    model.drive_closed = drive_closed_reason(db, document)
+    return model
+
+
+@router.post("/documents/{document_id}/drive-pull", response_model=DocumentOut)
+def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
+    """Fetch the Drive file as it stands now and save it as the next version."""
+    document = _editable_agreement(db, document_id, principal)
+    return _with_drive_state(db, pull_latest(db, document, principal, "pull"))
+
+
+def _revision_number(value: str | None) -> int | None:
+    return int(value) if value and value.isdigit() else None
+
+
+@router.get("/documents/{document_id}/drive-status", response_model=DriveStatusOut)
+def drive_status(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DriveStatusOut:
+    """The Drive file's revision and last change, read without downloading it."""
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    if not document.drive_file_id:
+        raise NotFound("This document has no Drive link.")
+    with _drive_failure_reference(document, "status check"):
+        meta = drive.metadata(document.drive_file_id)
+    in_drive = _revision_number(meta.version)
+    frozen = _revision_number(document.drive_version)
+    if in_drive is not None and frozen is not None:
+        newer = in_drive > frozen
+    else:
+        newer = bool(meta.version) and meta.version != document.drive_version
+    return DriveStatusOut(
+        drive_version=meta.version or None,
+        frozen_version=document.drive_version,
+        modified_at=_drive_modified_at(meta),
+        modified_by_name=meta.modified_by_name or None,
+        modified_by_email=meta.modified_by_email or None,
+        trashed=meta.trashed,
+        newer_in_drive=newer,
+    )
 
 
 def _comment_body(finding: ReviewFinding) -> str:
@@ -1309,40 +1471,19 @@ def recheck_document(
             "of the record and is not recomputed later."
         )
 
-    matter = db.get(Matter, document.matter_id) if document.matter_id else None
-    counterparty = (
-        db.get(Counterparty, matter.counterparty_id)
-        if matter and matter.counterparty_id
-        else None
-    )
-    organisation = (
-        db.execute(
-            select(Organisation).where(Organisation.entity_code == document.entity)
-        ).scalar_one_or_none()
-        if document.entity
-        else None
-    )
-    expected = [
-        name
-        for name in (
-            organisation.legal_name if organisation else None,
-            counterparty.legal_name if counterparty else None,
-        )
-        if name
-    ]
-
+    expected = _expected_parties(db, document)
     before = [check.get("name") for check in document.consistency_checks or []]
-    checks = check_service.run_all(
-        [
-            check_service.Clause(
-                number=str(block.get("number", "")),
-                heading=block.get("heading", ""),
-                text=block.get("text", ""),
-            )
-            for block in document.blocks or []
-        ],
-        expected or None,
-    )
+    data = None
+    if document.storage_key:
+        try:
+            data = storage.store.get(document.storage_key)
+        except storage.DocumentMissing:
+            data = None
+    if data is not None:
+        ours = document.document_type != DocumentType.COUNTERPARTY.value
+        checks = _file_checks(data, expected, ours)
+    else:
+        checks = structure_checks.for_blocks(document.blocks or [], expected or None)
 
     document.consistency_checks = [check.as_dict() for check in checks]
     document.open_items = [

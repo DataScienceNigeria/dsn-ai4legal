@@ -273,6 +273,10 @@ export default function Library() {
     if (wanted && ["clauses", "templates", "playbooks"].includes(wanted)) setTab(wanted);
   }, [params]);
   const [selected, setSelected] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const wanted = params.get("clause");
+    if (wanted) setSelected(wanted.toUpperCase());
+  }, [params]);
   const [retired, setRetired] = React.useState<string | null>(null);
   React.useEffect(() => {
     const message = params.get("retired");

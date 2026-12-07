@@ -6,11 +6,119 @@ import * as React from "react";
 import { Button, Card, CardBody, CardHeader, Field, Input, Notice, Refusal } from "@/components/ui";
 import { api } from "@/lib/api";
 import { driveLinkProblem } from "@/lib/drive";
-import { useAction } from "@/lib/hooks";
-import type { DocumentRecord } from "@/lib/types";
+import { useAction, useApi } from "@/lib/hooks";
+import type { DocumentRecord, DriveStatus } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
 
+function modifier(name: string | null, email: string | null): string | null {
+  if (name && email) return `${name} (${email})`;
+  return name ?? email;
+}
+
+function DriveOpenLink({ url }: Readonly<{ url: string }>) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+    >
+      Open in Google Drive
+    </a>
+  );
+}
+
+function FrozenRevision({ document }: Readonly<{ document: DocumentRecord }>) {
+  if (!document.drive_version) return null;
+  const by = modifier(document.drive_modified_by_name, document.drive_modified_by_email);
+  return (
+    <div className="text-xs text-muted-foreground">
+      This version holds Drive revision {document.drive_version}
+      {document.drive_modified_at ? `, last edited ${formatDateTime(document.drive_modified_at)}` : ""}
+      {by ? ` by ${by}` : ""}.
+    </div>
+  );
+}
+
+function LiveDriveState({ document }: Readonly<{ document: DocumentRecord }>) {
+  const status = useApi<DriveStatus>(
+    document.drive_url ? `/documents/${document.id}/drive-status` : null,
+    [document.drive_url],
+  );
+  if (!document.drive_url) return null;
+  if (status.loading) {
+    return <div className="text-xs text-muted-foreground">Checking the Drive file...</div>;
+  }
+  if (status.error) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+        <span>The Drive file could not be checked. {status.error.message}</span>
+        <Button size="sm" onClick={status.reload}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  const live = status.data!;
+  const by = modifier(live.modified_by_name, live.modified_by_email);
+  return (
+    <div className="space-y-2">
+      <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
+        <div>
+          <dt className="text-muted-foreground">Last modified by</dt>
+          <dd className="font-medium">{by ?? "Not reported by Drive"}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Last modified</dt>
+          <dd className="font-medium">
+            {live.modified_at ? formatDateTime(live.modified_at) : "Not reported by Drive"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Drive revision</dt>
+          <dd className="font-medium tabular-nums">
+            {live.drive_version ?? "Unknown"}
+            {live.frozen_version ? ` (this version holds ${live.frozen_version})` : ""}
+          </dd>
+        </div>
+      </dl>
+      {live.trashed ? (
+        <Notice tone="warn" title="The Drive file is in the bin">
+          Restore it in Google Drive before pulling.
+        </Notice>
+      ) : null}
+      {live.newer_in_drive ? (
+        <Notice tone="warn" title="Drive holds a newer revision">
+          {live.frozen_version
+            ? `Drive is at revision ${live.drive_version}; this version holds ${live.frozen_version}. `
+            : `Drive is at revision ${live.drive_version} and nothing has been pulled yet. `}
+          Pull latest to bring the changes in. Submitting for review pulls it first.
+        </Notice>
+      ) : null}
+    </div>
+  );
+}
+
 export function DriveReview({
+  document,
+  onChange,
+}: Readonly<{ document: DocumentRecord; onChange: () => void }>) {
+  if (document.drive_closed) {
+    return (
+      <Card>
+        <CardHeader title="Google Drive" />
+        <CardBody className="space-y-2">
+          <p className="text-sm text-muted-foreground">{document.drive_closed}</p>
+          {document.drive_url ? <DriveOpenLink url={document.drive_url} /> : null}
+          <FrozenRevision document={document} />
+        </CardBody>
+      </Card>
+    );
+  }
+  return <OpenDriveReview document={document} onChange={onChange} />;
+}
+
+function OpenDriveReview({
   document,
   onChange,
 }: Readonly<{ document: DocumentRecord; onChange: () => void }>) {
@@ -67,7 +175,7 @@ export function DriveReview({
     <Card>
       <CardHeader
         title="Review in Google Drive"
-        subtitle="Upload the generated file to the legal Shared Drive, save its link here, and pull it back when review is done."
+        subtitle="Edits are made only in Google Drive. Upload the generated file to the legal Shared Drive, save its link here, and pull it back when review is done."
       />
       <CardBody className="space-y-3">
         <form noValidate onSubmit={submitLink} className="space-y-3">
@@ -95,16 +203,7 @@ export function DriveReview({
             <Button type="submit" disabled={saveLink.busy || !linkChanged} loading={saveLink.busy}>
               {saved ? "Update the link" : "Save the link"}
             </Button>
-            {saved ? (
-              <a
-                href={document.drive_url!}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-              >
-                Open in Google Drive
-              </a>
-            ) : null}
+            {saved ? <DriveOpenLink url={document.drive_url!} /> : null}
             {saveLink.error && !serverLinkError ? (
               <span className="text-xs text-destructive">{saveLink.error.message}</span>
             ) : null}
@@ -129,13 +228,20 @@ export function DriveReview({
           </span>
         </div>
 
-        {document.drive_version ? (
-          <div className="text-xs text-muted-foreground">
-            This version was pulled from Drive revision {document.drive_version}
-            {document.drive_modified_at ? `, last edited ${formatDateTime(document.drive_modified_at)}` : ""}.
+        <LiveDriveState key={`${document.id}-${document.drive_url}`} document={document} />
+        <FrozenRevision document={document} />
+        {pull.error ? (
+          <div className="space-y-2">
+            <Refusal
+              title="The pull was refused"
+              reason={pull.error.message}
+              reasons={Object.values(pull.error.fieldErrors ?? {})}
+            />
+            <Button disabled={pull.busy} loading={pull.busy} onClick={() => void pullLatest()}>
+              Retry
+            </Button>
           </div>
         ) : null}
-        {pull.error ? <Refusal title="The pull was refused" reason={pull.error.message} /> : null}
         {notice ? <Notice tone="info" title="Google Drive">{notice}</Notice> : null}
       </CardBody>
     </Card>

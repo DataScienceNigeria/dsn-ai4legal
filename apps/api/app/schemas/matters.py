@@ -123,6 +123,9 @@ class ClauseVersionOut(ApiModel):
     effective_date: date | None
     review_date: date | None
     provenance: str | None = None
+    change_summary: str | None = None
+    proposed_by_id: UUID | None = None
+    closed_reason: str | None = None
 
 
 class ClauseVariantOut(ApiModel):
@@ -191,6 +194,8 @@ class TemplateVersionOut(ApiModel):
     effective_date: date | None
     review_date: date | None
     change_summary: str | None
+    proposed_by_id: UUID | None = None
+    closed_reason: str | None = None
     #: Set where this version came from a Word document. It is what makes the
     #: clause candidates extracted at import reachable from the template.
     import_id: UUID | None = None
@@ -227,6 +232,44 @@ class VersionProposal(BaseModel):
     variables: list[TemplateVariable] | None = None
     effective_date: date | None = None
     review_date: date | None = None
+    #: Set only to replace the open proposal: its reference, and why.
+    replaces: str | None = None
+    replace_reason: str | None = None
+
+
+class DraftAddition(BaseModel):
+    """A change added to a proposal that is already open."""
+
+    change_summary: str
+    house_position: str | None = None
+    standard_position: str | None = None
+    fallbacks: list[FallbackPosition] | None = None
+    unacceptable_position: str | None = None
+
+
+class WithdrawProposal(BaseModel):
+    reason: str | None = None
+
+
+class OpenDraftOut(BaseModel):
+    """The proposal already open on a clause or template, and what the caller may do."""
+
+    kind: str
+    code: str
+    reference: str
+    status: str
+    proposed_by_id: UUID | None
+    proposed_by: str | None
+    created_at: datetime
+    change_summary: str | None
+    base_reference: str | None
+    href: str
+    yours: bool
+    can_add: bool
+    can_withdraw: bool
+    withdraw_needs_reason: bool
+    can_replace: bool
+    wording: dict[str, Any] | None = None
 
 
 class ClauseCreate(BaseModel):
@@ -271,6 +314,7 @@ class BlockOut(BaseModel):
     provenance: str
     source_reference: str | None
     novel: bool
+    role: str = ""
 
 
 class CheckOut(BaseModel):
@@ -278,6 +322,7 @@ class CheckOut(BaseModel):
     passed: bool
     detail: str
     items: list[str] = Field(default_factory=list)
+    blocking: bool = False
 
 
 class DocumentOut(ApiModel):
@@ -303,6 +348,19 @@ class DocumentOut(ApiModel):
     drive_url: str | None = None
     drive_version: str | None = None
     drive_modified_at: datetime | None = None
+    drive_modified_by_name: str | None = None
+    drive_modified_by_email: str | None = None
+    drive_closed: str | None = None
+
+
+class DriveStatusOut(BaseModel):
+    drive_version: str | None
+    frozen_version: str | None
+    modified_at: datetime | None
+    modified_by_name: str | None
+    modified_by_email: str | None
+    trashed: bool
+    newer_in_drive: bool
 
 
 class DriveLinkIn(BaseModel):

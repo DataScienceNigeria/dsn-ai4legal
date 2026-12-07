@@ -55,12 +55,29 @@ class DriveRefused(PlatformError):
 
 
 @dataclass(frozen=True)
-class DriveFile:
-    data: bytes
+class DriveMeta:
     name: str
     mime_type: str
     version: str
     modified_at: str
+    modified_by_name: str
+    modified_by_email: str
+    trashed: bool
+    size: int
+
+
+@dataclass(frozen=True)
+class DriveFile:
+    data: bytes
+    meta: DriveMeta
+
+    @property
+    def version(self) -> str:
+        return self.meta.version
+
+    @property
+    def modified_at(self) -> str:
+        return self.meta.modified_at
 
 
 def file_id_from_link(url: str) -> str:
@@ -181,21 +198,38 @@ def _get(url: str, params: dict) -> httpx.Response:
     raise DriveUnavailable("Google Drive did not answer properly. Try again shortly.")
 
 
-def fetch(file_id: str) -> DriveFile:
+META_FIELDS = (
+    "name,mimeType,version,modifiedTime,trashed,size,"
+    "lastModifyingUser(displayName,emailAddress)"
+)
+
+
+def metadata(file_id: str) -> DriveMeta:
+    """Who changed the file last, when, and its revision, without downloading it."""
+    meta = _get(f"{FILES}/{file_id}", {"supportsAllDrives": "true", "fields": META_FIELDS}).json()
+    modifier = meta.get("lastModifyingUser") or {}
+    return DriveMeta(
+        name=meta.get("name", ""),
+        mime_type=meta.get("mimeType", ""),
+        version=str(meta.get("version", "")),
+        modified_at=meta.get("modifiedTime", ""),
+        modified_by_name=modifier.get("displayName", ""),
+        modified_by_email=modifier.get("emailAddress", ""),
+        trashed=bool(meta.get("trashed")),
+        size=int(meta.get("size") or 0),
+    )
+
+
+def download(file_id: str, meta: DriveMeta) -> DriveFile:
     """The file as it stands now, as a .docx."""
-    meta = _get(
-        f"{FILES}/{file_id}",
-        {"supportsAllDrives": "true", "fields": "name,mimeType,version,modifiedTime,trashed,size"},
-    ).json()
-    if meta.get("trashed"):
+    if meta.trashed:
         raise DriveRefused("That file is in the Drive bin. Restore it before pulling.")
 
     limit = settings.dsnlai_max_upload_mb * 1024 * 1024
-    mime_type = meta.get("mimeType", "")
-    if mime_type == GOOGLE_DOC:
+    if meta.mime_type == GOOGLE_DOC:
         response = _get(f"{FILES}/{file_id}/export", {"mimeType": DOCX})
-    elif mime_type == DOCX:
-        if int(meta.get("size") or 0) > limit:
+    elif meta.mime_type == DOCX:
+        if meta.size > limit:
             raise DriveRefused(
                 f"That file is larger than the {settings.dsnlai_max_upload_mb} MB limit."
             )
@@ -205,11 +239,8 @@ def fetch(file_id: str) -> DriveFile:
             "That Drive file is not a Google Doc or a Word document, so it cannot be "
             "pulled as an agreement."
         )
+    return DriveFile(data=response.content, meta=meta)
 
-    return DriveFile(
-        data=response.content,
-        name=meta.get("name", ""),
-        mime_type=mime_type,
-        version=str(meta.get("version", "")),
-        modified_at=meta.get("modifiedTime", ""),
-    )
+
+def fetch(file_id: str) -> DriveFile:
+    return download(file_id, metadata(file_id))

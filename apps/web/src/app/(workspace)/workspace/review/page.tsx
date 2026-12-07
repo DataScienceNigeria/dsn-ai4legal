@@ -4,8 +4,8 @@ import * as React from "react";
 
 import { useRoles, useSession } from "@/components/app/session";
 import { DecisionPill, SeverityPill } from "@/components/app/status";
-import { SuperDocEditor } from "@/components/app/superdoc-editor";
 import { ReviewPlaybookSelect, useReviewPlaybooks } from "@/components/app/workbook-import";
+import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
   Card,
@@ -22,12 +22,10 @@ import {
   Spinner,
   Textarea,
 } from "@/components/ui";
-import { api, download, upload } from "@/lib/api";
+import { api, download } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { DocumentRecord, Finding, Matter, RoundSummary } from "@/lib/types";
 import { cn, titleCase } from "@/lib/utils";
-
-const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 const AUTHORITY_LABEL: Record<string, string> = {
   house: "Any authorised user",
@@ -59,7 +57,7 @@ const AUTHORITY_LABEL: Record<string, string> = {
   apart.
 */
 export default function Review() {
-  const { entity, me } = useSession();
+  const { entity } = useSession();
   const { has } = useRoles();
   const matters = useApi<Matter[]>("/matters", [entity]);
   const [matterId, setMatterId] = React.useState<string>("");
@@ -86,7 +84,7 @@ export default function Review() {
 
   /*
     Their latest paper, which is what a later round is raised against and what
-    the editor opens. A superseded version is what an older round described,
+    the viewer opens. A superseded version is what an older round described,
     and editing that would fork the draft.
   */
   const paper = React.useMemo(() => {
@@ -142,28 +140,6 @@ export default function Review() {
   });
 
   /*
-    Saving what was typed. Every save is a new version of their paper, because
-    the version it replaces is what a round of findings was raised against, and
-    rewriting that would leave those findings describing a document that no
-    longer exists.
-  */
-  const save = React.useCallback(
-    async (blob: Blob) => {
-      if (!paper) return;
-      await upload(
-        `/documents/${paper.id}/source`,
-        new File([blob], paper.name, { type: DOCX }),
-        "PUT",
-      );
-      documents.reload();
-    },
-    // documents.reload is stable for the life of the query, and depending on
-    // the whole object would rebuild this on every poll.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paper?.id, paper?.name],
-  );
-
-  /*
     Their paper back with our findings in the margin, in the format Word,
     Pages and Google Docs all read. This is the answer to a negotiation that
     happens where the platform cannot see: send the findings out, and read the
@@ -215,7 +191,7 @@ export default function Review() {
                   variant={mode === "editor" ? "default" : "primary"}
                   onClick={() => setMode(mode === "editor" ? "list" : "editor")}
                 >
-                  {mode === "editor" ? "Back to the list" : "Open the paper in the editor"}
+                  {mode === "editor" ? "Back to the list" : "Read the paper"}
                 </Button>
                 <Button disabled={send.busy} loading={send.busy} onClick={() => void send.run()}>
                   Send it out marked up
@@ -289,7 +265,7 @@ export default function Review() {
             <Card className="overflow-hidden">
               <CardHeader
                 title={paper.name}
-                subtitle={`Version ${paper.version}. Every save is a new version, so the draft a round was raised against stays as it was.`}
+                subtitle={`Version ${paper.version}, read only. To revise their paper, upload the new file to the matter and re-read it.`}
                 actions={
                   <Button size="sm" disabled={rereview.busy} loading={rereview.busy} onClick={() => void rereview.run()}>
                     Re-read it
@@ -297,13 +273,9 @@ export default function Review() {
                 }
               />
               <CardBody className="p-0">
-                <SuperDocEditor
+                <WordViewer
                   source={`/documents/${paper.id}/download`}
                   documentName={paper.name}
-                  mode="editing"
-                  exportable={false}
-                  onAutosave={save}
-                  user={{ name: me?.name ?? "Legal", email: me?.email ?? "" }}
                   height="min(calc(100vh - 24rem), 68vh)"
                 />
               </CardBody>
@@ -355,7 +327,7 @@ export default function Review() {
 
           <div className="space-y-4">
             {/*
-              In the editor the findings are the side panel, so a way to move
+              Beside the paper the findings are the side panel, so a way to move
               between them has to come with it. A reviewer working clause by
               clause should never leave the document to reach the next point.
             */}

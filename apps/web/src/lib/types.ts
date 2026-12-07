@@ -256,11 +256,13 @@ export type Block = {
   provenance: string;
   source_reference: string | null;
   novel: boolean;
+  role?: string;
 };
 
 export type Check = {
   name: string;
   passed: boolean;
+  blocking?: boolean;
   detail: string;
   items: string[];
 };
@@ -285,6 +287,9 @@ export type DocumentRecord = {
   drive_url: string | null;
   drive_version: string | null;
   drive_modified_at: string | null;
+  drive_modified_by_name: string | null;
+  drive_modified_by_email: string | null;
+  drive_closed: string | null;
 };
 
 export type Approval = {
@@ -431,6 +436,9 @@ export type ClauseVersion = {
   effective_date: string | null;
   review_date: string | null;
   provenance?: string | null;
+  change_summary?: string | null;
+  proposed_by_id?: string | null;
+  closed_reason?: string | null;
 };
 
 export type ClauseVariant = {
@@ -531,6 +539,8 @@ export type TemplateVersion = {
   review_date: string | null;
   change_summary: string | null;
   import_id?: string | null;
+  proposed_by_id?: string | null;
+  closed_reason?: string | null;
 };
 
 export type Template = {
@@ -1238,4 +1248,38 @@ export type HistoricalFiled = {
   searchable: boolean;
   passages: number;
   unreadable_reason: string | null;
+};
+
+export type DriveStatus = {
+  drive_version: string | null;
+  frozen_version: string | null;
+  modified_at: string | null;
+  modified_by_name: string | null;
+  modified_by_email: string | null;
+  trashed: boolean;
+  newer_in_drive: boolean;
+};
+
+export type OpenDraft = {
+  kind: "clause" | "variant" | "template";
+  code: string;
+  reference: string;
+  status: string;
+  proposed_by_id: string | null;
+  proposed_by: string | null;
+  created_at: string;
+  change_summary: string | null;
+  base_reference: string | null;
+  href: string;
+  yours: boolean;
+  can_add: boolean;
+  can_withdraw: boolean;
+  withdraw_needs_reason: boolean;
+  can_replace: boolean;
+  wording: {
+    house_position: string;
+    standard_position: string | null;
+    unacceptable_position: string | null;
+    fallbacks: Fallback[];
+  } | null;
 };

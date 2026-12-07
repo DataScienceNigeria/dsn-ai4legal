@@ -16,9 +16,14 @@ from typing import Any
 
 from app.core.errors import Refused
 from app.domain import template_fields
-from app.services import placeholders
-from app.services.checks import CheckResult, run_all
-from app.services.checks import Clause as CheckClause
+from app.services import (
+    docx_fill,
+    docx_structure,
+    placeholders,
+    structure_checks,
+    template_check,
+)
+from app.services.checks import CheckResult
 from app.services.hashing import content_hash
 from app.services.merge_fields import parse_amount
 
@@ -37,6 +42,7 @@ class GeneratedBlock:
     text: str
     provenance: str
     source_reference: str | None = None
+    role: str = ""
 
     @property
     def novel(self) -> bool:
@@ -52,6 +58,8 @@ class GenerationResult:
     clause_references: list[str]
     novel_count: int = 0
     open_items: list[str] = field(default_factory=list)
+    file: bytes | None = None
+    removed_paragraphs: int = 0
 
     def as_text(self) -> str:
         lines = []
@@ -304,7 +312,9 @@ def generate(
                 )
                 unresolved.update(unfilled)
                 unresolved.update(unfilled_heading)
-            number = section.get("number") or str(counter)
+            number = section.get("number") or (
+                "" if provenance == "signature_block" else str(counter)
+            )
             if repeat_over:
                 number = f"{number}.{index}"
 
@@ -342,8 +352,11 @@ def generate(
             "This document still has placeholders the template did not declare.", leftover
         )
 
-    checks = run_all(
-        [CheckClause(number=b.number, heading=b.heading, text=b.text) for b in blocks],
+    checks = structure_checks.for_blocks(
+        [
+            {"number": b.number, "heading": b.heading, "text": b.text, "role": b.role}
+            for b in blocks
+        ],
         expected_parties,
     )
 
@@ -368,6 +381,93 @@ def generate(
             for item in c.items
         ],
     )
+
+def _open_items(checks: list[CheckResult]) -> list[str]:
+    return [
+        f"{c.name.replace('_', ' ')}: {item}"
+        for c in checks
+        if not c.passed
+        for item in c.items
+    ]
+
+
+def generate_from_word(
+    *,
+    template_reference: str,
+    source: bytes,
+    declared_variables: list[dict],
+    facts: dict[str, Any],
+    expected_parties: list[str] | None = None,
+) -> GenerationResult:
+    """Fill the approved template's own Word file and read the result back."""
+    values, missing, removed = validate_variables(declared_variables, facts)
+    if missing:
+        raise Refused(
+            "This document cannot be generated from the record as it stands.", missing
+        )
+    blanks = {**facts, **{k: v for k, v in values.items() if v not in (None, "")}}
+    signing = {d["name"] for d in declared_variables if d.get("source") == "signing"}
+    filled = docx_fill.fill(
+        source, values=values, removed=removed, blanks=blanks, signing_fields=signing
+    )
+    if filled.unresolved:
+        raise Refused(
+            "This document cannot be generated from the record as it stands.",
+            [
+                f"{item['label']}: {item['remedy']}"
+                for item in placeholders.diagnose(filled.unresolved)
+            ],
+        )
+    if filled.leftover:
+        raise Refused(
+            "This document still has placeholders the template did not declare.",
+            filled.leftover,
+        )
+    if filled.numbering_mismatch:
+        raise Refused(
+            "The generated document's clause numbering does not match the approved "
+            "template, so it has not been produced.",
+            filled.numbering_mismatch,
+        )
+
+    raw = docx_structure.blocks(
+        filled.structure, provenance="template_text", source_reference=template_reference
+    )
+    blocks = [
+        GeneratedBlock(
+            key=b["key"],
+            number=b["number"],
+            heading=b["heading"],
+            text=b["text"],
+            provenance=b["provenance"],
+            source_reference=b["source_reference"],
+            role=b["role"],
+        )
+        for b in raw
+    ]
+    items, schedules = structure_checks.items_from_structure(filled.structure)
+    checks = [
+        *structure_checks.run_document(items, schedules, expected_parties),
+        template_check.output_check(filled.data),
+    ]
+    digest = content_hash(
+        template_reference,
+        [],
+        [{"n": b.number, "h": b.heading, "t": b.text} for b in blocks],
+    )
+    return GenerationResult(
+        blocks=blocks,
+        values=values,
+        checks=checks,
+        content_hash=digest,
+        template_reference=template_reference,
+        clause_references=[],
+        novel_count=0,
+        open_items=_open_items(checks),
+        file=filled.data,
+        removed_paragraphs=filled.removed_paragraphs,
+    )
+
 
 def render_docx(result: GenerationResult, title: str) -> bytes:
     """Produce a .docx.

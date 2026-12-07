@@ -7,20 +7,17 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "vitest run",
-    "sync:superdoc": "node scripts/sync-superdoc-workers.mjs",
-    "predev": "npm run sync:superdoc",
-    "prebuild": "npm run sync:superdoc"
+    "test": "vitest run"
   },
   "engines": {
     "node": ">=24.22.1 <25"
   },
   "dependencies": {
     "clsx": "2.1.1",
+    "docx-preview": "0.4.1",
     "next": "15.5.29",
     "react": "19.0.9",
     "react-dom": "19.0.9",
-    "superdoc": "2.8.0",
     "tailwind-merge": "2.6.0"
   },
   "devDependencies": {

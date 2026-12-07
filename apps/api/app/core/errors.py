@@ -96,6 +96,25 @@ class Conflict(PlatformError):
         super().__init__(detail, status.HTTP_409_CONFLICT)
 
 
+class ProposalOpen(Conflict):
+    """A change was proposed while another proposal is still open.
+
+    Carries the open proposal so the caller can be taken to it and offered
+    adding to it, withdrawing it or replacing it.
+    """
+
+    code = "proposal_open"
+
+    def __init__(self, detail: str, draft: dict):
+        super().__init__(detail)
+        self.draft = draft
+
+    def payload(self) -> dict:
+        body = super().payload()
+        body["open_draft"] = self.draft
+        return body
+
+
 class Refused(PlatformError):
     """A controlled refusal with a stated reason, rather than a silent failure.
 

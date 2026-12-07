@@ -6,10 +6,16 @@ a time, so a placeholder Word has split across several runs, as it does after
 an edit or a spelling check, is read whole.
 
 Errors refuse the upload: a name not in the field dictionary, an obsolete name,
-a malformed placeholder, a square-bracket or dotted blank, a drafting note, or a
-placeholder outside the document body, which generation does not carry into the
-document. Warnings are reported and do not refuse it: highlighting and comments,
-which generation drops, and underline blanks outside a signature block.
+a malformed placeholder, a square-bracket or dotted blank, a drafting note, a
+placeholder in a comment or inside a Word field code, and list numbering that
+points at a numbering definition the file does not contain. Warnings are
+reported and do not refuse it: highlighting and comments, underline blanks
+outside a signature block, and Word features the filler leaves to Word, such as
+merge fields, content controls bound to data and unaccepted tracked changes.
+
+Generation fills the original Word file, so the same scan is run on what it
+produces: anything this reports on a generated file is something a reader of
+that file would see.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ STRAY_BRACES = re.compile(r"\{\{|\}\}|\{|\}")
 ANGLE = re.compile(r"<<[^<>\n]{1,60}>>|«[^«»\n]{1,60}»")
 DOTTED = re.compile(r"\.{5,}|…{2,}")
 UNDERLINE = re.compile(r"_{5,}")
+MARKS = {"highlight", "comment", "tracked_changes", "underline_blank"}
 DRAFTING_NOTE = re.compile(
     r"drafting note|note to draft|\bNTD\b|\bnote to legal\b|\binsert (?:name|date|amount)\b",
     re.IGNORECASE,
@@ -105,12 +112,14 @@ def scan(data: bytes) -> Report:
             location = f"{where}, paragraph {number}"
             for name in _check_paragraph(text, kind, location, report):
                 seen.setdefault(name, None)
-            if node.find(f".//{WORD_NS}highlight") is not None:
+            if _highlighted_prose(node, text):
                 report.problems.append(
                     Problem(
                         "warning",
                         "highlight",
-                        "Highlighting is not carried into the generated document.",
+                        "Highlighted text is carried into every generated document as it "
+                        "is. Highlighting on a placeholder is removed when it is filled; "
+                        "remove any other highlighting that marks a drafting point.",
                         location,
                         _excerpt(text),
                     )
@@ -126,8 +135,144 @@ def scan(data: bytes) -> Report:
                     "",
                 )
             )
+    _check_word_features(data, report)
     report.placeholders = list(seen)
     return report
+
+
+def _check_word_features(data: bytes, report: Report) -> None:
+    from app.services import docx_structure, structure_checks
+
+    add = report.problems.append
+    structure = docx_structure.read(data)
+    items, schedules = structure_checks.items_from_structure(structure)
+    for check in structure_checks.run(items, schedules):
+        if check.passed or not check.blocking:
+            continue
+        for item in check.items:
+            add(
+                Problem(
+                    "warning",
+                    "numbering",
+                    f"{item} Every document generated from this template will be held "
+                    "back from approval until it is corrected in Word.",
+                    "the document body",
+                    _excerpt(item),
+                )
+            )
+    for num_id in structure.missing_lists:
+        add(
+            Problem(
+                "error",
+                "numbering",
+                f"Paragraphs use Word list {num_id}, which the file does not define, so "
+                "their clause numbers cannot be worked out. Reapply the numbering in Word "
+                "and upload it again.",
+                "the document body",
+                "",
+            )
+        )
+    archive = docx_structure.open_docx(data)
+    with archive:
+        for name in sorted(n for n in archive.namelist() if PARTS.fullmatch(n)):
+            root = docx_structure.read_part(archive, name)
+            if root is None:
+                continue
+            stem = name.split("/")[1].removesuffix(".xml")
+            where = PART_NAMES[re.sub(r"\d+$", "", stem)]
+            codes = " ".join(
+                node.text or "" for node in root.iter(docx_structure.W + "instrText")
+            ) + " ".join(
+                node.get(docx_structure.W + "instr", "")
+                for node in root.iter(docx_structure.W + "fldSimple")
+            )
+            if ANY_CURLY.search(codes):
+                add(
+                    Problem(
+                        "error",
+                        "unsupported",
+                        "A placeholder sits inside a Word field code, where it cannot be "
+                        "filled. Move it into ordinary text.",
+                        where,
+                        _excerpt(codes),
+                    )
+                )
+            if re.search(r"\bMERGEFIELD\b", codes):
+                add(
+                    Problem(
+                        "warning",
+                        "unsupported",
+                        "The file has Word mail-merge fields. Generation does not fill them; "
+                        "replace them with {{placeholders}}.",
+                        where,
+                        "",
+                    )
+                )
+            if root.find(f".//{docx_structure.W}dataBinding") is not None:
+                add(
+                    Problem(
+                        "warning",
+                        "unsupported",
+                        "The file has content controls bound to document properties. Word "
+                        "may overwrite what generation writes into them.",
+                        where,
+                        "",
+                    )
+                )
+            tracked = root.find(f".//{docx_structure.W}ins") is not None or (
+                root.find(f".//{docx_structure.W}del") is not None
+            )
+            if tracked:
+                add(
+                    Problem(
+                        "warning",
+                        "tracked_changes",
+                        "The file has tracked changes that have not been accepted. They are "
+                        "carried into every generated document; accept or reject them first.",
+                        where,
+                        "",
+                    )
+                )
+
+
+def output_check(data: bytes):
+    """The scan run on a generated file, as one consistency check result."""
+    from app.services.checks import CheckResult
+
+    report = scan(data)
+    errors = [f"{p.location}: {p.message}" for p in report.errors]
+    marks = [f"{p.location}: {p.message}" for p in report.warnings if p.kind in MARKS]
+    items = errors + marks
+    return CheckResult(
+        "generated_file_clean",
+        not errors,
+        "The generated file has no unfilled blank, drafting note, comment or highlighting."
+        if not items
+        else "The generated file still carries something a reader should not see.",
+        items,
+        blocking=bool(errors),
+    )
+
+
+def _highlighted_prose(node, text: str) -> bool:
+    if node.find(f".//{WORD_NS}highlight") is None:
+        return False
+    if node.find(f"{WORD_NS}pPr/{WORD_NS}rPr/{WORD_NS}highlight") is not None and not (
+        ANY_CURLY.search(text)
+    ):
+        return True
+    marked = "".join(
+        t.text or ""
+        for run in node.iter(f"{WORD_NS}r")
+        if run.find(f"{WORD_NS}rPr/{WORD_NS}highlight") is not None
+        for t in run.iter(f"{WORD_NS}t")
+    )
+    if not marked.strip():
+        return False
+    leftover = ANY_CURLY.sub("", text)
+    return bool(re.sub(r"[{}\sa-z0-9_]", "", marked)) and bool(
+        set(marked.split()) & set(leftover.split())
+    )
 
 
 def _check_paragraph(text: str, kind: str, location: str, report: Report) -> list[str]:
@@ -151,13 +296,13 @@ def _check_paragraph(text: str, kind: str, location: str, report: Report) -> lis
             )
             continue
         name = strict.group(1)
-        if kind != "document" and kind != "comments":
+        if kind == "comments":
             add(
                 Problem(
                     "error",
                     "unsupported",
-                    f"{{{{{name}}}}} is in {PART_NAMES[kind]}. Generation fills the "
-                    "document body only; move it into the body.",
+                    f"{{{{{name}}}}} is in a comment. Comments are not filled; move it "
+                    "into the document.",
                     location,
                     excerpt,
                     name,
@@ -187,7 +332,7 @@ def _check_paragraph(text: str, kind: str, location: str, report: Report) -> lis
                     name,
                 )
             )
-        elif kind == "document":
+        else:
             found.append(name)
 
     remainder = ANY_CURLY.sub("", text)
@@ -318,7 +463,7 @@ SAMPLES: dict[str, object] = {
 }
 
 
-def rehearse(body: list[dict], declarations: list[dict]) -> list[str]:
+def rehearse(body: list[dict], declarations: list[dict], source: bytes | None = None) -> list[str]:
     """Generate once with a sample value in every field and report what failed.
 
     Run before a template is published: each sample must land in the document
@@ -326,7 +471,10 @@ def rehearse(body: list[dict], declarations: list[dict]) -> list[str]:
     and the dictionary another is caught before anyone relies on it.
     """
     from app.core.errors import Refused
-    from app.services.generation import generate
+    from app.services.generation import generate, generate_from_word
+
+    if source is not None:
+        return _rehearse_word(source, declarations, generate_from_word, Refused)
 
     written = "\n".join(f"{b.get('heading', '')}\n{b.get('text', '')}" for b in body)
     absent = [
@@ -355,4 +503,37 @@ def rehearse(body: list[dict], declarations: list[dict]) -> list[str]:
         f"{item.get('label', item['name'])} was not placed in the document."
         for item in declarations
         if result.values.get(item["name"]) and result.values[item["name"]] not in text
+    ]
+
+
+def _rehearse_word(
+    source: bytes, declarations: list[dict], generate_from_word, refused
+) -> list[str]:
+    report = scan(source)
+    found = set(report.placeholders)
+    absent = [
+        f"{item.get('label', item['name'])} is declared but no longer appears in the template."
+        for item in declarations
+        if item["name"] not in found
+    ]
+    if absent:
+        return absent
+    samples = {
+        item["name"]: SAMPLES.get(item.get("type", "text"), f"Sample {item['name']}")
+        for item in declarations
+    }
+    try:
+        result = generate_from_word(
+            template_reference="rehearsal",
+            source=source,
+            declared_variables=declarations,
+            facts=samples,
+        )
+    except refused as refusal:
+        return refusal.reasons or [refusal.detail]
+    return [
+        f"{check.name.replace('_', ' ')}: {item}"
+        for check in result.checks
+        if check.name == "generated_file_clean" and not check.passed
+        for item in check.items
     ]

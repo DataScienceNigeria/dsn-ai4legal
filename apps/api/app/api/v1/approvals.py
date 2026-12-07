@@ -100,6 +100,8 @@ def open_approvals(
     if matter is None or document is None:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "routed for approval", "route that instead")
+    document = _freeze_from_drive(db, document, principal)
+    _refuse_broken_structure(document, "routed for approval")
 
     if document.immutable or document.document_type == DocumentType.EXECUTED.value:
         # Approval comes before execution, so an executed copy has nothing left
@@ -233,6 +235,36 @@ def open_approvals(
         },
     )
     return _decorate(created, db)
+
+
+def _freeze_from_drive(db, document: Document, principal) -> Document:
+    """A draft under review in Drive is routed as Drive holds it now, never as it was.
+
+    A new version is committed before routing goes on, so a refusal that
+    follows (broken numbering, say) leaves the pulled copy and its checks on
+    the matter for the drafter to see, rather than rolling the pull back.
+    """
+    from app.api.v1 import documents as document_routes
+
+    if (
+        not document.drive_file_id
+        or document.document_type != DocumentType.DRAFT.value
+        or document_routes.drive_closed_reason(db, document)
+    ):
+        return document
+    frozen = document_routes.pull_latest(db, document, principal, "submit for review")
+    if frozen.id != document.id:
+        from app.db.session import apply_security_context
+
+        db.commit()
+        apply_security_context(
+            db,
+            user_id=principal.user_id,
+            entities=principal.entities,
+            roles=principal.roles,
+            bypass=False,
+        )
+    return frozen
 
 
 def _approver_href(approval: Approval, matter: Matter) -> str:
@@ -544,6 +576,7 @@ def request_signature(
         db.execute(select(Approval).where(Approval.matter_id == document.matter_id)).scalars()
     )
     service.assert_signable(approvals, document.content_hash)
+    _refuse_broken_structure(document, "sent for signature")
     _refuse_unfinished_copy(db, document)
 
     matter = db.get(Matter, document.matter_id)
@@ -675,6 +708,19 @@ async def signature_webhook(
     _archive(db, request, payload.get("certificate", {}))
 
     return Ack(message="Execution recorded and the agreement archived.")
+
+
+def _refuse_broken_structure(document: Document, act: str) -> None:
+    """Numbering and references that do not hold together stop approval and signature."""
+    from app.services import structure_checks
+
+    problems = structure_checks.blocking_failures(document.consistency_checks)
+    if problems:
+        raise Refused(
+            f"{document.name} cannot be {act} until its numbering and references are "
+            "corrected.",
+            problems,
+        )
 
 
 def _refuse_unfinished_copy(db, document: Document) -> None:

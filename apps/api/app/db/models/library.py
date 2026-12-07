@@ -38,6 +38,23 @@ class Retirable:
     )
     retired_reason: Mapped[str | None] = mapped_column(String(500))
 
+
+class Proposed:
+    """Who proposed a draft, and why it was closed if it never became law.
+
+    A draft withdrawn or replaced by another proposal is kept with the person
+    who closed it and their reason, so both proposals stay on the record.
+    """
+
+    proposed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    closed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    closed_reason: Mapped[str | None] = mapped_column(String(500))
+
+
 class Clause(Retirable, UUIDPrimaryKey, Timestamped, Base):
     """A clause category with an owner. Versions hold the text."""
 
@@ -99,7 +116,7 @@ class ClauseVariant(UUIDPrimaryKey, Timestamped, Base):
     def entities(self) -> list[str]:
         return ["DSN", "EAI"] if self.entity_scope == "BOTH" else [self.entity_scope]
 
-class ClauseVersion(UUIDPrimaryKey, Timestamped, Base):
+class ClauseVersion(Proposed, UUIDPrimaryKey, Timestamped, Base):
     """House position, ranked fallbacks and the unacceptable position.
 
     Fallbacks carry the authority level required to concede them
@@ -144,8 +161,12 @@ class ClauseVersion(UUIDPrimaryKey, Timestamped, Base):
         PgUUID(as_uuid=True), ForeignKey("clause_version.id", ondelete="SET NULL")
     )
     provenance: Mapped[str | None] = mapped_column(Text)
+    change_summary: Mapped[str | None] = mapped_column(Text)
     library_import_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("library_import.id", ondelete="SET NULL")
+    )
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("clause_version.id", ondelete="SET NULL")
     )
 
     clause: Mapped[Clause] = relationship(back_populates="versions")
@@ -173,7 +194,7 @@ class Template(Retirable, UUIDPrimaryKey, Timestamped, Base):
         back_populates="template", cascade="all, delete-orphan"
     )
 
-class TemplateVersion(UUIDPrimaryKey, Timestamped, Base):
+class TemplateVersion(Proposed, UUIDPrimaryKey, Timestamped, Base):
     """A versioned, approved template with declared merge variables.
 
     Generation fails safely and reports the missing variable rather than
@@ -217,6 +238,9 @@ class TemplateVersion(UUIDPrimaryKey, Timestamped, Base):
     """The placeholder check the uploaded file passed, with its warnings."""
     import_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("template_import.id", ondelete="SET NULL")
+    )
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("template_version.id", ondelete="SET NULL")
     )
 
     template: Mapped[Template] = relationship(back_populates="versions")

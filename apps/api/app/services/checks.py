@@ -37,6 +37,7 @@ class CheckResult:
     passed: bool
     detail: str
     items: list[str]
+    blocking: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -44,6 +45,7 @@ class CheckResult:
             "passed": self.passed,
             "detail": self.detail,
             "items": self.items,
+            "blocking": self.blocking,
         }
 
 @dataclass

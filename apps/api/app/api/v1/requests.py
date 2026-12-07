@@ -908,14 +908,25 @@ def draft_for_confirmation(
     )
 
 
+def _held_file(document) -> bytes | None:
+    if not document.storage_key:
+        return None
+    from app.services import storage
+
+    try:
+        return storage.store.get(document.storage_key)
+    except storage.DocumentMissing:
+        return None
+
+
 @router.get("/{request_id}/draft/file")
 def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response:
     """The draft as the file, so the requester reads it as the document it is.
 
-    Rendered from the stored blocks rather than served from storage, which is
-    the same path the workspace download takes: the blocks are what the hash
-    was computed over, so what they read is what everyone else is deciding
-    about. Reachable only while a step on it is theirs and undecided, and
+    Served from the generated Word file where one is held, which is the same
+    file the workspace download serves, and rendered from the stored blocks
+    for a document generated before Word files were kept. Reachable only while
+    a step on it is theirs and undecided, and
     served inline rather than as an attachment, because they are reading it in
     the platform and not taking a copy of a confidential agreement away.
     """
@@ -926,7 +937,8 @@ def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respons
 
     from app.services.generation import GeneratedBlock, GenerationResult, render_docx
 
-    data = render_docx(
+    data = _held_file(document)
+    data = data or render_docx(
         GenerationResult(
             blocks=[
                 GeneratedBlock(

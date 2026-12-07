@@ -231,130 +231,25 @@
 }
 
 /*
-  SuperDoc's stylesheet is imported at run time, as a side effect of the
-  dynamic import that loads the editor, so its <style> lands after this file.
-  Equal specificity therefore loses on order, which is why every rule here is
-  deliberately more specific than the one it is overriding rather than merely
-  as specific.
-
-  Two things are being corrected. The page sat against the left edge with the
-  rest of the width left as grey; Word centres it, and so should this. And
-  SuperDoc assumes a light host, so in dark mode the furniture around the
-  document has to be brought over, while the page itself stays white, because
+  The Word viewer. The sheet is white with black text in both themes, because
   paper is white and an agreement read on a dark page is not the one anyone
-  will print.
+  will print. Only the surround follows the theme.
 */
-.superdoc-surface {
-  background: hsl(var(--muted));
+.docx-viewer .docx-sheets {
+  @apply bg-muted p-4 sm:p-6;
 }
 
-.superdoc-surface > .superdoc {
-  width: 100%;
+.docx-viewer .docx-sheet {
+  @apply mb-4 shadow-md sm:mb-6;
+  width: 8.5in;
+  max-width: 100%;
+  padding: clamp(1rem, 8%, 1in);
+  background: #ffffff;
+  color: #000000;
 }
 
-/*
-  The page is a fixed width and nothing above it is, so left is where it ends
-  up unless it is told otherwise. Word centres it, and so should this.
-
-  Centring the document container alone does nothing, because SuperDoc puts a
-  sub-document between it and the page and gives that `width: 100%`: it
-  stretches, and the page inside it stays where it was. Nor does a margin on
-  the page, because the page is sized and positioned by inline styles the
-  layout engine writes, and inline beats any stylesheet.
-
-  So the centring is done by the parents, as alignment rather than as margin.
-  Alignment is the container's decision, so it holds whatever the child's own
-  inline margin says.
-*/
-.superdoc-surface .superdoc__document.document,
-.superdoc-surface .superdoc__sub-document.sub-document {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.superdoc-surface .superdoc__document.document {
-  padding-block: 1.5rem;
-}
-
-.dark .superdoc-surface {
-  background: hsl(var(--background));
-}
-
-.dark .superdoc-surface .superdoc,
-.dark .superdoc-surface .superdoc--contained,
-.dark .superdoc-surface .superdoc__layers {
-  background: transparent;
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar {
-  background: hsl(var(--card));
-  border-color: hsl(var(--border));
-  color: hsl(var(--foreground));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar button {
-  color: hsl(var(--foreground));
-}
-
-/*
-  Most toolbar controls are not buttons but `.sd-toolbar-item` divs, and their
-  icons carry SuperDoc's own dark grey fill. On the dark card that grey all but
-  disappeared, the overflow control that holds alignment, lists and indents
-  among them, so the icons take the foreground colour here. Disabled items
-  keep SuperDoc's own dimming on top of it.
-*/
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-item,
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-button__caret {
-  color: hsl(var(--foreground));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-font-combobox__input,
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-button-label {
-  color: hsl(var(--foreground));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar .overflow-menu_items {
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-item svg,
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-item svg path,
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-button__caret svg,
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-toolbar-button__caret svg path {
-  fill: currentColor;
-  color: hsl(var(--foreground));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar button:hover {
-  background: hsl(var(--accent));
-}
-
-.dark .superdoc-toolbar-host .superdoc-toolbar .sd-active {
-  background: hsl(var(--heading) / 0.18);
-  color: hsl(var(--heading));
-}
-
-/*
-  The page in dark mode. There is no honest way to restyle it: the sheet and
-  its text are coloured inline by the layout engine, so a stylesheet cannot
-  reach them one property at a time. A display filter can, and inverting the
-  page and rotating the hue back gives dark paper with light text and colours
-  that still read as themselves.
-
-  It is display only. The stored document, the export and anything printed are
-  untouched, because nothing about the file has changed. Images would be
-  inverted along with everything else, so they are inverted back.
-*/
-.dark .superdoc-surface .superdoc__sub-document.sub-document {
-  filter: invert(0.92) hue-rotate(180deg);
-}
-
-.dark .superdoc-surface .superdoc__sub-document.sub-document img,
-.dark .superdoc-surface .superdoc__sub-document.sub-document svg,
-.dark .superdoc-surface .superdoc__sub-document.sub-document video {
-  filter: invert(1) hue-rotate(180deg);
+.docx-viewer .docx-sheet:last-child {
+  @apply mb-0;
 }
 
 @layer components {

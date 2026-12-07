@@ -4,9 +4,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import * as React from "react";
 
-import { useSession } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
-import { SuperDocEditor } from "@/components/app/superdoc-editor";
+import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
   Card,
@@ -41,7 +40,6 @@ import { formatDate } from "@/lib/utils";
 export default function ReadDraft() {
   const { requestId } = useParams<{ requestId: string }>();
   const router = useRouter();
-  const { me } = useSession();
 
   const draft = useApi<DraftForConfirmation>(`/requests/${requestId}/draft`);
   const [asking, setAsking] = React.useState(false);
@@ -129,12 +127,10 @@ export default function ReadDraft() {
 
       <Card>
         <CardBody className="p-0 sm:p-0">
-          <SuperDocEditor
+          <WordViewer
             source={`/requests/${requestId}/draft/file`}
             documentName={data.document_name}
-            mode="viewing"
-            exportable={false}
-            user={{ name: me?.name ?? "Requester", email: me?.email ?? "" }}
+            downloadable={false}
             height="min(calc(100vh - 20rem), 78vh)"
           />
         </CardBody>

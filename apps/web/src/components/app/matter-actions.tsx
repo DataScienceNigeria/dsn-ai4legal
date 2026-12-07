@@ -697,7 +697,7 @@ function ApprovalDialog({
             disabled={!documentId || route.busy}
             onClick={() => void route.run()}
           >
-            {route.busy ? "Routing" : "Open the chain"}
+            {route.busy ? "Routing" : route.error ? "Retry" : "Open the chain"}
           </Button>
         </>
       }
@@ -730,6 +730,9 @@ function ApprovalDialog({
           <span className="font-mono text-xs">{chosen.content_hash.slice(0, 12)}</span>.
           Regenerating or editing the document changes that hash and invalidates every approval
           already given, so nobody can approve one version and issue another.
+          {chosen.drive_url
+            ? " This draft is reviewed in Google Drive, so the latest Drive version is pulled, frozen and checked first. If Drive has changed, that becomes a new version and the chain binds to it."
+            : ""}
         </Notice>
       ) : null}
 
