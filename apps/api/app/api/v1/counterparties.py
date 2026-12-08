@@ -288,6 +288,7 @@ def update_counterparty(
     )
     fields = party_details.changed_fields(identity_before, party_details.identity(record))
     affected = party_details.flag_drafts(db, record, fields, principal.name)
+    flagged = affected.pop("flagged", [])
     if affected["drafts"]:
         audit.record(
             db,
@@ -298,9 +299,20 @@ def update_counterparty(
             actor_label=principal.name,
             after_state=affected,
         )
+    for matter in flagged:
+        audit.record(
+            db,
+            action="party_details_flagged",
+            object_type="matter",
+            object_id=matter["number"],
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=matter["entity"],
+            after_state={"counterparty": record.reference, "fields": fields},
+        )
     db.flush()
     out = _with_address(record)
-    out.impact = _visible_impact(dict(affected), principal)
+    out.impact = PartyChangeImpact(**affected)
     return out
 
 
@@ -322,17 +334,7 @@ def preview_change_impact(
         if field in party_details.IDENTITY_FIELDS
     }
     fields = party_details.changed_fields(party_details.identity(record), proposed)
-    return _visible_impact(party_details.impact(db, record, fields), principal)
-
-
-def _visible_impact(summary: dict, principal) -> PartyChangeImpact:
-    """Counts cover every entity; matter numbers only those the caller works in."""
-    summary["matter_numbers"] = [
-        number
-        for number in summary["matter_numbers"]
-        if principal.in_entity(number.split("-", 1)[0])
-    ]
-    return PartyChangeImpact(**summary)
+    return PartyChangeImpact(**party_details.impact(db, record, fields))
 
 
 @router.get("/counterparties/{counterparty_id}/history")

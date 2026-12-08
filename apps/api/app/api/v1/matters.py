@@ -62,6 +62,32 @@ REQUEST_NOT_FOUND = "That request was not found."
 router = APIRouter(tags=["matters"])
 
 
+def _triage_record(db, request_id: uuid.UUID, principal) -> RequestRecord:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    record = db.get(RequestRecord, request_id)
+    if record is None or not principal.in_entity(record.entity):
+        raise NotFound(REQUEST_NOT_FOUND)
+    return record
+
+
+def _legal_owner(db, owner_id: uuid.UUID, entity: str) -> User:
+    owner = db.get(User, owner_id)
+    if owner is None:
+        raise NotFound("That user was not found.")
+    legal = {Role.COUNSEL.value, Role.HEAD_OF_LEGAL.value}
+    if not legal & set(owner.roles or []):
+        raise ValidationFailed(
+            f"{owner.name} cannot own a matter.",
+            {"owner_id": "Choose somebody who holds the counsel or head of legal role."},
+        )
+    if entity not in (owner.entity_codes or []):
+        raise ValidationFailed(
+            f"{owner.name} does not work for {entity}.",
+            {"owner_id": f"Choose a lawyer who works for {entity}."},
+        )
+    return owner
+
+
 def _tier_inputs(record: RequestRecord, counterparty: Counterparty | None) -> tiering.TierInputs:
     request_type = record.request_type
     return tiering.TierInputs(
@@ -187,10 +213,7 @@ def rename_request(
     Only while it is still a request. Once accepted, the matter carries the
     name and is renamed there, so the two cannot drift apart.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    record = db.get(RequestRecord, request_id)
-    if record is None:
-        raise NotFound(REQUEST_NOT_FOUND)
+    record = _triage_record(db, request_id, principal)
 
     if record.status not in (MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value):
         raise Conflict(
@@ -224,10 +247,7 @@ def rename_request(
 
 @router.get("/triage/{request_id}")
 def triage_detail(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> TriageProposal:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    record = db.get(RequestRecord, request_id)
-    if record is None:
-        raise NotFound(REQUEST_NOT_FOUND)
+    record = _triage_record(db, request_id, principal)
 
     counterparty = db.get(Counterparty, record.counterparty_id) if record.counterparty_id else None
     outcome = tiering.derive_tier(_tier_inputs(record, counterparty))
@@ -394,10 +414,7 @@ def accept_request(
 
     A matter number is issued at acceptance, not at submission.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    record = db.get(RequestRecord, request_id)
-    if record is None:
-        raise NotFound(REQUEST_NOT_FOUND)
+    record = _triage_record(db, request_id, principal)
     if record.status not in {MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value}:
         raise Conflict(f"This request is {record.status.replace('_', ' ')} and cannot be accepted.")
 
@@ -428,12 +445,15 @@ def accept_request(
     if payload.restricted:
         principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
 
+    owner_id = payload.owner_id or record.suggested_owner_id
+    if owner_id is not None:
+        owner_id = _legal_owner(db, owner_id, record.entity).id
+
     proposal, confirmed, link, problems = classifying.confirm(db, record, payload)
     if problems:
         raise ValidationFailed("Check the classification before accepting.", problems)
 
     practice = (payload.practice_code or record.request_type.practice_code).upper()
-    owner_id = payload.owner_id or record.suggested_owner_id
 
     now = datetime.now(UTC)
     matter = Matter(
@@ -555,10 +575,7 @@ def accept_request(
 def return_for_information(
     request_id: uuid.UUID, payload: ReturnRequest, db: Db, principal: CurrentUser
 ) -> Ack:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    record = db.get(RequestRecord, request_id)
-    if record is None:
-        raise NotFound(REQUEST_NOT_FOUND)
+    record = _triage_record(db, request_id, principal)
 
     reason = payload.reason.strip()
     if not reason:
@@ -600,10 +617,7 @@ def close_without_matter(
     outcome that produces no matter to carry an explanation, so if the reason
     is not written here it is not written anywhere.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-    record = db.get(RequestRecord, request_id)
-    if record is None:
-        raise NotFound(REQUEST_NOT_FOUND)
+    record = _triage_record(db, request_id, principal)
 
     reason = payload.reason.strip()
     if not reason:
@@ -1048,9 +1062,7 @@ def reassign(
 
     previous_id = matter.responsible_lawyer_id
     previous = db.get(User, previous_id) if previous_id else None
-    incoming = db.get(User, payload.owner_id)
-    if incoming is None:
-        raise NotFound("That user was not found.")
+    incoming = _legal_owner(db, payload.owner_id, matter.entity)
 
     matter.responsible_lawyer_id = incoming.id
     if previous:

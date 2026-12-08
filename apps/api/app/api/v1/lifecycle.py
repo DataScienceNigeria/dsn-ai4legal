@@ -23,7 +23,7 @@ from sqlalchemy import select
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
+from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
 from app.core.portal import shaped
 from app.db.models.contract import (
     Contract,
@@ -102,9 +102,9 @@ def vocabulary(principal: CurrentUser) -> VocabularyOut:
     )
 
 
-def _contract(db, contract_id: uuid.UUID) -> Contract:
+def _contract(db, contract_id: uuid.UUID, principal) -> Contract:
     contract = db.get(Contract, contract_id)
-    if contract is None:
+    if contract is None or not principal.in_entity(contract.entity):
         raise NotFound(CONTRACT_NOT_FOUND)
     return contract
 
@@ -128,7 +128,7 @@ def _mine_or_legal(contract: Contract, principal, *, acting: bool = False) -> No
     matter = contract.matter
     if matter is not None and str(matter.requester_id) == principal.user_id:
         return
-    raise Forbidden("That agreement is not one of yours.")
+    raise NotFound(CONTRACT_NOT_FOUND)
 
 
 @router.post("/contracts/{contract_id}/evidence", status_code=201)
@@ -149,7 +149,7 @@ def add_evidence(
     the department holds the delivery note. An auditor reads it and adds
     nothing.
     """
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal, acting=True)
 
     data = file.file.read()
@@ -315,7 +315,7 @@ def raise_issue(
     person who notices the missed milestone is not in Legal and needs a way in
     that is not an email.
     """
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal, acting=True)
 
     if payload.issue_type not in vocab.ISSUE_TYPES:
@@ -408,7 +408,7 @@ def list_issues(
 def contract_issues(
     contract_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> list[IssueOut]:
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal)
     rows = db.execute(
         select(ContractIssue)
@@ -611,7 +611,7 @@ def request_change(
     contractual rights. The department submits the change and its rationale;
     which instrument carries it is a legal question answered at determination.
     """
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal, acting=True)
 
     if contract.status in {"closed", "terminated", "lapsed"}:
@@ -698,7 +698,7 @@ def list_change_requests(
 def contract_change_requests(
     contract_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> list[ChangeRequestOut]:
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal)
     rows = db.execute(
         select(ContractChangeRequest)
@@ -743,7 +743,7 @@ def determine_change(
     if not allowed:
         raise Conflict(reason)
 
-    contract = _contract(db, change.contract_id)
+    contract = _contract(db, change.contract_id, principal)
     change.decision = payload.decision
     notifications.resolve(db, kinds=["change_request"], section=f"change-{change.id}")
     change.instrument = payload.instrument or None
@@ -879,7 +879,7 @@ def _closure_out(db, contract: Contract) -> ClosureOut:
 def open_closure(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> ClosureOut:
     """Begin closing an agreement, and write its checklist."""
     principal.require_role(*LEGAL)
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     if contract.status in {"closed", "terminated", "lapsed"}:
         raise Conflict(f"{contract.reference} is already finished.")
 
@@ -904,7 +904,7 @@ def open_closure(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> Clos
 
 @router.get("/contracts/{contract_id}/closure", response_model=ClosureOut)
 def read_closure(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> ClosureOut:
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
     _mine_or_legal(contract, principal)
     return _closure_out(db, contract)
 
@@ -919,7 +919,7 @@ def update_closure_item(
     if item is None:
         raise NotFound("That checklist line was not found.")
 
-    contract = _contract(db, item.contract_id)
+    contract = _contract(db, item.contract_id, principal)
     if contract.closed_at is not None:
         raise Conflict(
             f"{contract.reference} is closed. Its checklist is the record of how it "
@@ -978,7 +978,7 @@ def close_contract(
     """
     principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
     principal.require_step_up("Closing a contract")
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
 
     if contract.closed_at is not None:
         raise Conflict(f"{contract.reference} is already closed.")
@@ -1021,7 +1021,7 @@ def update_register(
     owner and no recorded department is one nobody can be asked about.
     """
     principal.require_role(*LEGAL)
-    contract = _contract(db, contract_id)
+    contract = _contract(db, contract_id, principal)
 
     before = {
         "user_department": contract.user_department,

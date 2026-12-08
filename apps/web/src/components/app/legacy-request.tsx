@@ -3,6 +3,7 @@
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 
+import { UUID_PATTERN } from "@/components/app/notifications";
 import { useSession } from "@/components/app/session";
 import {
   Button,
@@ -78,8 +79,11 @@ export function LegacyRequest() {
   const { code } = useParams<{ code: string }>();
   const router = useRouter();
   const { me, entity, setEntity } = useSession();
-  const editing = useSearchParams().get("request");
-  const existing = useApi<ExistingRequest>(editing ? `/requests/${editing}` : null);
+  const asked = useSearchParams().get("request");
+  const editing = asked && UUID_PATTERN.test(asked) ? asked : null;
+  const existing = useApi<ExistingRequest>(
+    editing ? `/requests/${encodeURIComponent(editing)}` : null,
+  );
 
   const types = useApi<RequestType[]>(`/requests/types?retired=${encodeURIComponent(code)}`);
   const sections = useApi<BriefSection[]>("/requests/brief-sections");
@@ -115,7 +119,7 @@ export function LegacyRequest() {
 
   const submit = useAction(async () => {
     const created = await api<{ id: string; reference: string }>(
-      editing ? `/requests/${editing}` : "/requests",
+      editing ? `/requests/${encodeURIComponent(editing)}` : "/requests",
       {
       method: editing ? "PUT" : "POST",
       body: {

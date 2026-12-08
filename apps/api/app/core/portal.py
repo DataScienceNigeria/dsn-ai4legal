@@ -78,6 +78,10 @@ def is_legal(principal: Principal) -> bool:
     return principal.has_role(*LEGAL_ROLES)
 
 
+def _under(path: str, prefixes: Iterable[str]) -> bool:
+    return any(path == p or path.startswith(p.rstrip("/") + "/") for p in prefixes)
+
+
 def portal_route_allowed(principal: Principal, method: str, path: str) -> bool:
     """``path`` is the route template, with or without the ``/api/v1`` prefix.
 
@@ -86,10 +90,10 @@ def portal_route_allowed(principal: Principal, method: str, path: str) -> bool:
     path = path.removeprefix("/api/v1")
     route = (method.upper(), path)
     if principal.has_role(Role.REQUESTER):
-        if path.startswith(REQUESTER_PREFIXES) or route in PORTAL_ROUTES:
+        if _under(path, REQUESTER_PREFIXES) or route in PORTAL_ROUTES:
             return True
     if principal.has_role(Role.CONSULTANT):
-        if path.startswith(SHARED_PREFIXES) or route in CONSULTANT_ROUTES:
+        if _under(path, SHARED_PREFIXES) or route in CONSULTANT_ROUTES:
             return True
     return False
 

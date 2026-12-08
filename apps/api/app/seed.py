@@ -2005,6 +2005,21 @@ CAPABILITIES = [
         False,
     ),
     (
+        "document_review_agent",
+        "Document review agent",
+        "M04",
+        DataClass.CONFIDENTIAL,
+        "tier_4",
+        "Every finding is fixed or dismissed by Legal with a reason before generation, "
+        "approval or signature.",
+        "counsel",
+        "Dismissal rate per finding type",
+        "measured from dismissals, not gated",
+        None,
+        None,
+        False,
+    ),
+    (
         "management_summary",
         "Management summary",
         "M12",

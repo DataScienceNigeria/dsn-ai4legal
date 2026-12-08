@@ -90,8 +90,10 @@ def request_review(
             {"consultant_id": "Engage them for this organisation first."},
         )
 
-    if payload.document_id and db.get(Document, payload.document_id) is None:
-        raise NotFound("That document was not found.")
+    if payload.document_id:
+        document = db.get(Document, payload.document_id)
+        if document is None or document.matter_id != matter.id:
+            raise NotFound("That document was not found.")
 
     review = ConsultantReview(
         entity=matter.entity,

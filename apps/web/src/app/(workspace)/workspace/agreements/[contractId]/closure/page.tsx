@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import {
@@ -28,7 +27,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Closure, ClosureItem } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
 
@@ -231,7 +230,7 @@ function Close({
 }
 
 export default function ContractClosure() {
-  const params = useParams<{ contractId: string }>();
+  const params = useRouteParams<{ contractId: string }>();
   const id = params.contractId;
   const { has } = useRoles();
   const canAct = has("counsel", "head_of_legal", "admin");

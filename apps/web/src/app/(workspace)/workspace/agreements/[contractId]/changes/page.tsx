@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { AgreementHeader } from "@/components/app/agreement-header";
@@ -18,7 +17,7 @@ import {
   Refusal,
   Spinner,
 } from "@/components/ui";
-import { useApi } from "@/lib/hooks";
+import { useApi, useRouteParams } from "@/lib/hooks";
 import type { ChangeRequest, Vocabulary } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 
@@ -38,7 +37,7 @@ const DECISION_TONE: Record<string, "good" | "warn" | "bad" | "neutral"> = {
   drafting the paper.
 */
 export default function AgreementChanges() {
-  const { contractId } = useParams<{ contractId: string }>();
+  const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
   const canDecide = has("head_of_legal", "admin");
 

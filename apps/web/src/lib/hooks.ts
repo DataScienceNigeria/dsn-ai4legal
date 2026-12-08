@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { useParams } from "next/navigation";
+
 import { ApiError, api } from "@/lib/api";
 
 type State<T> = { data: T | null; error: ApiError | null; loading: boolean };
@@ -132,4 +134,15 @@ export function useAction<TArgs extends unknown[], TResult>(
     },
     retry,
   };
+}
+
+export function useRouteParams<T extends Record<string, string>>(): T {
+  const params = useParams<T>();
+  return React.useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(params).map(([key, value]) => [key, encodeURIComponent(String(value))]),
+      ) as T,
+    [params],
+  );
 }

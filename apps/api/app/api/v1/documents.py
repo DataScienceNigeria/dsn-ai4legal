@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, Response, UploadFile
 from sqlalchemy import func, select, text
 
+from app.api.v1 import document_review as review_routes
 from app.api.v1.counterparties import registered_address
 from app.core import access, audit, portal
 from app.core.deps import CurrentUser, Db, WorkingEntity
@@ -56,6 +57,7 @@ from app.schemas.matters import (
 from app.services import approvals as approval_service
 from app.services import (
     autoissue,
+    document_review,
     docx_comments,
     docx_import,
     docx_structure,
@@ -397,11 +399,9 @@ def template_values(
     if matter is None:
         raise NotFound("That matter was not found.")
     access.ensure_matter(db, principal, matter, "That matter was not found.")
-    version = db.execute(
-        select(TemplateVersion).where(TemplateVersion.reference == template_reference)
-    ).scalar_one_or_none()
-    if version is None:
-        raise NotFound("That template version was not found.")
+    if not principal.in_entity(matter.entity):
+        raise NotFound("That matter was not found.")
+    version = review_routes.template_for(db, matter, template_reference)
     organisation = db.execute(
         select(Organisation).where(Organisation.entity_code == matter.entity)
     ).scalar_one_or_none()
@@ -432,8 +432,9 @@ def generate_document(
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
 
     matter = db.get(Matter, payload.matter_id)
-    if matter is None:
+    if matter is None or not principal.in_entity(matter.entity):
         raise NotFound("That matter was not found.")
+    access.ensure_matter(db, principal, matter, "That matter was not found.")
 
     version = db.execute(
         select(TemplateVersion).where(TemplateVersion.reference == payload.template_reference)
@@ -488,32 +489,8 @@ def generate_document(
         select(Organisation).where(Organisation.entity_code == matter.entity)
     ).scalar_one_or_none()
 
-    facts = {
-        "matter_number": matter.number,
-        "our_entity": organisation.legal_name if organisation else matter.entity,
-        "our_trading_name": organisation.trading_name if organisation else None,
-        "our_address": organisation.registered_address if organisation else None,
-        "our_registration_number": organisation.registration_number if organisation else None,
-        "our_tax_identification_number": (
-            organisation.tax_identification_number if organisation else None
-        ),
-        "our_signatory": organisation.signatory_name if organisation else None,
-        "our_signatory_title": organisation.signatory_title if organisation else None,
-        "counterparty": counterparty.legal_name if counterparty else None,
-        "counterparty_jurisdiction": counterparty.jurisdiction if counterparty else None,
-        "counterparty_address": (
-            registered_address(counterparty.addresses) if counterparty else None
-        ),
-        "counterparty_registration_number": (
-            counterparty.registration_number if counterparty else None
-        ),
-        "effective_date": date.today().isoformat(),
-        "governing_law": organisation.default_jurisdiction if organisation else "Nigeria",
-        "value_amount": float(matter.value_amount) if matter.value_amount else None,
-        "value_currency": matter.value_currency,
-        "privacy_flag": matter.privacy_flag,
-        **payload.facts,
-    }
+    base, base_sources = review_routes.base_facts(matter, organisation, counterparty)
+    facts = {**base, **payload.facts}
 
     merged, sources = _record_values(db, matter, organisation, counterparty)
     merge_fields.apply(merged, sources, payload.facts)
@@ -531,8 +508,14 @@ def generate_document(
         facts,
     )
     refusals.extend(missing)
+    dpia = document_review.dpia_block(db, matter)
+    if dpia:
+        refusals.append(dpia)
     if refusals:
         raise Refused("This document cannot be generated.", refusals)
+    document_review.refuse_generation(
+        review_routes.generation_state(db, matter, version, payload.facts)
+    )
 
     expected_parties = [facts["our_entity"], counterparty.legal_name]
     if version.source_key:
@@ -599,7 +582,8 @@ def generate_document(
         clause_versions=result.clause_references,
         input_values=result.values,
         input_sources={
-            name: sources.get(name, "legal")
+            name: sources.get(name)
+            or ("legal" if name in payload.facts else base_sources.get(name, "legal"))
             for name, value in result.values.items()
             if value not in (None, "")
         },
@@ -661,6 +645,8 @@ def generate_document(
                 detail=f"{len(invalidated)} approvals invalidated by a document edit.",
             )
 
+    db.flush()
+    review_routes.run_document_review(db, document, principal)
     audit.record(
         db,
         action="document_generated",
@@ -1410,6 +1396,9 @@ def decide_finding(
     if finding is None:
         raise NotFound("That finding was not found.")
     matter = db.get(Matter, finding.matter_id)
+    if matter is None or not principal.in_entity(matter.entity):
+        raise NotFound("That finding was not found.")
+    access.ensure_matter(db, principal, matter, "That finding was not found.")
 
     authority = AuthorityLevel(finding.required_authority)
     rule = AUTHORITY_MATRIX[authority]

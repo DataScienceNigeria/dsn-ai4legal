@@ -15,6 +15,7 @@ from app.core import audit
 from app.core.deps import CurrentUser, Db, client_ip
 from app.core.errors import NotFound, ValidationFailed
 from app.core.portal import is_legal, shaped
+from app.db import search as like
 from app.db.models.contract import Approval, Contract
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
@@ -101,7 +102,8 @@ def counterparty_names(
         Counterparty.id.in_(_known_counterparty_ids(entity)),
     )
     if search.strip():
-        stmt = stmt.where(Counterparty.legal_name.ilike(f"%{search.strip()}%"))
+        pattern = like.contains(search.strip())
+        stmt = stmt.where(Counterparty.legal_name.ilike(pattern, escape=like.ESCAPE))
     rows = db.execute(stmt.order_by(Counterparty.legal_name).limit(50)).all()
     return [{"id": str(row.id), "legal_name": row.legal_name} for row in rows]
 

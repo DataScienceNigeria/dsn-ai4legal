@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import { StepUpGate } from "@/components/app/step-up";
@@ -19,7 +19,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { DraftForConfirmation } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 
@@ -38,7 +38,7 @@ import { formatDate } from "@/lib/utils";
   document nobody could say two parties decided against.
 */
 export default function ReadDraft() {
-  const { requestId } = useParams<{ requestId: string }>();
+  const { requestId } = useRouteParams<{ requestId: string }>();
   const router = useRouter();
 
   const draft = useApi<DraftForConfirmation>(`/requests/${requestId}/draft`);

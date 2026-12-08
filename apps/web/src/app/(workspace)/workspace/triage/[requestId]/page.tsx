@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import { CounterpartyMatch } from "@/components/app/counterparty-match";
@@ -34,7 +34,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Matter, TriageProposal, UserRow } from "@/lib/types";
 import { titleCase } from "@/lib/utils";
 
@@ -140,7 +140,7 @@ function OutcomeDialog({
 }
 
 export default function TriageDetail() {
-  const { requestId } = useParams<{ requestId: string }>();
+  const { requestId } = useRouteParams<{ requestId: string }>();
   const router = useRouter();
 
   const proposal = useApi<TriageProposal>(`/triage/${requestId}`);

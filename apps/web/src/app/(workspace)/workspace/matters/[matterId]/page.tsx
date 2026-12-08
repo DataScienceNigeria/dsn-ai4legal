@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { LinkCounterparty, MatterActions } from "@/components/app/matter-actions";
@@ -40,7 +40,7 @@ import {
   type TimelineStep,
 } from "@/components/ui";
 import { api, query, view } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type {
   AiInteraction,
   Approval,
@@ -656,7 +656,7 @@ function InteractionDecision({
 const MATTER_TABS = ["overview", "documents", "approvals", "signature", "decisions", "ai"];
 
 export default function MatterDetail() {
-  const { matterId } = useParams<{ matterId: string }>();
+  const { matterId } = useRouteParams<{ matterId: string }>();
   const wantedTab = useSearchParams().get("tab");
   const [tab, setTab] = React.useState("overview");
   const { has, readOnly } = useRoles();

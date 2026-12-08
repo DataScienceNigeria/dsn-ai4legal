@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import {
@@ -31,7 +30,7 @@ import {
   reasonFor,
   visible,
 } from "@/lib/dpia";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Assessment, DpiaForm, DpiaQuestion, DpiaSection } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
 
@@ -51,7 +50,7 @@ const SAVE_AFTER_MS = 900;
   to a closed tab is how a form stops being filled in at all.
 */
 export default function PortalAssessment() {
-  const params = useParams<{ assessmentId: string }>();
+  const params = useRouteParams<{ assessmentId: string }>();
   const id = params.assessmentId;
 
   const form = useApi<DpiaForm>("/assessments/form/dpia");

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import { WordViewer } from "@/components/app/word-viewer";
@@ -18,7 +18,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { AwaitingDecision } from "@/lib/types";
 import { formatDate, formatMoney } from "@/lib/utils";
 
@@ -28,7 +28,7 @@ const ASKS: Record<string, string> = {
 };
 
 export default function ReadForConfirmation() {
-  const { approvalId } = useParams<{ approvalId: string }>();
+  const { approvalId } = useRouteParams<{ approvalId: string }>();
   const router = useRouter();
 
   const waiting = useApi<AwaitingDecision[]>("/approvals/awaiting");

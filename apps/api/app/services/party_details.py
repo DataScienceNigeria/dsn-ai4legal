@@ -12,15 +12,16 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.errors import Refused
-from app.db.models.contract import Approval, Contract
+from app.db.models.contract import Contract
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
 from app.db.models.matter import Matter
-from app.domain.enums import ApprovalDecision, DocumentType, MatterState
+from app.domain.enums import MatterState
 
 IDENTITY_FIELDS = ("legal_name", "registration_number", "registered_address")
 FIELD_LABELS = {
@@ -72,89 +73,60 @@ def changed_fields(before: dict, after: dict) -> list[str]:
     ]
 
 
-def current_drafts(session: Session, counterparty_id: uuid.UUID) -> list[tuple[Matter, Document]]:
-    """The latest editable draft of each open matter with this counterparty."""
-    matters = session.execute(
-        select(Matter).where(
-            Matter.counterparty_id == counterparty_id,
-            Matter.status.not_in(CLOSED_STATES),
-        )
-    ).scalars().all()
-    found: list[tuple[Matter, Document]] = []
-    for matter in matters:
-        draft = session.execute(
-            select(Document)
-            .where(
-                Document.matter_id == matter.id,
-                Document.document_type.in_(
-                    [DocumentType.DRAFT.value, DocumentType.REDLINE.value]
-                ),
-                Document.immutable.is_(False),
-            )
-            .order_by(Document.version.desc(), Document.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if draft is not None:
-            found.append((matter, draft))
-    return found
-
-
-def _live_approvals(session: Session, draft: Document) -> list[Approval]:
-    return list(
-        session.execute(
-            select(Approval).where(
-                Approval.matter_id == draft.matter_id,
-                Approval.document_hash == draft.content_hash,
-                Approval.decision.in_(
-                    [ApprovalDecision.PENDING.value, ApprovalDecision.APPROVED.value]
-                ),
-            )
-        ).scalars()
-    )
-
-
 def impact(session: Session, counterparty: Counterparty, fields: list[str]) -> dict:
-    """What a change to these identity fields would touch, without touching it."""
-    open_matters = session.execute(
-        select(Matter.id, Matter.number).where(
-            Matter.counterparty_id == counterparty.id,
-            Matter.status.not_in(CLOSED_STATES),
-        )
-    ).all()
-    drafts = current_drafts(session, counterparty.id) if fields else []
-    approvals = sum(len(_live_approvals(session, draft)) for _, draft in drafts)
+    """What a change to these identity fields would touch, without touching it.
+
+    Counted across every entity, because the register is shared and the drafts
+    are not. Matter numbers are listed only where the caller can see the matter.
+    """
+    rows = (
+        session.execute(
+            text("SELECT * FROM dsnlai_party_draft_impact(:counterparty)"),
+            {"counterparty": counterparty.id},
+        ).all()
+        if fields
+        else []
+    )
+    drafts = [row for row in rows if row.has_draft]
     return {
         "fields": fields,
-        "matters": len(open_matters) if fields else 0,
+        "matters": len(rows),
         "drafts": len(drafts),
-        "approvals": approvals,
-        "matter_numbers": [matter.number for matter, _ in drafts],
+        "approvals": sum(row.approvals for row in drafts),
+        "matter_numbers": [row.number for row in drafts if row.visible],
     }
 
 
 def flag_drafts(
     session: Session, counterparty: Counterparty, fields: list[str], actor: str
 ) -> dict:
-    """Flag every live draft and invalidate the approvals that relied on it."""
-    from app.services.approvals import invalidate_for_hash
-
+    """Flag every live draft in every entity and invalidate the approvals on it."""
     summary = impact(session, counterparty, fields)
     if not fields:
         return summary
     labels = ", ".join(FIELD_LABELS[field] for field in fields)
     reason = f"The counterparty's {labels} changed in the register."
-    invalidated = 0
-    for matter, draft in current_drafts(session, counterparty.id):
-        draft.party_details_changed = {
-            "fields": fields,
-            "at": datetime.now(UTC).isoformat(),
-            "by": actor,
-            "register": identity(counterparty),
-        }
-        draft.party_details_cleared = None
-        count = len(invalidate_for_hash(session, matter.id, draft.content_hash, reason))
-        invalidated += count
-    summary["approvals"] = invalidated
+    flag = {
+        "fields": fields,
+        "at": datetime.now(UTC).isoformat(),
+        "by": actor,
+        "register": identity(counterparty),
+    }
+    session.flush()
+    flagged = session.execute(
+        text("SELECT * FROM dsnlai_flag_party_drafts(:counterparty, :flag, :reason)").bindparams(
+            bindparam("flag", type_=JSONB)
+        ),
+        {"counterparty": counterparty.id, "flag": flag, "reason": reason},
+    ).all()
+    session.expire_all()
+    summary["drafts"] = len(flagged)
+    summary["approvals"] = sum(row.approvals for row in flagged)
+    summary["matter_numbers"] = [row.number for row in flagged if row.visible]
+    summary["flagged"] = [
+        {"matter_id": str(row.matter_id), "number": row.number, "entity": row.entity}
+        for row in flagged
+    ]
     return summary
 
 
@@ -165,6 +137,7 @@ def clear_flag(document: Document, how: str, actor: str, reason: str | None) -> 
         "by": actor,
         "reason": reason,
         "fields": (document.party_details_changed or {}).get("fields", []),
+        "register": (document.party_details_changed or {}).get("register"),
     }
     document.party_details_changed = None
     document.party_details_cleared = cleared

@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { AgreementHeader } from "@/components/app/agreement-header";
@@ -17,7 +16,7 @@ import {
   Refusal,
   Spinner,
 } from "@/components/ui";
-import { useApi } from "@/lib/hooks";
+import { useApi, useRouteParams } from "@/lib/hooks";
 import type { ContractIssue, Vocabulary } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 
@@ -36,7 +35,7 @@ const SEVERITY_TONE: Record<string, "bad" | "warn" | "neutral"> = {
   and cannot get from a portfolio-wide list without filtering it themselves.
 */
 export default function AgreementIssues() {
-  const { contractId } = useParams<{ contractId: string }>();
+  const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
   const canAct = has("counsel", "head_of_legal", "admin");
 

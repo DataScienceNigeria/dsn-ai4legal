@@ -51,9 +51,12 @@ from app.db.models.platform import (
     OutboxEvent,
     RetentionPolicy,
 )
+from app.db.models.review_check import GenerationFinding, GenerationReview
 
 __all__ = [
     "AIInteraction",
+    "GenerationFinding",
+    "GenerationReview",
     "Approval",
     "Assessment",
     "Attachment",

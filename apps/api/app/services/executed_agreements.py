@@ -11,6 +11,7 @@ import uuid
 
 from sqlalchemy import or_, select
 
+from app.db import search as like
 from app.db.models.contract import Contract
 from app.db.models.counterparty import Counterparty
 from app.db.models.matter import Matter
@@ -48,8 +49,10 @@ def search(db, entity: str, text: str, limit: int = 50) -> list[dict]:
     stmt = _offered(entity)
     words = text.strip()
     if words:
-        pattern = f"%{words}%"
-        named = select(Counterparty.id).where(Counterparty.legal_name.ilike(pattern))
+        pattern = like.contains(words)
+        named = select(Counterparty.id).where(
+            Counterparty.legal_name.ilike(pattern, escape=like.ESCAPE)
+        )
         types = [
             code
             for code, label in agreements.AGREEMENT_TYPES.items()
@@ -57,7 +60,7 @@ def search(db, entity: str, text: str, limit: int = 50) -> list[dict]:
         ]
         stmt = stmt.where(
             or_(
-                Contract.reference.ilike(pattern),
+                Contract.reference.ilike(pattern, escape=like.ESCAPE),
                 Contract.counterparty_id.in_(named),
                 Contract.agreement_type.in_(types),
             )

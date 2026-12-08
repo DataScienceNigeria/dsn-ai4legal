@@ -1,6 +1,5 @@
 "use client";
 
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { AgreementHeader } from "@/components/app/agreement-header";
@@ -19,7 +18,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Contract, UserRow, Vocabulary } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 
@@ -35,7 +34,7 @@ import { formatDate } from "@/lib/utils";
   the data came back.
 */
 export default function RegisterEntry() {
-  const { contractId } = useParams<{ contractId: string }>();
+  const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
   const canEdit = has("counsel", "head_of_legal", "admin");
 

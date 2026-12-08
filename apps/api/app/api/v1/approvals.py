@@ -46,7 +46,15 @@ from app.schemas.matters import (
 )
 from app.schemas.portal import PortalAwaitingDecision, PortalDecision
 from app.services import approvals as service
-from app.services import memory, notifications, party_details, sequences, storage
+from app.services import (
+    document_review,
+    external_copy,
+    memory,
+    notifications,
+    party_details,
+    sequences,
+    storage,
+)
 from app.services import signature as signature_service
 
 logger = logging.getLogger(__name__)
@@ -100,10 +108,11 @@ def open_approvals(
 
     matter = db.get(Matter, matter_id)
     document = db.get(Document, payload.document_id)
-    if matter is None or document is None:
+    if matter is None or document is None or document.matter_id != matter.id:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "routed for approval", "route that instead")
     party_details.refuse_if_flagged(document, "open approvals")
+    document_review.refuse_unreviewed(db, document, "open approvals")
     document = _freeze_from_drive(db, document, principal)
     _refuse_broken_structure(document, "routed for approval")
 
@@ -610,6 +619,7 @@ def request_signature(
         raise NotFound("That document was not found.")
     _refuse_counterparty_paper(document, "sent for signature", "send that instead")
     party_details.refuse_if_flagged(document, "request signatures")
+    document_review.refuse_unreviewed(db, document, "request signatures")
 
     approvals = list(
         db.execute(select(Approval).where(Approval.matter_id == document.matter_id)).scalars()
@@ -786,13 +796,7 @@ def _refuse_unfinished_copy(db, document: Document) -> None:
         )
 
 
-def _render_for_signature(document: Document) -> bytes | None:
-    """The document as a file the provider can present.
-
-    A provider that cannot be given the exact bytes gets nothing, because
-    sending it something else would break the tie between what was approved
-    and what was signed.
-    """
+def _internal_file(document: Document) -> bytes | None:
     if document.storage_key:
         try:
             return storage.store.get(document.storage_key)
@@ -824,6 +828,25 @@ def _render_for_signature(document: Document) -> bytes | None:
     except Exception:
         logger.exception("The document could not be rendered for signature.")
         return None
+
+
+def _render_for_signature(document: Document) -> bytes | None:
+    """The external copy of the document, the one the counterparty sees and signs.
+
+    A provider that cannot be given the exact wording gets nothing, because
+    sending it something else would break the tie between what was approved
+    and what was signed. A Word file goes out with its internal drafting
+    material removed; a copy that cleaning would have changed is refused.
+    """
+    data = _internal_file(document)
+    if data is None or not data.startswith(b"PK"):
+        return data
+    try:
+        return external_copy.make(data).data
+    except external_copy.ExternalCopyFailed as exc:
+        raise Refused(
+            "The external copy could not be prepared for signature.", [str(exc)]
+        ) from exc
 
 
 def _from_opensign(payload: dict) -> dict:
@@ -974,7 +997,7 @@ def wet_ink(matter_id: uuid.UUID, payload: WetInkExecution, db: Db, principal: C
 
     matter = db.get(Matter, matter_id)
     document = db.get(Document, payload.document_id)
-    if matter is None or document is None:
+    if matter is None or document is None or document.matter_id != matter.id:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "recorded as executed", "record that instead")
     party_details.refuse_if_flagged(document, "record an execution")

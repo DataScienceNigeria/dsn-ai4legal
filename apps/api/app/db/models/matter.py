@@ -71,6 +71,7 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     blocker: Mapped[str | None] = mapped_column(String(255))
     privacy_flag: Mapped[bool] = mapped_column(Boolean, default=False)
     privacy_reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    confirmed_values: Mapped[dict] = mapped_column(JSONB, default=dict)
     value_amount: Mapped[float | None] = mapped_column(Numeric(18, 2))
     value_currency: Mapped[str] = mapped_column(String(3), default="NGN")
 

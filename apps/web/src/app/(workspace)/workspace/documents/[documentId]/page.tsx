@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
+import { DocumentReviewPanel } from "@/components/app/document-review";
 import { DriveReview } from "@/components/app/drive-review";
 import { PartyDetailsFlag } from "@/components/app/party-details-flag";
 import { useRoles } from "@/components/app/session";
@@ -23,7 +23,7 @@ import {
   Spinner,
 } from "@/components/ui";
 import { api, download } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { DocumentRecord } from "@/lib/types";
 import { cn, formatDateTime, titleCase } from "@/lib/utils";
 
@@ -37,7 +37,7 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export default function DocumentScreen() {
-  const { documentId } = useParams<{ documentId: string }>();
+  const { documentId } = useRouteParams<{ documentId: string }>();
   const [showViewer, setShowViewer] = React.useState(false);
 
   const { has } = useRoles();
@@ -151,7 +151,7 @@ export default function DocumentScreen() {
               {showViewer ? "Close the document" : "View the document"}
             </Button>
             <Button disabled={save.busy} loading={save.busy} onClick={() => void save.run(document.name)}>
-              Download
+              {document.template_version_ref ? "Download the internal copy" : "Download"}
             </Button>
             <Button disabled={verify.busy} loading={verify.busy} onClick={() => void verify.run(document.content_hash)}>
               Verify the hash
@@ -172,6 +172,10 @@ export default function DocumentScreen() {
       ) : null}
 
       <PartyDetailsFlag document={document} canConfirm={has("counsel", "head_of_legal", "admin")} onChange={reload} />
+
+      {has("counsel", "head_of_legal", "admin") ? (
+        <DocumentReviewPanel document={document} onChange={reload} />
+      ) : null}
 
       {(document.document_type === "draft" || document.drive_url) &&
       has("counsel", "head_of_legal", "admin") ? (

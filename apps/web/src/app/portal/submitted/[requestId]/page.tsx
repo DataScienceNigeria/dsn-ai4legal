@@ -1,16 +1,16 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 
 import { Attachments } from "@/components/app/attachments";
 import { RequesterStatusPill } from "@/components/app/requester-status";
 import { Button, Card, CardBody, Mono, Notice, PageTitle, Spinner } from "@/components/ui";
-import { useApi, useQueryParams } from "@/lib/hooks";
+import { useApi, useQueryParams, useRouteParams } from "@/lib/hooks";
 import type { RequestStatus } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 
 export default function Submitted() {
-  const { requestId } = useParams<{ requestId: string }>();
+  const { requestId } = useRouteParams<{ requestId: string }>();
   const router = useRouter();
   const refused = useQueryParams().get("refused");
   const { data, loading } = useApi<RequestStatus>(`/requests/${requestId}/status`);

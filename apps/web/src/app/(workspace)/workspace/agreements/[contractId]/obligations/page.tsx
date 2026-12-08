@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { PartySnapshotPanel } from "@/components/app/party-snapshot";
@@ -21,7 +20,7 @@ import {
   Spinner,
 } from "@/components/ui";
 import { api, query } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Contract, Obligation } from "@/lib/types";
 import { formatDate, titleCase } from "@/lib/utils";
 
@@ -40,7 +39,7 @@ import { formatDate, titleCase } from "@/lib/utils";
   no obligations entry in the navigation any more.
 */
 export default function ContractObligations() {
-  const params = useParams<{ contractId: string }>();
+  const params = useRouteParams<{ contractId: string }>();
   const contractId = params.contractId;
   const { has } = useRoles();
   const canAct = has("counsel", "head_of_legal", "admin");

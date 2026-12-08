@@ -7,6 +7,13 @@ import { useRoles } from "@/components/app/session";
 import { ReviewPlaybookSelect, useReviewPlaybooks } from "@/components/app/workbook-import";
 import { StepUpGate } from "@/components/app/step-up";
 import {
+  BlockList,
+  GenerationReview,
+  generationReasons,
+  useReviewGate,
+  type GenerationState,
+} from "@/components/app/document-review";
+import {
   Actions,
   Button,
   Confirm,
@@ -30,7 +37,6 @@ import type {
   Finding,
   Matter,
   Template,
-  TemplatePlaceholder,
   UserRow,
 } from "@/lib/types";
 import { titleCase } from "@/lib/utils";
@@ -45,24 +51,6 @@ type Variable = {
   type?: string;
   source?: string;
 };
-
-/*
-  A template declares the variables it needs. The generator supplies the ones
-  it can read off the matter, so only the remainder is asked for here. Asking
-  for the whole set would invite someone to retype a value the record already
-  holds and disagree with it.
-*/
-const SUPPLIED_BY_THE_MATTER = new Set([
-  "matter_number",
-  "our_entity",
-  "counterparty",
-  "counterparty_jurisdiction",
-  "effective_date",
-  "governing_law",
-  "value_amount",
-  "value_currency",
-  "privacy_flag",
-]);
 
 function useTemplates(entity: string) {
   const templates = useApi<Template[]>("/templates", [entity]);
@@ -101,78 +89,6 @@ function generationBlockers(matter: Matter, chosen: Template | undefined): strin
   the body and says which the matter already answers, so the two kinds of
   template ask the same way and only the remainder is put to anyone.
 */
-function FactFields({
-  variables,
-  placeholders,
-  facts,
-  onChange,
-}: Readonly<{
-  variables: Variable[];
-  placeholders: TemplatePlaceholder[];
-  facts: Record<string, string>;
-  onChange: (name: string, value: string) => void;
-}>) {
-  const declared = variables
-    .filter((variable) => !SUPPLIED_BY_THE_MATTER.has(variable.name))
-    .map((variable) => ({
-      name: variable.name,
-      label: variable.label ?? titleCase(variable.name),
-      mandatory: variable.mandatory !== false,
-    }));
-
-  const blanks = placeholders
-    .filter((placeholder) => !placeholder.supplied)
-    .filter((placeholder) => !declared.some((field) => field.name === placeholder.name))
-    .map((placeholder) => ({
-      name: placeholder.name,
-      label: placeholder.label,
-      mandatory: true,
-    }));
-
-  const answered = placeholders.filter((placeholder) => placeholder.supplied);
-  const asked = [...declared, ...blanks];
-
-  if (asked.length === 0) {
-    return (
-      <Notice tone="good" title="Everything this template needs is already on the matter">
-        {answered.length
-          ? `${answered.length} blanks fill from the record, so the document assembles as it stands.`
-          : "No further facts are required, so the document assembles from the record as it stands."}
-      </Notice>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      {answered.length ? (
-        <Notice tone="info" title={`${answered.length} blanks fill from the matter`}>
-          {answered.map((placeholder) => placeholder.label).join(", ")}. These are taken from
-          the record rather than typed, so the document cannot disagree with it.
-        </Notice>
-      ) : null}
-      <div className="grid gap-3 sm:grid-cols-2">
-        {asked.map((field) => (
-          <Field
-            key={field.name}
-            label={field.label}
-            required={field.mandatory}
-            hint={
-              field.mandatory
-                ? "The template leaves this blank and the matter does not answer it."
-                : "Left blank, this appears as an open item."
-            }
-          >
-            <Input
-              value={facts[field.name] ?? ""}
-              onChange={(event) => onChange(field.name, event.target.value)}
-            />
-          </Field>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 type MergeField = {
   name: string;
   label: string;
@@ -182,19 +98,6 @@ type MergeField = {
   omit: string | null;
   value: string | null;
   filled_from: string | null;
-};
-
-const FILLED_FROM: Record<string, string> = {
-  organisation: "the entity record",
-  counterparty: "the counterparty record",
-  intake: "the request",
-  matter: "the matter",
-  derived: "calculated",
-};
-
-const OMIT_HINT: Record<string, string> = {
-  not_applicable: "Optional. Left blank, it reads Not applicable.",
-  remove: "Optional. Left blank, the paragraph that holds it is removed.",
 };
 
 const EMAIL_FORMAT = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -224,99 +127,6 @@ export function mergeFieldProblems(
   return errors;
 }
 
-function MergeFields({
-  fields,
-  facts,
-  errors,
-  onChange,
-}: Readonly<{
-  fields: MergeField[];
-  facts: Record<string, string>;
-  errors: Record<string, string>;
-  onChange: (name: string, value: string) => void;
-}>) {
-  const editable = fields.filter((field) => field.type !== "signing");
-  const filled = editable.filter((field) => field.value && !(field.name in facts));
-  const asked = editable.filter((field) => !field.value || field.name in facts);
-  const [showFilled, setShowFilled] = React.useState(false);
-
-  const input = (field: MergeField) => {
-    const value = facts[field.name] ?? field.value ?? "";
-    const change = (next: string) => onChange(field.name, next);
-    if (field.type === "long_text")
-      return (
-        <Textarea
-          data-field={field.name}
-          value={value}
-          maxLength={5000}
-          onChange={(event) => change(event.target.value)}
-        />
-      );
-    return (
-      <Input
-        data-field={field.name}
-        type={field.type === "date" ? "date" : field.type === "email" ? "email" : "text"}
-        inputMode={field.type === "money" ? "decimal" : undefined}
-        value={value}
-        maxLength={field.type === "money" ? 20 : 1000}
-        onChange={(event) => change(event.target.value)}
-      />
-    );
-  };
-
-  const hint = (field: MergeField) => {
-    if (field.value && field.filled_from && !(field.name in facts))
-      return `From ${FILLED_FROM[field.filled_from] ?? field.filled_from}. Change it here if it is wrong.`;
-    if (field.omit) return OMIT_HINT[field.omit];
-    return "The records do not give this. Enter it for this document.";
-  };
-
-  return (
-    <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2">
-        {asked.map((field) => (
-          <div key={field.name} className={field.type === "long_text" ? "sm:col-span-2" : undefined}>
-            <Field
-              label={field.label}
-              required={field.mandatory}
-              hint={hint(field)}
-              error={errors[field.name]}
-            >
-              {input(field)}
-            </Field>
-          </div>
-        ))}
-      </div>
-      {filled.length ? (
-        <div className="rounded-md border p-3">
-          <button
-            type="button"
-            className="text-sm font-medium"
-            aria-expanded={showFilled}
-            onClick={() => setShowFilled((shown) => !shown)}
-          >
-            {showFilled ? "Hide" : "Show"} the {filled.length} values filled from the records
-          </button>
-          {showFilled ? (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {filled.map((field) => (
-                <Field
-                  key={field.name}
-                  label={field.label}
-                  hint={hint(field)}
-                  error={errors[field.name]}
-                >
-                  {input(field)}
-                </Field>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function GenerateDialog({
   matter,
   open,
@@ -340,6 +150,11 @@ function GenerateDialog({
   );
   const mergeFields = dictionary ? (merge.data ?? []) : [];
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
+  const [review, setReview] = React.useState<GenerationState | null>(null);
+  const setFact = React.useCallback(
+    (key: string, value: string) => setFacts((previous) => ({ ...previous, [key]: value })),
+    [],
+  );
   const form = React.useRef<HTMLDivElement>(null);
 
   const generate = useAction(async () => {
@@ -348,7 +163,9 @@ function GenerateDialog({
     setFieldErrors(found);
     const first = mergeFields.find((field) => found[field.name]);
     if (first) {
-      form.current?.querySelector<HTMLElement>(`[data-field="${first.name}"]`)?.focus();
+      form.current
+        ?.querySelector<HTMLElement>(`[data-review-field="${first.name}"], [data-field="${first.name}"]`)
+        ?.focus();
       return;
     }
     const body = {
@@ -371,6 +188,9 @@ function GenerateDialog({
 
   const tierOne = matter.risk_tier === "tier_1";
   const blockers = generationBlockers(matter, chosen);
+  const reviewed = Boolean(chosen?.current);
+  const gate = generationReasons(review);
+  const waiting = reviewed ? [...gate.hard, ...gate.review] : [];
 
   return (
     <Modal
@@ -387,10 +207,17 @@ function GenerateDialog({
               {Object.keys(fieldErrors).length > 1 ? "s need" : " needs"} a value or a correction.
             </span>
           ) : null}
+          {!Object.keys(fieldErrors).length && chosen?.current && (blockers.length || waiting.length) ? (
+            <span className="mr-auto text-sm text-muted-foreground" data-testid="generate-blocked">
+              {blockers.length + waiting.length} thing
+              {blockers.length + waiting.length > 1 ? "s block" : " blocks"} generation. See the
+              lists above the template.
+            </span>
+          ) : null}
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!chosen?.current || blockers.length > 0}
+            disabled={!chosen?.current || blockers.length > 0 || waiting.length > 0}
             loading={generate.busy}
             onClick={() => void generate.run()}
           >
@@ -407,14 +234,17 @@ function GenerateDialog({
         </Notice>
       ) : null}
 
-      {blockers.length ? (
-        <Notice tone="warn" title="This document cannot be generated yet">
-          <ul className="list-disc space-y-0.5 pl-4">
-            {blockers.map((blocker) => (
-              <li key={blocker}>{blocker}</li>
-            ))}
-          </ul>
-        </Notice>
+      <BlockList
+        tone="bad"
+        title="Hard blocks, fixed only by correcting the record"
+        items={[...blockers, ...(reviewed ? gate.hard : [])]}
+      />
+      {reviewed ? (
+        <BlockList
+          tone="warn"
+          title="Review blocks, fixed or dismissed by Legal with a reason"
+          items={gate.review}
+        />
       ) : null}
 
       <Field label="Template" required hint="Only approved versions can generate.">
@@ -433,25 +263,25 @@ function GenerateDialog({
       </Field>
 
       <div ref={form}>
-        {chosen && dictionary ? (
-          merge.loading ? (
-            <Spinner label="Reading the values the records give" />
-          ) : (
-            <MergeFields
-              fields={mergeFields}
-              facts={facts}
-              errors={fieldErrors}
-              onChange={(key, value) => setFacts((previous) => ({ ...previous, [key]: value }))}
-            />
-          )
-        ) : null}
-        {chosen && !dictionary ? (
-          <FactFields
-            variables={variables}
-            placeholders={chosen.current?.placeholders ?? []}
+        {chosen?.current ? (
+          <GenerationReview
+            matterId={matter.id}
+            templateReference={chosen.current.reference}
             facts={facts}
-            onChange={(key, value) => setFacts((previous) => ({ ...previous, [key]: value }))}
+            onEdit={setFact}
+            onState={setReview}
           />
+        ) : null}
+        {Object.keys(fieldErrors).length ? (
+          <ul className="mt-2 space-y-0.5 text-xs text-destructive" role="alert">
+            {mergeFields
+              .filter((field) => fieldErrors[field.name])
+              .map((field) => (
+                <li key={field.name}>
+                  {field.label}: {fieldErrors[field.name]}
+                </li>
+              ))}
+          </ul>
         ) : null}
       </div>
 
@@ -666,6 +496,7 @@ function ApprovalDialog({
   onDone: () => void;
 }>) {
   const [documentId, setDocumentId] = React.useState("");
+  const gate = useReviewGate(documentId, "route this document for approval");
 
   const route = useAction(async () => {
     await api(`/matters/${matterId}/approvals`, {
@@ -694,7 +525,7 @@ function ApprovalDialog({
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!documentId || route.busy}
+            disabled={!documentId || route.busy || gate.blocked || gate.checking}
             onClick={() => void route.run()}
           >
             {route.busy ? "Routing" : route.error ? "Retry" : "Open the chain"}
@@ -735,6 +566,8 @@ function ApprovalDialog({
             : ""}
         </Notice>
       ) : null}
+
+      {gate.notice}
 
       {route.error ? (
         <Refusal
@@ -920,6 +753,7 @@ function SignatureDialog({
   const [signers, setSigners] = React.useState([
     { id: crypto.randomUUID(), name: "", email: "", party: "us" },
   ]);
+  const gate = useReviewGate(documentId, "send this document for signature");
 
   const send = useAction(async () => {
     await api("/signature/requests", {
@@ -948,7 +782,7 @@ function SignatureDialog({
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!documentId || send.busy}
+            disabled={!documentId || send.busy || gate.blocked || gate.checking}
             onClick={() => void send.run()}
           >
             Send for signature
@@ -1007,6 +841,8 @@ function SignatureDialog({
           Add another signer
         </Button>
       </div>
+
+      {gate.notice}
 
       {send.error ? (
         <Refusal

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import { Icon } from "@/components/app/icons";
@@ -29,7 +29,7 @@ import {
   Spinner,
 } from "@/components/ui";
 import { download } from "@/lib/api";
-import { useApi, useQueryParams } from "@/lib/hooks";
+import { useApi, useQueryParams, useRouteParams } from "@/lib/hooks";
 import type { Template, TemplateVersion } from "@/lib/types";
 import { formatDate, titleCase } from "@/lib/utils";
 
@@ -136,7 +136,7 @@ function TemplateHeader({
 }
 
 export default function TemplatePage() {
-  const { code } = useParams<{ code: string }>();
+  const { code } = useRouteParams<{ code: string }>();
   const router = useRouter();
   const params = useQueryParams();
   const { has } = useRoles();

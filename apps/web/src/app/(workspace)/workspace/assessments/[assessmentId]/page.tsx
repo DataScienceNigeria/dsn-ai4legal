@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { useRoles } from "@/components/app/session";
@@ -24,7 +23,7 @@ import {
 import { AnswerSummary } from "@/components/app/dpia-summary";
 import { api } from "@/lib/api";
 import { display, NOT_APPLICABLE, reasonFor, visible } from "@/lib/dpia";
-import { useAction, useApi } from "@/lib/hooks";
+import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type { Assessment, DpiaForm } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
 
@@ -42,7 +41,7 @@ import { cn, formatDate } from "@/lib/utils";
   because the assessor rewrote it is not an assessment.
 */
 export default function AssessDpia() {
-  const params = useParams<{ assessmentId: string }>();
+  const params = useRouteParams<{ assessmentId: string }>();
   const id = params.assessmentId;
   const { has } = useRoles();
 

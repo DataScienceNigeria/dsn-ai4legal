@@ -317,7 +317,7 @@ export function GuidedRequest({
   const { me, entity, setEntity } = useSession();
   const definition = useApi<IntakeDefinition>("/requests/form");
   const existing = useApi<ExistingRequest>(
-    editing ? `/requests/${editing}` : null,
+    editing ? `/requests/${encodeURIComponent(editing)}` : null,
   );
 
   const [raisingFor, setRaisingFor] = React.useState(entity);

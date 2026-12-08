@@ -292,7 +292,7 @@ export function PasswordInput({
   );
 }
 
-export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea(props: React.ComponentProps<"textarea">) {
   return <textarea {...props} className={cn(inputClass, "min-h-[6rem]", props.className)} />;
 }
 
