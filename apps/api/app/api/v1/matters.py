@@ -53,7 +53,14 @@ from app.schemas.matters import (
     SlaOut,
     TierOverride,
 )
-from app.services import executed_agreements, memory, notifications, sequences
+from app.services import (
+    approval_invalidation,
+    counterparty_route,
+    executed_agreements,
+    memory,
+    notifications,
+    sequences,
+)
 from app.services import triage_classification as classifying
 
 MATTER_NOT_FOUND = "That matter was not found."
@@ -450,6 +457,25 @@ def accept_request(
         owner_id = _legal_owner(db, owner_id, record.entity).id
 
     proposal, confirmed, link, problems = classifying.confirm(db, record, payload)
+    paper = counterparty_route.is_paper_request(record)
+    proposed_playbook = playbook = playbook_reason = None
+    if paper and "agreement_type" not in problems:
+        proposed_playbook = classifying.proposed_playbook(
+            db, record.entity, confirmed["agreement_type"], confirmed["agreement_subtype"]
+        )
+        proposed_id = proposed_playbook.id if proposed_playbook else None
+        chosen_id = (
+            payload.playbook_id if "playbook_id" in payload.model_fields_set else proposed_id
+        )
+        playbook, playbook_reason, playbook_problems = classifying.check_playbook_change(
+            db,
+            record.entity,
+            confirmed["agreement_type"],
+            proposed_id,
+            chosen_id,
+            payload.playbook_change_reason,
+        )
+        problems.update(playbook_problems)
     if problems:
         raise ValidationFailed("Check the classification before accepting.", problems)
 
@@ -490,6 +516,9 @@ def accept_request(
         classification_change_reason=confirmed["reason"],
         related_contract_id=link["related_contract_id"],
         contract_unlisted_reason=link["contract_unlisted_reason"],
+        proposed_playbook_id=proposed_playbook.id if proposed_playbook else None,
+        review_playbook_id=playbook.id if playbook else None,
+        playbook_change_reason=playbook_reason if playbook != proposed_playbook else None,
     )
     db.add(matter)
     db.flush()
@@ -568,6 +597,8 @@ def accept_request(
             ip_address=client_ip(http_request),
             session_id=principal.session_id,
         )
+    if paper:
+        counterparty_route.after_accept(db, matter, principal, proposed_playbook, playbook)
     return matter
 
 
@@ -1030,7 +1061,9 @@ def link_counterparty(
             {"reason": "This matter is already linked, so replacing the link is a change of fact."},
         )
 
+    snapshot = approval_invalidation.material_snapshot(db, matter)
     matter.counterparty_id = counterparty.id
+    approval_invalidation.after_record_edit(db, matter, snapshot, principal, "counterparty link")
     audit.record(
         db,
         action="matter_counterparty_linked",

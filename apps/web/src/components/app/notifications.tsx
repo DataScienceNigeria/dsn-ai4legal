@@ -16,6 +16,7 @@ const KIND_LABEL: Record<string, string> = {
   matter_reassigned: "Reassigned",
   approval_waiting: "Approval",
   approval_decided: "Approval",
+  approval_invalidated: "Re-approval",
   findings_raised: "Review",
   request_returned: "Request",
   request_resubmitted: "Request",

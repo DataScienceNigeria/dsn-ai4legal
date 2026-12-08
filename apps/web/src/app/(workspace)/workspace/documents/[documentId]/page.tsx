@@ -3,6 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { ApprovalChangeNotices } from "@/components/app/approval-changes";
 import { DocumentReviewPanel } from "@/components/app/document-review";
 import { DriveReview } from "@/components/app/drive-review";
 import { PartyDetailsFlag } from "@/components/app/party-details-flag";
@@ -172,6 +173,10 @@ export default function DocumentScreen() {
       ) : null}
 
       <PartyDetailsFlag document={document} canConfirm={has("counsel", "head_of_legal", "admin")} onChange={reload} />
+
+      {has("counsel", "head_of_legal", "admin") ? (
+        <ApprovalChangeNotices documentId={document.id} onChange={reload} />
+      ) : null}
 
       {has("counsel", "head_of_legal", "admin") ? (
         <DocumentReviewPanel document={document} onChange={reload} />

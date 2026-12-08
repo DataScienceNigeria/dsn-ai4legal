@@ -10,6 +10,8 @@ import { PlaceFields } from "@/components/app/place-fields";
 import { RequestPanel } from "@/components/app/request-panel";
 import { TermsPanel } from "@/components/app/terms-panel";
 import { useRoles } from "@/components/app/session";
+import { ApprovalChangeNotices, CarriedOver, WhatChanged } from "@/components/app/approval-changes";
+import { CounterpartyRoute } from "@/components/app/counterparty-route";
 import { StepUpGate } from "@/components/app/step-up";
 import { DecisionPill, SlaPill, StatusPill, TierPill } from "@/components/app/status";
 import {
@@ -256,8 +258,9 @@ const ASKS: Record<string, { who: string; question: string }> = {
 
 function ApprovalCard({
   approval,
+  matterId,
   onDone,
-}: Readonly<{ approval: Approval; onDone: () => void }>) {
+}: Readonly<{ approval: Approval; matterId: string; onDone: () => void }>) {
   const asked = ASKS[approval.approver_role ?? ""] ?? {
     who: titleCase(approval.approver_role ?? "Assigned"),
     question: approval.step_name,
@@ -310,9 +313,11 @@ function ApprovalCard({
           </div>
         ) : null}
 
+        <CarriedOver approval={approval} />
+
         <div className="text-xs text-muted-foreground">
           {invalidated
-            ? approval.invalidated_by_event
+            ? `${approval.invalidated_by_event ?? ""}${approval.invalidated_by_name ? ` By ${approval.invalidated_by_name}` : ""}${approval.invalidated_at ? `, ${formatDateTime(approval.invalidated_at)}.` : ""}`
             : decided
               ? `${approval.decision === "approved" ? "Confirmed" : "Rejected"} ${formatDateTime(approval.decided_at)}`
               : approval.due_at
@@ -320,7 +325,7 @@ function ApprovalCard({
                 : "No date set"}
         </div>
 
-        <ApprovalDecision approval={approval} onDone={onDone} />
+        <ApprovalDecision approval={approval} matterId={matterId} onDone={onDone} />
       </CardBody>
     </Card>
   );
@@ -362,8 +367,9 @@ type DecisionRow = {
 */
 function ApprovalDecision({
   approval,
+  matterId,
   onDone,
-}: Readonly<{ approval: Approval; onDone: () => void }>) {
+}: Readonly<{ approval: Approval; matterId: string; onDone: () => void }>) {
   const [open, setOpen] = React.useState(false);
   const [decision, setDecision] = React.useState("approved");
   const [comments, setComments] = React.useState("");
@@ -389,7 +395,7 @@ function ApprovalDecision({
         open={open}
         title={approval.step_name}
         subtitle="Approving binds your decision to this exact document hash. Any later edit invalidates it and the step reopens."
-        width="sm"
+        width="lg"
         onClose={() => setOpen(false)}
         footer={
           <>
@@ -407,6 +413,7 @@ function ApprovalDecision({
         <Field label="Bound hash">
           <Mono>{approval.document_hash}</Mono>
         </Field>
+        {open ? <WhatChanged matterId={matterId} documentHash={approval.document_hash} /> : null}
         <Field label="Decision" required>
           <Select value={decision} onChange={(event) => setDecision(event.target.value)}>
             <option value="approved">Approve</option>
@@ -622,7 +629,7 @@ function InteractionDecision({
         open={open}
         title="What happened to this output"
         subtitle="Accepted, edited or rejected. The answer feeds the accuracy figures behind the capability gate."
-        width="sm"
+        width="lg"
         onClose={() => setOpen(false)}
         footer={
           <>
@@ -1025,6 +1032,9 @@ export default function MatterDetail() {
         ) : null}
       </Modal>
 
+      {tab === "overview" || tab === "documents" ? (
+        <CounterpartyRoute matterId={matterId} canAct={canAct} onChange={reloadAll} />
+      ) : null}
       {tab === "documents" ? (
         <Card>
           <CardHeader title="Documents" subtitle="Each carries the template and clause versions it used" />
@@ -1094,6 +1104,7 @@ export default function MatterDetail() {
         The hash sits once at the top, where it belongs. It is a property of
         the document both parties are deciding about, not of either decision.
       */}
+      {tab === "approvals" ? <ApprovalChangeNotices matterId={matterId} onChange={reloadAll} /> : null}
       {tab === "approvals" ? (
         approvals.loading ? (
           <Spinner />
@@ -1116,7 +1127,7 @@ export default function MatterDetail() {
             <div className="grid gap-4 lg:gap-5 md:grid-cols-2">
               {approvals.data.map((approval) => (
                 <div key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
-                  <ApprovalCard approval={approval} onDone={reloadAll} />
+                  <ApprovalCard approval={approval} matterId={matterId} onDone={reloadAll} />
                 </div>
               ))}
             </div>
@@ -1129,7 +1140,11 @@ export default function MatterDetail() {
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span>
                 Both decide against{" "}
-                <Mono>{approvals.data[0].document_hash.slice(0, 16)}</Mono>
+                <Mono>
+                  {(
+                    approvals.data.find((a) => a.decision !== "invalidated") ?? approvals.data[0]
+                  ).document_hash.slice(0, 16)}
+                </Mono>
               </span>
               <span>Any edit to it invalidates every decision already given.</span>
             </div>

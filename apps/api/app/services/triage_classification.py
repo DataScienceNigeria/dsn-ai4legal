@@ -11,12 +11,13 @@ from sqlalchemy import select
 
 from app.db.models.contract import Contract
 from app.db.models.intake import Request as RequestRecord
-from app.db.models.library import Template, TemplateVersion
+from app.db.models.library import Playbook, Template, TemplateVersion
 from app.domain import agreements
 from app.domain.enums import VersionStatus
 from app.services import executed_agreements
 
 REASON_LIMIT = 500
+PLAYBOOK_REASON_MIN = 10
 CHANGE_EXISTING = "change_existing"
 
 
@@ -96,7 +97,77 @@ def options(db, record: RequestRecord) -> dict:
         if existing and existing.entity == record.entity
         else None,
         "reason_limit": REASON_LIMIT,
+        **playbook_options(db, record),
     }
+
+
+def _playbooks(db, entity: str) -> list[Playbook]:
+    return list(
+        db.execute(
+            select(Playbook)
+            .where(
+                Playbook.retired_at.is_(None),
+                Playbook.active.is_(True),
+                (Playbook.entity == entity) | Playbook.entity.is_(None),
+            )
+            .order_by(Playbook.agreement_type, Playbook.subtype, Playbook.name)
+        ).scalars()
+    )
+
+
+def proposed_playbook(db, entity: str, agreement_type: str | None, subtype: str | None):
+    """The playbook for their paper: same agreement type, same sub-type where one exists."""
+    fits = [p for p in _playbooks(db, entity) if p.agreement_type == agreement_type]
+    return next((p for p in fits if subtype and p.subtype == subtype), fits[0] if fits else None)
+
+
+def playbook_options(db, record: RequestRecord) -> dict:
+    from app.services.counterparty_route import is_paper_request
+
+    if not is_paper_request(record):
+        return {"paper_review": False, "playbooks": [], "proposed_playbook_id": None}
+    proposal = proposed(db, record)
+    chosen = proposed_playbook(
+        db, record.entity, proposal["agreement_type"], proposal["agreement_subtype"]
+    )
+    return {
+        "paper_review": True,
+        "playbooks": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "agreement_type": p.agreement_type,
+                "subtype": p.subtype,
+                "version": p.version,
+            }
+            for p in _playbooks(db, record.entity)
+        ],
+        "proposed_playbook_id": chosen.id if chosen else None,
+    }
+
+
+def check_playbook_change(
+    db, entity: str, agreement_type: str | None, proposed_id, chosen_id, reason: str | None
+) -> tuple[Playbook | None, str | None, dict[str, str]]:
+    """The playbook Legal chose, the reason, and every problem with them."""
+    errors: dict[str, str] = {}
+    reason = _text(reason)
+    chosen = None
+    if chosen_id:
+        chosen = next((p for p in _playbooks(db, entity) if str(p.id) == str(chosen_id)), None)
+        if chosen is None:
+            errors["playbook_id"] = f"Choose a live playbook for {entity}."
+        elif agreement_type and chosen.agreement_type != agreement_type:
+            errors["playbook_id"] = "This playbook is for a different agreement type."
+    if str(chosen_id or "") != str(proposed_id or ""):
+        if not reason or len(reason) < PLAYBOOK_REASON_MIN:
+            errors["playbook_change_reason"] = (
+                f"State why the proposed playbook is changed, at least {PLAYBOOK_REASON_MIN} "
+                "characters."
+            )
+    if reason and len(reason) > REASON_LIMIT:
+        errors["playbook_change_reason"] = f"Keep the reason to {REASON_LIMIT} characters."
+    return chosen, reason, errors
 
 
 def _text(value: str | None) -> str | None:

@@ -12,6 +12,7 @@ from app.db.models.contract import (
 )
 from app.db.models.conversation import Conversation, ConversationTurn
 from app.db.models.counterparty import Counterparty, Vendor
+from app.db.models.counterparty_round import MarkupOutcome, MarkupResponse
 from app.db.models.document import Document, ReviewFinding
 from app.db.models.evaluation import GoldenCase, GoldenSet
 from app.db.models.governance import (
@@ -51,10 +52,13 @@ from app.db.models.platform import (
     OutboxEvent,
     RetentionPolicy,
 )
-from app.db.models.review_check import GenerationFinding, GenerationReview
+from app.db.models.review_check import DocumentChange, GenerationFinding, GenerationReview
 
 __all__ = [
     "AIInteraction",
+    "MarkupOutcome",
+    "MarkupResponse",
+    "DocumentChange",
     "GenerationFinding",
     "GenerationReview",
     "Approval",

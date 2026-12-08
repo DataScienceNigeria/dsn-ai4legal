@@ -37,6 +37,7 @@ from app.domain.enums import (
     AUTHORITY_MATRIX,
     ApprovalDecision,
     AuthorityLevel,
+    DocumentSide,
     DocumentType,
     MatterState,
     Role,
@@ -54,9 +55,10 @@ from app.schemas.matters import (
     PartyDetailsConfirm,
     RoundSummary,
 )
-from app.services import approvals as approval_service
 from app.services import (
+    approval_invalidation,
     autoissue,
+    counterparty_route,
     document_review,
     docx_comments,
     docx_import,
@@ -214,26 +216,32 @@ def _store_counterparty_paper(
         )
 
     digest = file_hash(data)
-    existing = db.execute(
-        select(Document).where(
-            Document.matter_id == matter.id, Document.content_hash == digest
+    existing = (
+        db.execute(
+            select(Document).where(Document.matter_id == matter.id, Document.content_hash == digest)
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
+    if existing is not None and existing.document_type != DocumentType.COUNTERPARTY.value:
+        raise Conflict(
+            f"That file is already on the matter as {counterparty_route.label(existing)}, "
+            f"{existing.name}. It was not added again as counterparty paper."
+        )
     if existing is not None:
         return existing
 
     key = storage.upload_key(f"matters/{matter.number}/counterparty", filename)
     storage.store.put(key, data, content_type)
 
-    previous = list(
-        db.execute(select(Document).where(Document.matter_id == matter.id)).scalars()
-    )
+    previous = list(db.execute(select(Document).where(Document.matter_id == matter.id)).scalars())
 
     document = Document(
         matter_id=matter.id,
         entity=matter.entity,
         name=filename,
         document_type=DocumentType.COUNTERPARTY.value,
+        side=DocumentSide.COUNTERPARTY.value,
         version=len(previous) + 1,
         template_version_ref=None,
         clause_versions=[],
@@ -250,6 +258,8 @@ def _store_counterparty_paper(
     )
     db.add(document)
     db.flush()
+    if matter.next_action == counterparty_route.DRAFT_NEEDED:
+        matter.next_action = counterparty_route.REVIEW_PAPER
 
     audit.record(
         db,
@@ -357,9 +367,7 @@ def adopt_attachment_as_paper(
         # Broad on purpose. The object store raises its own error type and the
         # local fallback raises OSError, and either way the answer to the
         # caller is the same: the row says there is a file and there is not.
-        raise NotFound(
-            "The stored file behind that attachment could not be read."
-        ) from exc
+        raise NotFound("The stored file behind that attachment could not be read.") from exc
 
     document = _store_counterparty_paper(
         db,
@@ -405,9 +413,7 @@ def template_values(
     organisation = db.execute(
         select(Organisation).where(Organisation.entity_code == matter.entity)
     ).scalar_one_or_none()
-    counterparty = (
-        db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
-    )
+    counterparty = db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
     values, sources = _record_values(db, matter, organisation, counterparty)
     merge_fields.apply(values, sources, {})
     return [
@@ -421,9 +427,7 @@ def template_values(
 
 
 @router.post("/documents/generate", status_code=201)
-def generate_document(
-    payload: GenerateRequest, db: Db, principal: CurrentUser
-) -> DocumentOut:
+def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) -> DocumentOut:
     """Deterministic assembly from an approved template version.
 
     Nothing generative happens here, which is what makes tier 1 auto-issue
@@ -435,6 +439,14 @@ def generate_document(
     if matter is None or not principal.in_entity(matter.entity):
         raise NotFound("That matter was not found.")
     access.ensure_matter(db, principal, matter, "That matter was not found.")
+    if counterparty_route.draft_needed(db, matter):
+        raise Refused(
+            "Counterparty draft needed.",
+            [
+                "This request said the counterparty's draft would be used. Add their draft "
+                "as counterparty paper first; drafting and review wait until it is on the matter."
+            ],
+        )
 
     version = db.execute(
         select(TemplateVersion).where(TemplateVersion.reference == payload.template_reference)
@@ -448,9 +460,7 @@ def generate_document(
             f"{version.reference} is {version.status}. Only an approved version may generate."
         )
     if version.effective_date and version.effective_date > date.today():
-        refusals.append(
-            f"{version.reference} does not take effect until {version.effective_date}."
-        )
+        refusals.append(f"{version.reference} does not take effect until {version.effective_date}.")
 
     template = db.get(Template, version.template_id)
     if template and template.retired_at is not None:
@@ -474,13 +484,9 @@ def generate_document(
             "Update the template or restore them."
         )
     if template and matter.entity not in (template.entity_applicability or []):
-        refusals.append(
-            f"{template.code} does not apply to {matter.entity}."
-        )
+        refusals.append(f"{template.code} does not apply to {matter.entity}.")
 
-    counterparty = (
-        db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
-    )
+    counterparty = db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
     if counterparty is None:
         party_details.require_linked_counterparty(matter)
         refusals.append("The counterparty record on this matter is incomplete.")
@@ -556,21 +562,21 @@ def generate_document(
         {"key": f"generate:{matter.id}:{result.content_hash}"},
     )
 
-    existing = db.execute(
-        select(Document)
-        .where(
-            Document.matter_id == matter.id, Document.content_hash == result.content_hash
+    existing = (
+        db.execute(
+            select(Document)
+            .where(Document.matter_id == matter.id, Document.content_hash == result.content_hash)
+            .order_by(Document.created_at)
         )
-        .order_by(Document.created_at)
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if existing is not None:
         if existing.party_details_changed:
             party_details.clear_flag(existing, "regenerated", principal.name, None)
         return _to_out(existing)
 
-    previous = list(
-        db.execute(select(Document).where(Document.matter_id == matter.id)).scalars()
-    )
+    previous = list(db.execute(select(Document).where(Document.matter_id == matter.id)).scalars())
 
     document = Document(
         matter_id=matter.id,
@@ -627,23 +633,15 @@ def generate_document(
 
     if previous:
         latest = max(previous, key=lambda d: d.version)
-        invalidated = approval_service.invalidate_for_hash(
+        approval_invalidation.on_new_version(
             db,
-            matter.id,
-            latest.content_hash,
-            f"A new document version {document.version} was generated.",
+            matter,
+            latest,
+            document,
+            principal,
+            trigger="regenerated",
+            reason=f"Version {document.version} was generated by {principal.name}.",
         )
-        if invalidated:
-            audit.record(
-                db,
-                action="approvals_invalidated",
-                object_type="matter",
-                object_id=matter.number,
-                actor_id=principal.user_id,
-                actor_label=principal.name,
-                entity=matter.entity,
-                detail=f"{len(invalidated)} approvals invalidated by a document edit.",
-            )
 
     db.flush()
     review_routes.run_document_review(db, document, principal)
@@ -673,9 +671,7 @@ def generate_document(
 def _expected_parties(db, document: Document) -> list[str]:
     matter = db.get(Matter, document.matter_id) if document.matter_id else None
     counterparty = (
-        db.get(Counterparty, matter.counterparty_id)
-        if matter and matter.counterparty_id
-        else None
+        db.get(Counterparty, matter.counterparty_id) if matter and matter.counterparty_id else None
     )
     organisation = (
         db.execute(
@@ -897,17 +893,13 @@ def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response
 
 
 @router.get("/matters/{matter_id}/documents")
-def list_documents(
-    matter_id: uuid.UUID, db: Db, principal: CurrentUser
-) -> list[DocumentOut]:
+def list_documents(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list[DocumentOut]:
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound("That matter was not found.")
     access.ensure_matter(db, principal, matter, "That matter was not found.")
     documents = db.execute(
-        select(Document)
-        .where(Document.matter_id == matter_id)
-        .order_by(Document.version.desc())
+        select(Document).where(Document.matter_id == matter_id).order_by(Document.version.desc())
     ).scalars()
     return [_to_out(d) for d in documents]
 
@@ -922,15 +914,25 @@ def save_document_source(document_id: uuid.UUID, principal: CurrentUser) -> None
 def _later_version(db, document: Document) -> Document | None:
     if document.matter_id is None:
         return None
-    return db.execute(
-        select(Document)
-        .where(
-            Document.matter_id == document.matter_id,
-            Document.version > document.version,
-            Document.document_type.in_([DocumentType.DRAFT.value, DocumentType.EXECUTED.value]),
+    return (
+        db.execute(
+            select(Document)
+            .where(
+                Document.matter_id == document.matter_id,
+                Document.version > document.version,
+                Document.document_type.in_(
+                    [
+                        DocumentType.DRAFT.value,
+                        DocumentType.EXECUTED.value,
+                        DocumentType.DSN_REVISION.value,
+                    ]
+                ),
+            )
+            .order_by(Document.version.desc())
         )
-        .order_by(Document.version.desc())
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
 
 
 def drive_closed_reason(db, document: Document) -> str | None:
@@ -955,7 +957,7 @@ def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
     closed = drive_closed_reason(db, document)
     if closed:
         raise Conflict(closed)
-    if document.document_type != DocumentType.DRAFT.value:
+    if document.document_type not in (DocumentType.DRAFT.value, DocumentType.DSN_REVISION.value):
         raise Conflict(
             "Only a generated draft is reviewed in Google Drive. Counterparty paper is not."
         )
@@ -1102,7 +1104,12 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
         contract_id=document.contract_id,
         entity=document.entity,
         name=document.name,
-        document_type=DocumentType.DRAFT.value,
+        document_type=(
+            DocumentType.DSN_REVISION.value
+            if document.document_type == DocumentType.DSN_REVISION.value
+            else DocumentType.DRAFT.value
+        ),
+        revises_document_id=document.revises_document_id,
         version=len(previous) + 1,
         template_version_ref=document.template_version_ref,
         clause_versions=list(document.clause_versions),
@@ -1128,6 +1135,15 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
     )
     db.add(version)
     db.flush()
+    change = approval_invalidation.on_new_version(
+        db,
+        matter,
+        document,
+        version,
+        principal,
+        trigger="drive_pull",
+        reason=f"Version {version.version} pulled from Drive by {principal.name}.",
+    )
 
     audit.record(
         db,
@@ -1139,8 +1155,11 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
         entity=document.entity,
         after_state={
             "from": str(document.id),
+            "from_version": document.version,
+            "from_hash": document.content_hash,
             "version": version.version,
             "hash": digest,
+            "approvals_invalidated": change.approvals_invalidated if change else 0,
             **_drive_state(document, meta, trigger),
         },
     )
@@ -1483,9 +1502,7 @@ def decide_finding(
 
 
 @router.post("/documents/{document_id}/recheck", response_model=DocumentOut)
-def recheck_document(
-    document_id: uuid.UUID, db: Db, principal: CurrentUser
-) -> DocumentOut:
+def recheck_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
     """Run the mechanical checks again over a document already assembled.
 
     The checks are computed at generation and stored, so a document assembled
@@ -1569,9 +1586,7 @@ def auto_issue(
     if matter is None:
         raise NotFound("That matter was not found.")
 
-    request_type = (
-        db.get(RequestType, matter.request_type_id) if matter.request_type_id else None
-    )
+    request_type = db.get(RequestType, matter.request_type_id) if matter.request_type_id else None
     version = db.execute(
         select(TemplateVersion).where(TemplateVersion.reference == payload.template_reference)
     ).scalar_one_or_none()

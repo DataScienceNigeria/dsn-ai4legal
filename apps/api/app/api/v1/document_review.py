@@ -23,7 +23,7 @@ from app.db.models.library import Template, TemplateVersion
 from app.db.models.matter import Matter
 from app.db.models.organisation import Organisation
 from app.db.models.review_check import GenerationFinding, GenerationReview
-from app.domain.enums import Role
+from app.domain.enums import DocumentType, Role
 from app.services import approvals as approval_service
 from app.services import document_review as review_service
 from app.services import external_copy, merge_fields
@@ -461,12 +461,21 @@ def _external(document: Document) -> tuple[external_copy.ExternalCopy | None, st
 
 def _post_payload(db, document: Document) -> dict:
     review, findings = review_service.post_review(db, document)
-    generated = bool(document.template_version_ref)
+    generated = (
+        bool(document.template_version_ref)
+        or document.document_type == DocumentType.DSN_REVISION.value
+    )
     blocks = review_service.post_blocks(db, document, "approve or sign") if generated else []
+    matter = db.get(Matter, document.matter_id) if review and document.matter_id else None
+    values_hash = (
+        review_service.values_fingerprint(review_service.current_compared(db, matter))
+        if matter
+        else None
+    )
     return {
         "generated": generated,
         "review": _review_out(review),
-        "stale": review_service.post_stale(review, document),
+        "stale": review_service.post_stale(review, document, values_hash),
         "findings": [_finding_out(f) for f in findings],
         "blocks": blocks,
         "party_details_changed": bool(document.party_details_changed),

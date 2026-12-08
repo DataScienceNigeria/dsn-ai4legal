@@ -248,7 +248,13 @@ def record_decision(
 
 
 def invalidate_for_hash(
-    session: Session, matter_id: uuid.UUID, superseded_hash: str, reason: str
+    session: Session,
+    matter_id: uuid.UUID,
+    superseded_hash: str,
+    reason: str,
+    *,
+    actor_name: str | None = None,
+    change_id: uuid.UUID | None = None,
 ) -> list[Approval]:
     """Any edit invalidates outstanding approvals against the old hash."""
     affected = session.execute(
@@ -263,9 +269,14 @@ def invalidate_for_hash(
 
     from app.services import notifications
 
+    now = datetime.now(UTC)
     for approval in affected:
+        approval.decision_before_invalidation = approval.decision
         approval.decision = ApprovalDecision.INVALIDATED.value
-        approval.invalidated_by_event = reason
+        approval.invalidated_by_event = reason[:255]
+        approval.invalidated_at = now
+        approval.invalidated_by_name = actor_name
+        approval.invalidated_by_change_id = change_id
         notifications.resolve(
             session, kinds=["approval_waiting"], section=f"approval-{approval.id}"
         )

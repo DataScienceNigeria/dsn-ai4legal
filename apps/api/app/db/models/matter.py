@@ -103,6 +103,14 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     )
     """The executed agreement this matter amends, renews or terminates."""
     contract_unlisted_reason: Mapped[str | None] = mapped_column(String(500))
+    proposed_playbook_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("playbook.id", ondelete="SET NULL")
+    )
+    review_playbook_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("playbook.id", ondelete="SET NULL")
+    )
+    """The playbook Legal confirmed for reviewing the counterparty's paper."""
+    playbook_change_reason: Mapped[str | None] = mapped_column(String(500))
 
     parent_matter_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="SET NULL")

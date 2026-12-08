@@ -1192,6 +1192,8 @@ def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser
 
 
 def _matter_agreement_type(db, matter: Matter) -> str | None:
+    if matter.agreement_type:
+        return matter.agreement_type
     if not matter.request_type_id:
         return None
     from app.db.models.intake import RequestType
@@ -1218,7 +1220,13 @@ def review_playbooks(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> li
     if matter is None:
         raise NotFound("That matter was not found.")
     return [
-        {"id": str(p.id), "name": p.name, "subtype": p.subtype, "version": p.version}
+        {
+            "id": str(p.id),
+            "name": p.name,
+            "subtype": p.subtype,
+            "version": p.version,
+            "confirmed": p.id == matter.review_playbook_id,
+        }
         for p in _review_playbooks(db, matter)
     ]
 
@@ -1313,6 +1321,8 @@ def review_counterparty_paper(
 
     agreement_type = _matter_agreement_type(db, matter)
     candidates = _review_playbooks(db, matter)
+    if playbook_id is None and matter.review_playbook_id in {p.id for p in candidates}:
+        playbook_id = matter.review_playbook_id
     if playbook_id is not None:
         playbook = next((p for p in candidates if p.id == playbook_id), None)
         if playbook is None:

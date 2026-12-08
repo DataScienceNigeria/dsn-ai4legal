@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, EntityScoped, Timestamped, UUIDPrimaryKey
-from app.domain.enums import DataClass, DocumentType
+from app.domain.enums import DataClass, DocumentSide, DocumentType
 
 
 class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
@@ -65,6 +65,17 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     which fields, when, and by whom. Cleared by regeneration or a recorded
     Legal confirmation, both kept in party_details_cleared."""
     party_details_cleared: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    side: Mapped[str] = mapped_column(String(16), default=DocumentSide.DSN.value, nullable=False)
+    """Whose version this is in the negotiation: counterparty or DSN."""
+    revises_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("document.id", ondelete="SET NULL"), index=True
+    )
+    """For a DSN revision, the counterparty version it marks up."""
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    sent_how: Mapped[str | None] = mapped_column(String(16))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""

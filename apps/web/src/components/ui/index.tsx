@@ -416,6 +416,77 @@ export function Spinner({ label = "Loading" }: Readonly<{ label?: string }>) {
   );
 }
 
+/*
+  Shown over everything while a long request runs, so nobody clicks away or
+  submits twice. The request is one call, so the steps advance by elapsed time
+  as an estimate of where the server is, not as reported progress.
+*/
+export function WorkingModal({
+  open,
+  title,
+  steps,
+}: Readonly<{ open: boolean; title: string; steps: ReadonlyArray<{ label: string; after: number }> }>) {
+  const [seconds, setSeconds] = React.useState(0);
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    setSeconds(0);
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 500);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  if (!open || typeof document === "undefined") return null;
+  const current = steps.reduce((index, step, position) => (seconds >= step.after ? position : index), 0);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-busy="true"
+        aria-labelledby="working-title"
+        className="w-full max-w-sm rounded-lg border border-border bg-card p-6 shadow-lg"
+      >
+        <div className="flex items-center gap-3">
+          <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-border border-t-brand" />
+          <h2 id="working-title" className="text-base font-semibold text-foreground">
+            {title}
+          </h2>
+        </div>
+        <ol className="mt-5 space-y-2.5 text-sm" aria-live="polite">
+          {steps.map((step, position) => (
+            <li
+              key={step.label}
+              className={cn(
+                "flex items-center gap-2.5",
+                position < current && "text-muted-foreground",
+                position === current && "font-medium text-foreground",
+                position > current && "text-muted-foreground/60",
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "h-2 w-2 shrink-0 rounded-full",
+                  position < current && "bg-primary",
+                  position === current && "animate-pulse bg-brand",
+                  position > current && "bg-border",
+                )}
+              />
+              {step.label}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-5 text-xs text-muted-foreground">
+          {seconds}s. This usually takes under 20 seconds. Keep this page open.
+        </p>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function DataState({
   loading,
   errorMessage,

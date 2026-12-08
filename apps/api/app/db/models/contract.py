@@ -147,9 +147,8 @@ class Contract(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     @property
     def open_change_count(self) -> int:
-        return sum(
-            1 for change in self.change_requests if change.decision in lifecycle.CHANGE_OPEN
-        )
+        return sum(1 for change in self.change_requests if change.decision in lifecycle.CHANGE_OPEN)
+
 
 class Approval(UUIDPrimaryKey, Timestamped, Base):
     """Approval binds to a document content hash (PRD LOP-M07-US-03)."""
@@ -190,6 +189,19 @@ class Approval(UUIDPrimaryKey, Timestamped, Base):
     reminders_sent: Mapped[int] = mapped_column(Integer, default=0)
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     invalidated_by_event: Mapped[str | None] = mapped_column(String(255))
+    decision_before_invalidation: Mapped[str | None] = mapped_column(String(16))
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    invalidated_by_name: Mapped[str | None] = mapped_column(String(255))
+    invalidated_by_change_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("document_change.id", ondelete="SET NULL"), index=True
+    )
+    carried_from_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("approval.id", ondelete="SET NULL")
+    )
+    carry_reason: Mapped[str | None] = mapped_column(Text)
+    carried_by_name: Mapped[str | None] = mapped_column(String(255))
+    carried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 
 class SignatureRequest(UUIDPrimaryKey, Timestamped, Base):
     """Controlled execution. Cannot be issued for an unapproved hash."""
@@ -216,6 +228,7 @@ class SignatureRequest(UUIDPrimaryKey, Timestamped, Base):
     requested_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
     )
+
 
 class Obligation(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     """A tracked duty arising from a contract or a statutory requirement.
@@ -287,7 +300,9 @@ class ContractIssue(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
     contract_id: Mapped[uuid.UUID] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("contract.id", ondelete="CASCADE"), nullable=False,
+        PgUUID(as_uuid=True),
+        ForeignKey("contract.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     issue_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -320,8 +335,8 @@ class ContractIssue(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     )
 
     change_request_id: Mapped[uuid.UUID | None] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("contract_change_request.id", ondelete="SET NULL",
-                                        use_alter=True)
+        PgUUID(as_uuid=True),
+        ForeignKey("contract_change_request.id", ondelete="SET NULL", use_alter=True),
     )
     """Where the answer to the issue was to change the paper. A dispute about
     scope is often resolved by varying the scope, and the two records should say
@@ -394,7 +409,9 @@ class ContractChangeRequest(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
     contract_id: Mapped[uuid.UUID] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("contract.id", ondelete="CASCADE"), nullable=False,
+        PgUUID(as_uuid=True),
+        ForeignKey("contract.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     change_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -426,9 +443,7 @@ class ContractChangeRequest(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     none. The requester says what they want to happen; which paper carries it is
     a legal question and is answered here."""
 
-    decision: Mapped[str] = mapped_column(
-        String(24), default="pending", nullable=False, index=True
-    )
+    decision: Mapped[str] = mapped_column(String(24), default="pending", nullable=False, index=True)
     decision_reason: Mapped[str | None] = mapped_column(Text)
     decided_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
@@ -471,7 +486,9 @@ class ContractClosureItem(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     __table_args__ = (UniqueConstraint("contract_id", "item_key", name="uq_closure_item"),)
 
     contract_id: Mapped[uuid.UUID] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("contract.id", ondelete="CASCADE"), nullable=False,
+        PgUUID(as_uuid=True),
+        ForeignKey("contract.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     item_key: Mapped[str] = mapped_column(String(64), nullable=False)

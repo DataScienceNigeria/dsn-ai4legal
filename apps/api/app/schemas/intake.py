@@ -292,6 +292,14 @@ class ExecutedAgreement(BaseModel):
     effective_date: date | None
 
 
+class PlaybookChoice(BaseModel):
+    id: UUID
+    name: str
+    agreement_type: str
+    subtype: str
+    version: int
+
+
 class ProposedClassification(BaseModel):
     agreement_type: str
     agreement_subtype: str | None = None
@@ -306,6 +314,9 @@ class TriageClassification(BaseModel):
     needs_contract: bool
     existing_contract: ExecutedAgreement | None = None
     reason_limit: int
+    paper_review: bool = False
+    playbooks: list[PlaybookChoice] = Field(default_factory=list)
+    proposed_playbook_id: UUID | None = None
 
 
 class AcceptRequest(BaseModel):
@@ -321,6 +332,8 @@ class AcceptRequest(BaseModel):
     classification_change_reason: str | None = None
     related_contract_id: UUID | None = None
     contract_unlisted_reason: str | None = None
+    playbook_id: UUID | None = None
+    playbook_change_reason: str | None = Field(default=None, max_length=2000)
 
 
 class ReturnRequest(BaseModel):

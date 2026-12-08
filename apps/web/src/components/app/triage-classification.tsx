@@ -16,7 +16,23 @@ export type ClassificationDraft = {
   reason: string;
   related_contract_id: string;
   unlisted_reason: string;
+  playbook_id: string | null;
+  playbook_reason: string;
 };
+
+export const PLAYBOOK_REASON_MIN = 10;
+
+export function proposedPlaybook(options: TriageClassification, draft: ClassificationDraft): string {
+  const fits = (options.playbooks ?? []).filter((p) => p.agreement_type === draft.agreement_type);
+  const bySubtype = draft.agreement_subtype
+    ? fits.find((p) => p.subtype === draft.agreement_subtype)
+    : undefined;
+  return (bySubtype ?? fits[0])?.id ?? "";
+}
+
+export function chosenPlaybook(options: TriageClassification, draft: ClassificationDraft): string {
+  return draft.playbook_id ?? proposedPlaybook(options, draft);
+}
 
 export function initialDraft(options: TriageClassification): ClassificationDraft {
   return {
@@ -26,6 +42,8 @@ export function initialDraft(options: TriageClassification): ClassificationDraft
     reason: "",
     related_contract_id: options.existing_contract?.id ?? (options.needs_contract ? NOT_ON_PLATFORM : ""),
     unlisted_reason: "",
+    playbook_id: null,
+    playbook_reason: "",
   };
 }
 
@@ -53,6 +71,17 @@ export function classificationProblems(
     problems.template_id = "This template is for a different agreement type.";
   if (draft.reason.trim().length > options.reason_limit)
     problems.classification_change_reason = `Keep the reason to ${options.reason_limit} characters.`;
+  if (options.paper_review) {
+    const chosen = chosenPlaybook(options, draft);
+    const playbook = (options.playbooks ?? []).find((p) => p.id === chosen);
+    const reason = draft.playbook_reason.trim();
+    if (chosen && playbook && playbook.agreement_type !== draft.agreement_type)
+      problems.playbook_id = "This playbook is for a different agreement type.";
+    if (chosen !== proposedPlaybook(options, draft) && reason.length < PLAYBOOK_REASON_MIN)
+      problems.playbook_change_reason = `State why the proposed playbook is changed, at least ${PLAYBOOK_REASON_MIN} characters.`;
+    else if (reason.length > options.reason_limit)
+      problems.playbook_change_reason = `Keep the reason to ${options.reason_limit} characters.`;
+  }
   if (options.needs_contract) {
     const unlisted = draft.unlisted_reason.trim();
     if (!draft.related_contract_id || draft.related_contract_id === NOT_ON_PLATFORM) {
@@ -75,6 +104,12 @@ export function classificationPayload(options: TriageClassification, draft: Clas
     agreement_subtype: draft.agreement_subtype || null,
     template_id: draft.template_id || null,
     classification_change_reason: draft.reason.trim() || null,
+    ...(options.paper_review
+      ? {
+          playbook_id: chosenPlaybook(options, draft) || null,
+          playbook_change_reason: draft.playbook_reason.trim() || null,
+        }
+      : {}),
     ...(options.needs_contract
       ? {
           related_contract_id: linked ? draft.related_contract_id : null,
@@ -232,7 +267,12 @@ export function TriageClassificationCard({
               value={draft.agreement_type}
               aria-invalid={errors.agreement_type ? true : undefined}
               onChange={(event) =>
-                set({ agreement_type: event.target.value, agreement_subtype: "", template_id: "" })
+                set({
+                  agreement_type: event.target.value,
+                  agreement_subtype: "",
+                  template_id: "",
+                  playbook_id: null,
+                })
               }
             >
               {options.agreement_types.map((t) => (
@@ -293,6 +333,10 @@ export function TriageClassificationCard({
           </Field>
         ) : null}
 
+        {options.paper_review ? (
+          <PlaybookProposal options={options} draft={draft} errors={errors} set={set} />
+        ) : null}
+
         {options.needs_contract ? (
           <div className="space-y-3 border-t pt-4">
             <div>
@@ -329,5 +373,65 @@ export function TriageClassificationCard({
         ) : null}
       </CardBody>
     </Card>
+  );
+}
+
+function PlaybookProposal({
+  options,
+  draft,
+  errors,
+  set,
+}: Readonly<{
+  options: TriageClassification;
+  draft: ClassificationDraft;
+  errors: Record<string, string>;
+  set: (patch: Partial<ClassificationDraft>) => void;
+}>) {
+  const proposed = proposedPlaybook(options, draft);
+  const chosen = chosenPlaybook(options, draft);
+  const playbooks = (options.playbooks ?? []).filter((p) => p.agreement_type === draft.agreement_type);
+  const proposedName = playbooks.find((p) => p.id === proposed)?.name;
+  return (
+    <div className="space-y-3 border-t pt-4">
+      <div>
+        <div className="text-sm font-medium">Review playbook for their paper</div>
+        <div className="text-xs text-muted-foreground">
+          {proposedName
+            ? `Proposed: ${proposedName}. The review uses the playbook confirmed here.`
+            : "No playbook fits this agreement type. Choose one, or leave none and record why."}
+        </div>
+      </div>
+      <Field label="Playbook" error={errors.playbook_id}>
+        <Select
+          aria-label="Review playbook"
+          value={chosen}
+          aria-invalid={errors.playbook_id ? true : undefined}
+          onChange={(event) => set({ playbook_id: event.target.value })}
+        >
+          <option value="">No playbook</option>
+          {playbooks.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} v{p.version}
+              {p.subtype ? `, ${p.subtype}` : ""}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {chosen !== proposed ? (
+        <Field
+          label="Why the proposed playbook is changed"
+          required
+          hint={`At least ${PLAYBOOK_REASON_MIN} characters. Recorded in the audit trail.`}
+          error={errors.playbook_change_reason}
+        >
+          <Textarea
+            aria-label="Why the proposed playbook is changed"
+            value={draft.playbook_reason}
+            aria-invalid={errors.playbook_change_reason ? true : undefined}
+            onChange={(event) => set({ playbook_reason: event.target.value })}
+          />
+        </Field>
+      ) : null}
+    </div>
   );
 }

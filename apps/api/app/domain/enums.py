@@ -212,10 +212,19 @@ class DocumentType(StrEnum):
     #: in it came from an approved clause, so it may never be approved, signed
     #: or presented as house position.
     COUNTERPARTY = "counterparty"
+    #: Our markup of their paper, made in Drive and pulled back. It may be
+    #: routed for approval once every playbook finding on the paper it revises
+    #: is resolved, and is never signed or recorded as executed.
+    DSN_REVISION = "dsn_revision"
     REDLINE = "redline"
     EXECUTED = "executed"
     EVIDENCE = "evidence"
     CORRESPONDENCE = "correspondence"
+
+class DocumentSide(StrEnum):
+    COUNTERPARTY = "counterparty"
+    DSN = "dsn"
+
 
 class CommunicationClass(StrEnum):
     """PRD section 7.9, the fixed inbox classification set."""

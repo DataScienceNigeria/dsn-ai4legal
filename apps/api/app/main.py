@@ -170,12 +170,14 @@ def register_routers() -> None:
     from app.api.v1 import (
         admin,
         ai,
+        approval_changes,
         approvals,
         assessments,
         auth,
         consultants,
         contracts,
         counterparties,
+        counterparty_paper,
         document_review,
         documents,
         library,
@@ -193,6 +195,7 @@ def register_routers() -> None:
 
     prefix = "/api/v1"
     for module in (
+        approval_changes,
         auth,
         requests,
         matters,
@@ -200,6 +203,7 @@ def register_routers() -> None:
         library_imports,
         documents,
         document_review,
+        counterparty_paper,
         approvals,
         contracts,
         obligations,

@@ -15,6 +15,7 @@ import {
   Pill,
   Refusal,
   Spinner,
+  WorkingModal,
   Textarea,
   type Tone,
 } from "@/components/ui";
@@ -88,7 +89,12 @@ export type DocumentReviewState = {
   findings: ReviewFinding[];
   blocks: string[];
   party_details_changed: boolean;
-  external: { available: boolean; removed: string[]; paragraphs: number; error: string | null };
+  external: {
+    available: boolean;
+    removed: string[];
+    paragraphs: number;
+    error: string | null;
+  };
 };
 
 const SEVERITY_TONE: Record<ReviewFinding["severity"], Tone> = {
@@ -118,7 +124,8 @@ export function reasonProblem(reason: string): string | null {
   const trimmed = reason.trim();
   if (trimmed.length < MIN_REASON)
     return `Give a reason of at least ${MIN_REASON} characters so the next reviewer knows why.`;
-  if (trimmed.length > MAX_REASON) return `Keep the reason under ${MAX_REASON} characters.`;
+  if (trimmed.length > MAX_REASON)
+    return `Keep the reason under ${MAX_REASON} characters.`;
   return null;
 }
 
@@ -179,13 +186,22 @@ function ReasonDialog({
           <Button onClick={onClose} disabled={submit.busy}>
             Cancel
           </Button>
-          <Button variant="primary" loading={submit.busy} onClick={() => void submit.run()}>
+          <Button
+            variant="primary"
+            loading={submit.busy}
+            onClick={() => void submit.run()}
+          >
             {action}
           </Button>
         </>
       }
     >
-      <Field label={label} required hint={`At least ${MIN_REASON} characters. Recorded on the audit trail.`} error={shown}>
+      <Field
+        label={label}
+        required
+        hint={`At least ${MIN_REASON} characters. Recorded on the audit trail.`}
+        error={shown}
+      >
         <Textarea
           ref={box}
           value={reason}
@@ -201,11 +217,20 @@ function ReasonDialog({
   );
 }
 
-export function ReviewRunLine({ review, stale }: Readonly<{ review: ReviewRun | null; stale: boolean }>) {
-  if (!review) return <p className="text-sm text-muted-foreground">The review has not run yet.</p>;
+export function ReviewRunLine({
+  review,
+  stale,
+}: Readonly<{ review: ReviewRun | null; stale: boolean }>) {
+  if (!review)
+    return (
+      <p className="text-sm text-muted-foreground">
+        The review has not run yet.
+      </p>
+    );
   return (
     <p className="text-xs text-muted-foreground">
-      Last run {review.run_at ? formatDateTime(review.run_at) : ""} by {review.run_by ?? "someone"}
+      Last run {review.run_at ? formatDateTime(review.run_at) : ""} by{" "}
+      {review.run_by ?? "someone"}
       {review.model ? `, ${review.model}` : ""}, {review.prompt_version}
       {review.latency_ms ? `, ${(review.latency_ms / 1000).toFixed(1)} s` : ""}.
       {stale ? " The values changed since, so it must run again." : ""}
@@ -229,7 +254,8 @@ export function AgentFailure({
   if (review.override_reason)
     return (
       <Notice tone="warn" title="Review overridden">
-        The agent could not run. {review.override_by} overrode it: {review.override_reason}
+        The agent could not run. {review.override_by} overrode it:{" "}
+        {review.override_reason}
       </Notice>
     );
   return (
@@ -237,7 +263,12 @@ export function AgentFailure({
       <Notice tone="bad" title="The review could not run">
         <p>{review.agent_error ?? "The review agent did not answer."}</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button size="sm" variant="primary" loading={retrying} onClick={onRetry}>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={retrying}
+            onClick={onRetry}
+          >
             Retry the review
           </Button>
           <Button size="sm" onClick={() => setOpen(true)}>
@@ -253,7 +284,10 @@ export function AgentFailure({
         label="Why it is safe to go on without the agent"
         onClose={() => setOpen(false)}
         onSubmit={async (reason) => {
-          await api(`/generation-reviews/${review.id}/override`, { method: "POST", body: { reason } });
+          await api(`/generation-reviews/${review.id}/override`, {
+            method: "POST",
+            body: { reason },
+          });
           onChange();
         }}
       />
@@ -272,7 +306,9 @@ export function FindingsList({
 }>) {
   const [status, setStatus] = React.useState("all");
   const [severity, setSeverity] = React.useState("all");
-  const [dismissing, setDismissing] = React.useState<ReviewFinding | null>(null);
+  const [dismissing, setDismissing] = React.useState<ReviewFinding | null>(
+    null,
+  );
 
   const visible = findings.filter(
     (finding) =>
@@ -283,35 +319,59 @@ export function FindingsList({
     findings.filter((finding) => finding[key] === value).length;
 
   if (!findings.length)
-    return <p className="text-sm text-muted-foreground">No findings. Nothing here blocks the next step.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        No findings. Nothing here blocks the next step.
+      </p>
+    );
 
   return (
     <div className="space-y-3" data-testid="review-findings">
       <div className="flex flex-wrap gap-x-4 gap-y-2">
-        <Chips
-          label="Filter by status"
-          active={status}
-          onChange={setStatus}
-          options={[
-            { id: "all", label: "All", count: findings.length },
-            { id: "open", label: "Open", count: count("status", "open") },
-            { id: "dismissed", label: "Dismissed", count: count("status", "dismissed") },
-          ]}
-        />
-        <Chips
-          label="Filter by severity"
-          active={severity}
-          onChange={setSeverity}
-          options={[
-            { id: "all", label: "All", count: findings.length },
-            { id: "high", label: "High", count: count("severity", "high") },
-            { id: "medium", label: "Medium", count: count("severity", "medium") },
-            { id: "low", label: "Low", count: count("severity", "low") },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+            Status
+          </span>
+          <Chips
+            label="Filter by status"
+            active={status}
+            onChange={setStatus}
+            options={[
+              { id: "all", label: "All", count: findings.length },
+              { id: "open", label: "Open", count: count("status", "open") },
+              {
+                id: "dismissed",
+                label: "Dismissed",
+                count: count("status", "dismissed"),
+              },
+            ]}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+            Severity
+          </span>
+          <Chips
+            label="Filter by severity"
+            active={severity}
+            onChange={setSeverity}
+            options={[
+              { id: "all", label: "All", count: findings.length },
+              { id: "high", label: "High", count: count("severity", "high") },
+              {
+                id: "medium",
+                label: "Medium",
+                count: count("severity", "medium"),
+              },
+              { id: "low", label: "Low", count: count("severity", "low") },
+            ]}
+          />
+        </div>
       </div>
       {visible.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No findings match these filters.</p>
+        <p className="text-sm text-muted-foreground">
+          No findings match these filters.
+        </p>
       ) : null}
       <ul className="space-y-2">
         {visible.map((finding) => (
@@ -319,49 +379,77 @@ export function FindingsList({
             key={finding.id}
             className={cn(
               "rounded-md border p-3",
-              finding.status === "open" ? "border-destructive/30 bg-destructive/5" : "bg-muted/40",
+              finding.status === "open"
+                ? "border-destructive/30 bg-destructive/5"
+                : "bg-muted/40",
             )}
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <Pill tone={SEVERITY_TONE[finding.severity]}>{finding.severity}</Pill>
-              <Pill tone="neutral">{CATEGORY_LABEL[finding.category] ?? finding.category}</Pill>
+              <Pill tone={SEVERITY_TONE[finding.severity]}>
+                {finding.severity}
+              </Pill>
+              <Pill tone="neutral">
+                {CATEGORY_LABEL[finding.category] ?? finding.category}
+              </Pill>
               <Pill tone={finding.origin === "agent" ? "novel" : "info"}>
                 {finding.origin === "agent" ? "Review agent" : "Code check"}
               </Pill>
-              {finding.status === "dismissed" ? <Pill tone="good">Dismissed</Pill> : null}
+              {finding.status === "dismissed" ? (
+                <Pill tone="good">Dismissed</Pill>
+              ) : null}
             </div>
             <p className="mt-2 text-sm font-medium">{finding.title}</p>
             {finding.values.length ? (
               <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-[auto_1fr] sm:gap-x-3">
                 {finding.values.map((value, index) => (
                   <React.Fragment key={`${value.source}-${index}`}>
-                    <dt className="text-muted-foreground">{value.source_label}</dt>
-                    <dd className="break-words font-mono">{value.value || "(empty)"}</dd>
+                    <dt className="text-muted-foreground">
+                      {value.source_label}
+                    </dt>
+                    <dd className="break-words font-mono">
+                      {value.value || "(empty)"}
+                    </dd>
                   </React.Fragment>
                 ))}
               </dl>
             ) : null}
             {finding.location ? (
-              <p className="mt-1.5 text-xs text-muted-foreground">Where: {finding.location}</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Where: {finding.location}
+              </p>
             ) : null}
             {finding.suggested_fix ? (
-              <p className="mt-1 text-xs">Suggested fix: {finding.suggested_fix}</p>
+              <p className="mt-1 text-xs">
+                Suggested fix: {finding.suggested_fix}
+              </p>
             ) : null}
             {finding.status === "dismissed" ? (
               <p className="mt-1.5 text-xs text-muted-foreground">
                 Dismissed by {finding.dismissed_by}
-                {finding.dismissed_at ? ` on ${formatDateTime(finding.dismissed_at)}` : ""}
-                {finding.carried ? ", carried over because the value is unchanged" : ""}: {finding.dismissal_reason}
+                {finding.dismissed_at
+                  ? ` on ${formatDateTime(finding.dismissed_at)}`
+                  : ""}
+                {finding.carried
+                  ? ", carried over because the value is unchanged"
+                  : ""}
+                : {finding.dismissal_reason}
               </p>
             ) : null}
             {finding.status === "open" ? (
               <div className="mt-2 flex flex-wrap gap-2">
                 {onFix && finding.field ? (
-                  <Button size="sm" onClick={() => onFix(finding.field as string)}>
+                  <Button
+                    size="sm"
+                    onClick={() => onFix(finding.field as string)}
+                  >
                     Fix
                   </Button>
                 ) : null}
-                <Button size="sm" variant="ghost" onClick={() => setDismissing(finding)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDismissing(finding)}
+                >
                   Dismiss
                 </Button>
               </div>
@@ -378,7 +466,10 @@ export function FindingsList({
         onClose={() => setDismissing(null)}
         onSubmit={async (reason) => {
           if (!dismissing) return;
-          await api(`/generation-findings/${dismissing.id}/dismiss`, { method: "POST", body: { reason } });
+          await api(`/generation-findings/${dismissing.id}/dismiss`, {
+            method: "POST",
+            body: { reason },
+          });
           onChange();
         }}
       />
@@ -386,7 +477,11 @@ export function FindingsList({
   );
 }
 
-export function BlockList({ title, items, tone }: Readonly<{ title: string; items: string[]; tone: Tone }>) {
+export function BlockList({
+  title,
+  items,
+  tone,
+}: Readonly<{ title: string; items: string[]; tone: Tone }>) {
   if (!items.length) return null;
   return (
     <Notice tone={tone} title={title}>
@@ -425,7 +520,10 @@ export function GenerationReview({
     const timer = window.setTimeout(() => {
       api<GenerationState>(`/matters/${matterId}/generation-check`, {
         method: "POST",
-        body: { template_reference: templateReference, facts: JSON.parse(factsKey) },
+        body: {
+          template_reference: templateReference,
+          facts: JSON.parse(factsKey),
+        },
       })
         .then((next) => {
           if (cancelled) return;
@@ -448,10 +546,13 @@ export function GenerationReview({
   const reload = () => setNonce((value) => value + 1);
 
   const run = useAction(async () => {
-    const next = await api<GenerationState>(`/matters/${matterId}/generation-review`, {
-      method: "POST",
-      body: { template_reference: templateReference, facts },
-    });
+    const next = await api<GenerationState>(
+      `/matters/${matterId}/generation-review`,
+      {
+        method: "POST",
+        body: { template_reference: templateReference, facts },
+      },
+    );
     setState(next);
     stateRef.current(next);
   });
@@ -465,50 +566,95 @@ export function GenerationReview({
   });
 
   const focusField = (name: string) => {
-    const target = document.querySelector<HTMLElement>(`[data-review-field="${name}"]`);
+    const target = document.querySelector<HTMLElement>(
+      `[data-review-field="${name}"]`,
+    );
     target?.focus();
     target?.scrollIntoView({ block: "center" });
   };
 
-  if (loadError) return <Refusal title="The values could not be checked" reason={loadError} />;
+  if (loadError)
+    return (
+      <Refusal title="The values could not be checked" reason={loadError} />
+    );
   if (!state) return <Spinner label="Checking the values" />;
 
   const counts = Object.fromEntries(
-    GROUPS.map((item) => [item.id, state.fields.filter((field) => field.status === item.id).length]),
+    GROUPS.map((item) => [
+      item.id,
+      state.fields.filter((field) => field.status === item.id).length,
+    ]),
   );
-  const shown = state.fields.filter((field) => group === "all" || field.status === group);
-  const openFindings = state.findings.filter((finding) => finding.status === "open").length;
+  const shown = state.fields.filter(
+    (field) => group === "all" || field.status === group,
+  );
+  const flagged = new Set(
+    state.stale
+      ? []
+      : state.findings
+          .filter((finding) => finding.status === "open" && finding.field)
+          .map((finding) => finding.field as string),
+  );
+  const openFindings = state.findings.filter(
+    (finding) => finding.status === "open",
+  ).length;
 
   return (
-    <section className="space-y-4" aria-label="Pre-generation review" data-testid="generation-review">
+    <section
+      className="space-y-4"
+      aria-label="Pre-generation review"
+      data-testid="generation-review"
+    >
       <div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Every value the template will use</h3>
+          <h3 className="text-sm font-semibold">
+            Every value the template will use
+          </h3>
           <Chips
             label="Filter values"
             active={group}
             onChange={setGroup}
             options={[
               { id: "all", label: "All", count: state.fields.length },
-              ...GROUPS.map((item) => ({ id: item.id, label: item.label, count: counts[item.id] })),
+              ...GROUPS.map((item) => ({
+                id: item.id,
+                label: item.label,
+                count: counts[item.id],
+              })),
             ]}
           />
         </div>
         <ul className="divide-y rounded-md border">
           {shown.map((field) => {
             const meta = GROUPS.find((item) => item.id === field.status);
+            const flaggedField = flagged.has(field.name);
             const editable = field.type !== "signing";
             return (
-              <li key={field.name} className="grid gap-2 p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] sm:items-center">
+              <li
+                key={field.name}
+                className="grid gap-2 p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] sm:items-center"
+              >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-sm font-medium">{field.label}</span>
-                    {field.required ? <span className="text-2xs text-muted-foreground">required</span> : null}
+                    {field.required ? (
+                      <span className="text-2xs text-muted-foreground">
+                        required
+                      </span>
+                    ) : null}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                    <Pill tone={meta?.tone ?? "neutral"}>{meta?.label ?? field.status}</Pill>
+                    {flaggedField ? (
+                      <Pill tone="bad">Flagged</Pill>
+                    ) : (
+                      <Pill tone={meta?.tone ?? "neutral"}>
+                        {meta?.label ?? field.status}
+                      </Pill>
+                    )}
                     <span className="text-2xs text-muted-foreground">
-                      {field.source_label ? `From ${field.source_label}` : "No source"}
+                      {field.source_label
+                        ? `From ${field.source_label}`
+                        : "No source"}
                     </span>
                   </div>
                 </div>
@@ -518,12 +664,18 @@ export function GenerationReview({
                     aria-label={field.label}
                     type={field.type === "date" ? "date" : "text"}
                     value={facts[field.name] ?? field.value ?? ""}
-                    placeholder={field.status === "not_applicable" ? "Not applicable" : "Enter a value"}
+                    placeholder={
+                      field.status === "not_applicable"
+                        ? "Not applicable"
+                        : "Enter a value"
+                    }
                     maxLength={1000}
                     onChange={(event) => onEdit(field.name, event.target.value)}
                   />
                 ) : (
-                  <span className="text-xs text-muted-foreground">Signed on the page</span>
+                  <span className="text-xs text-muted-foreground">
+                    Signed on the page
+                  </span>
                 )}
                 <div className="flex justify-end">
                   {field.status === "unconfirmed" ? (
@@ -552,16 +704,50 @@ export function GenerationReview({
           <h3 className="text-sm font-semibold">
             Review findings{openFindings ? ` (${openFindings} open)` : ""}
           </h3>
-          <Button size="sm" variant="primary" loading={run.busy} onClick={() => void run.run()}>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={run.busy}
+            onClick={() => void run.run()}
+          >
             {state.review ? "Run the review again" : "Run review"}
           </Button>
         </div>
-        {run.busy ? <Spinner label="The review agent is reading the values" /> : null}
+        <WorkingModal
+          open={run.busy}
+          title="Reviewing the values"
+          steps={[
+            {
+              label: "Collecting the matter, request and register values",
+              after: 0,
+            },
+            {
+              label: "Review agent checking for unusable values and conflicts",
+              after: 2,
+            },
+            { label: "Saving the findings", after: 15 },
+          ]}
+        />
         <ReviewRunLine review={state.review} stale={state.stale} />
-        {run.error ? <Refusal title="The review did not run" reason={run.error.message} reasons={run.error.reasons} /> : null}
-        <AgentFailure review={state.review} onRetry={() => void run.run()} retrying={run.busy} onChange={reload} />
+        {run.error ? (
+          <Refusal
+            title="The review did not run"
+            reason={run.error.message}
+            reasons={run.error.reasons}
+          />
+        ) : null}
+        <AgentFailure
+          review={state.review}
+          onRetry={() => void run.run()}
+          retrying={run.busy}
+          onChange={reload}
+        />
         {state.review && !state.stale ? (
-          <FindingsList findings={state.findings} onFix={focusField} onChange={reload} />
+          <FindingsList
+            findings={state.findings}
+            onFix={focusField}
+            onChange={reload}
+          />
         ) : null}
       </div>
     </section>
@@ -569,8 +755,11 @@ export function GenerationReview({
 }
 
 export function generationReasons(state: GenerationState | null) {
-  if (!state) return { hard: [], review: ["The values are still being checked."] };
-  const labels = Object.fromEntries(state.fields.map((field) => [field.name, field.label]));
+  if (!state)
+    return { hard: [], review: ["The values are still being checked."] };
+  const labels = Object.fromEntries(
+    state.fields.map((field) => [field.name, field.label]),
+  );
   const review = [...state.agent_blocks];
   if (state.unconfirmed.length)
     review.unshift(
@@ -611,35 +800,76 @@ export function DocumentReviewPanel({
   };
 
   const run = useAction(async () => {
-    const next = await api<DocumentReviewState>(`/documents/${record.id}/review`, { method: "POST" });
+    const next = await api<DocumentReviewState>(
+      `/documents/${record.id}/review`,
+      { method: "POST" },
+    );
     setState(next);
     onChange();
   });
 
   const saveExternal = useAction(async () => {
-    await download(`/documents/${record.id}/external-copy`, `${record.name} (external).docx`);
+    await download(
+      `/documents/${record.id}/external-copy`,
+      `${record.name} (external).docx`,
+    );
   });
 
-  if (loadError) return <Refusal title="The document review could not be read" reason={loadError} />;
+  if (loadError)
+    return (
+      <Refusal
+        title="The document review could not be read"
+        reason={loadError}
+      />
+    );
   if (!state) return <Spinner label="Reading the document review" />;
   if (!state.generated) return null;
 
-  const open = state.findings.filter((finding) => finding.status === "open").length;
+  const open = state.findings.filter(
+    (finding) => finding.status === "open",
+  ).length;
   return (
     <Card>
       <CardHeader
         title="Document review"
         subtitle="Rereads the filled document against the matter. Every finding is fixed or dismissed by Legal before approval or signature."
         actions={
-          <Button variant="primary" size="sm" loading={run.busy} onClick={() => void run.run()}>
-            {run.busy ? "Reviewing" : state.review ? "Run the review again" : "Run the review"}
+          <Button
+            variant="primary"
+            size="sm"
+            loading={run.busy}
+            onClick={() => void run.run()}
+          >
+            {run.busy
+              ? "Reviewing"
+              : state.review
+                ? "Run the review again"
+                : "Run the review"}
           </Button>
         }
       />
       <div className="space-y-4 p-4">
         <ReviewRunLine review={state.review} stale={state.stale} />
-        {run.busy ? <Spinner label="The agent is reading the document" /> : null}
-        {run.error ? <Refusal title="The review could not start" reason={run.error.message} /> : null}
+        <WorkingModal
+          open={run.busy}
+          title="Reviewing the document"
+          steps={[
+            { label: "Reading the filled document", after: 0 },
+            {
+              label:
+                "Comparing names, dates, values and signatories with the matter",
+              after: 2,
+            },
+            { label: "Review agent rereading the document", after: 4 },
+            { label: "Saving the findings", after: 16 },
+          ]}
+        />
+        {run.error ? (
+          <Refusal
+            title="The review could not start"
+            reason={run.error.message}
+          />
+        ) : null}
         <AgentFailure
           review={state.review}
           retrying={run.busy}
@@ -648,7 +878,10 @@ export function DocumentReviewPanel({
         />
         {state.blocks.length ? (
           <Notice tone="warn" title="Approval and signature are blocked">
-            <ul className="list-disc space-y-0.5 pl-4" data-testid="post-blocks">
+            <ul
+              className="list-disc space-y-0.5 pl-4"
+              data-testid="post-blocks"
+            >
               {state.blocks.map((block) => (
                 <li key={block}>{block}</li>
               ))}
@@ -657,13 +890,15 @@ export function DocumentReviewPanel({
         ) : state.review ? (
           <Notice tone="good" title="The review is clear">
             Nothing from the review stops approval or signature.
-            {open === 0 && state.findings.length ? " Every finding was dismissed with a reason." : ""}
+            {open === 0 && state.findings.length
+              ? " Every finding was dismissed with a reason."
+              : ""}
           </Notice>
         ) : null}
         {state.party_details_changed ? (
           <p className="text-sm text-muted-foreground">
-            A party detail differs from the register. Regenerate the draft, or confirm the party
-            details in the notice above with a reason.
+            A party detail differs from the register. Regenerate the draft, or
+            confirm the party details in the notice above with a reason.
           </p>
         ) : null}
         <FindingsList findings={state.findings} onChange={reload} />
@@ -673,9 +908,10 @@ export function DocumentReviewPanel({
             <div>
               <div className="text-sm font-medium">Copies of this document</div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                The internal copy is the reviewed version Legal keeps. The external copy is what the
-                counterparty and the signature provider receive: same wording and numbering, with
-                internal drafting material removed. Provenance stays in the platform.
+                The internal copy is the reviewed version Legal keeps. The
+                external copy is what the counterparty and the signature
+                provider receive: same wording and numbering, with internal
+                drafting material removed. Provenance stays in the platform.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -703,8 +939,10 @@ export function DocumentReviewPanel({
                 <details>
                   <summary className="cursor-pointer text-muted-foreground">
                     {state.external.removed.length} internal item
-                    {state.external.removed.length === 1 ? "" : "s"} removed,{" "}
-                    {state.external.paragraphs} paragraphs checked unchanged
+                    {state.external.removed.length === 1
+                      ? ""
+                      : "s"} removed, {state.external.paragraphs} paragraphs
+                    checked unchanged
                   </summary>
                   <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
                     {state.external.removed.map((item) => (
@@ -714,17 +952,21 @@ export function DocumentReviewPanel({
                 </details>
               ) : (
                 <span className="text-muted-foreground">
-                  Nothing internal to remove. {state.external.paragraphs} paragraphs checked unchanged.
+                  Nothing internal to remove. {state.external.paragraphs}{" "}
+                  paragraphs checked unchanged.
                 </span>
               )}
             </div>
           ) : (
             <p className="mt-2 text-xs text-destructive">
-              No external copy: {state.external.error ?? "only a Word document has one."}
+              No external copy:{" "}
+              {state.external.error ?? "only a Word document has one."}
             </p>
           )}
           {saveExternal.error ? (
-            <p className="mt-2 text-xs text-destructive">{saveExternal.error.message}</p>
+            <p className="mt-2 text-xs text-destructive">
+              {saveExternal.error.message}
+            </p>
           ) : null}
           {preview && state.external.available ? (
             <div className="mt-3">
@@ -771,7 +1013,10 @@ export function useReviewGate(documentId: string, act: string) {
           <li key={block}>{block}</li>
         ))}
       </ul>
-      <a className="mt-1 inline-block text-sm underline" href={`/workspace/documents/${documentId}`}>
+      <a
+        className="mt-1 inline-block text-sm underline"
+        href={`/workspace/documents/${documentId}`}
+      >
         Open the document review
       </a>
     </Notice>

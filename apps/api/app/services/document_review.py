@@ -44,7 +44,7 @@ from app.db.models.intake import Request
 from app.db.models.matter import Matter
 from app.db.models.review_check import GenerationFinding, GenerationReview
 from app.domain import template_fields
-from app.domain.enums import DataClass
+from app.domain.enums import DataClass, DocumentType
 from app.services import generation, merge_fields
 
 CAPABILITY = "document_review_agent"
@@ -123,6 +123,28 @@ MATERIAL_FIELDS = (
     "entity_signatory_title",
     "counterparty_signatory_name",
 )
+
+AGENT_FIELDS = (
+    "our_entity",
+    "counterparty",
+    "value_amount",
+    "value_currency",
+    "entity_name",
+    "entity_registration_number",
+    "entity_address",
+    "counterparty_name",
+    "counterparty_registration_number",
+    "counterparty_address",
+    "contract_value",
+    "currency",
+    "effective_date",
+    "start_date",
+    "end_date",
+    "entity_signatory_name",
+    "entity_signatory_title",
+    "counterparty_signatory_name",
+)
+COMPARED_FIELDS = frozenset(AGENT_FIELDS) | frozenset(PARTY_FIELDS) | frozenset(MATERIAL_FIELDS)
 
 SOURCE_LABELS = {
     "organisation": "entity record",
@@ -964,28 +986,7 @@ def run_post(
     rules, party_changed, material_changed = post_rule_findings(document, current, current_sources)
     text = _document_text(document)[:MAX_DOCUMENT_CHARS]
     matter_data = {
-        name: current.get(name)
-        for name in (
-            "our_entity",
-            "counterparty",
-            "value_amount",
-            "value_currency",
-            "entity_name",
-            "entity_registration_number",
-            "entity_address",
-            "counterparty_name",
-            "counterparty_registration_number",
-            "counterparty_address",
-            "contract_value",
-            "currency",
-            "effective_date",
-            "start_date",
-            "end_date",
-            "entity_signatory_name",
-            "entity_signatory_title",
-            "counterparty_signatory_name",
-        )
-        if current.get(name) is not None
+        name: current.get(name) for name in AGENT_FIELDS if current.get(name) is not None
     }
     outcome, error, agent_findings, meta = _run_agent(
         db,
@@ -1024,6 +1025,7 @@ def run_post(
         meta=meta,
         findings=rules + agent_findings,
     )
+    review.values_hash = values_fingerprint(compared_values(current, current_sources, matter))
     return review, party_changed, material_changed
 
 
@@ -1034,19 +1036,83 @@ def post_review(
     return review, findings_of(db, review)
 
 
-def post_stale(review: GenerationReview | None, document: Document) -> bool:
-    return review is not None and review.document_hash != document.content_hash
+MATTER_TERMS = ("start_date", "end_date", "value_amount", "value_currency", "payment_structure")
+
+
+def compared_values(
+    current: dict, current_sources: dict, matter: Matter | None = None
+) -> dict[str, str]:
+    """The matter values a post-generation review compares, in a stable form.
+
+    The working terms on the matter count too, so a date or value corrected on
+    the Terms panel makes the review stale even when the template never used it.
+    """
+    out: dict[str, str] = {}
+    for name in MATTER_TERMS:
+        value = getattr(matter, name, None) if matter is not None else None
+        if value not in (None, ""):
+            out[f"matter_{name}"] = normalise(value)
+    for name in sorted(COMPARED_FIELDS):
+        if name in DEFAULTED_TO_TODAY and current_sources.get(name) != "intake":
+            continue
+        value = current.get(name)
+        if value in (None, ""):
+            continue
+        if name.endswith("_date") and _as_date(value) is not None:
+            out[name] = _as_date(value).isoformat()
+        elif ("value" in name or "amount" in name) and merge_fields.parse_amount(value) is not None:
+            out[name] = str(merge_fields.parse_amount(value))
+        else:
+            out[name] = normalise(value)
+    return out
+
+
+def values_fingerprint(values: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def field_label(name: str) -> str:
+    return name.removeprefix("matter_").replace("_", " ").capitalize()
+
+
+def current_compared(db: Session, matter: Matter) -> dict[str, str]:
+    from app.api.v1.document_review import _current_values
+
+    current, sources = _current_values(db, matter)
+    return compared_values(current, sources, matter)
+
+
+def post_stale(
+    review: GenerationReview | None, document: Document, values_hash: str | None = None
+) -> bool:
+    if review is None:
+        return False
+    if review.document_hash != document.content_hash:
+        return True
+    return bool(values_hash and review.values_hash and review.values_hash != values_hash)
+
+
+def values_stale(review: GenerationReview | None, values_hash: str | None) -> bool:
+    return bool(review and values_hash and review.values_hash and review.values_hash != values_hash)
 
 
 def post_blocks(db: Session, document: Document, act: str) -> list[str]:
     review, findings = post_review(db, document)
-    if post_stale(review, document):
+    if review is not None and review.document_hash != document.content_hash:
         return [f"The document changed since its last review. Run the review before you {act}."]
+    matter = db.get(Matter, document.matter_id) if document.matter_id else None
+    if matter is not None and review is not None:
+        if values_stale(review, values_fingerprint(current_compared(db, matter))):
+            return [
+                "Matter values the review compared have changed since it ran. "
+                f"Run the review before you {act}."
+            ]
     return agent_blocks(review, findings, False, act)
 
 
 def refuse_unreviewed(db: Session, document: Document, act: str) -> None:
-    if not document.template_version_ref:
+    revision = document.document_type == DocumentType.DSN_REVISION.value
+    if not document.template_version_ref and not revision:
         return
     reasons = post_blocks(db, document, act)
     if reasons:

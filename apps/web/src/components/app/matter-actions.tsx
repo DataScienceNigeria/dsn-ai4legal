@@ -26,6 +26,7 @@ import {
   Refusal,
   Select,
   Spinner,
+  WorkingModal,
   Textarea,
 } from "@/components/ui";
 import { api, query, upload } from "@/lib/api";
@@ -226,7 +227,16 @@ function GenerateDialog({
         </>
       }
     >
-      {generate.busy ? <Spinner label="Assembling the document" /> : null}
+      <WorkingModal
+        open={generate.busy}
+        title={autoIssue ? "Assembling and issuing the document" : "Generating the document"}
+        steps={[
+          { label: "Filling the template with the matter values", after: 0 },
+          { label: "Checking placeholders, numbering and structure", after: 2 },
+          { label: "Review agent rereading the document against the matter", after: 4 },
+          { label: "Saving the new version", after: 17 },
+        ]}
+      />
 
       {loaded && templates.length === 0 ? (
         <Notice tone="warn" title="No template can generate yet">

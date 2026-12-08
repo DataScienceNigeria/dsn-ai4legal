@@ -361,6 +361,10 @@ class DocumentOut(ApiModel):
     drive_closed: str | None = None
     party_details_changed: dict | None = None
     party_details_cleared: dict | None = None
+    side: str = "dsn"
+    revises_document_id: UUID | None = None
+    sent_at: datetime | None = None
+    sent_how: str | None = None
 
 
 class DriveStatusOut(BaseModel):
@@ -390,6 +394,15 @@ class ApprovalOut(ApiModel):
     due_at: datetime | None
     decided_at: datetime | None
     invalidated_by_event: str | None
+    decision_before_invalidation: str | None = None
+    invalidated_at: datetime | None = None
+    invalidated_by_name: str | None = None
+    invalidated_by_change_id: UUID | None = None
+    carried_from_id: UUID | None = None
+    carry_reason: str | None = None
+    carried_by_name: str | None = None
+    carried_at: datetime | None = None
+    document_id: UUID | None = None
     actionable: bool = False
     #: Who is being asked, by name. The screen showed a role and a step name,
     #: which does not tell the reader whose desk it is sitting on.

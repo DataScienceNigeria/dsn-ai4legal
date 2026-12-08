@@ -174,6 +174,9 @@ export type TriageClassification = {
   needs_contract: boolean;
   existing_contract: ExecutedAgreement | null;
   reason_limit: number;
+  paper_review?: boolean;
+  playbooks?: { id: string; name: string; agreement_type: string; subtype: string; version: number }[];
+  proposed_playbook_id?: string | null;
 };
 
 export type RequestType = {
@@ -341,6 +344,10 @@ export type DocumentRecord = {
   drive_closed: string | null;
   party_details_changed: PartyDetailsChange | null;
   party_details_cleared: PartyDetailsCleared | null;
+  side?: "counterparty" | "dsn";
+  revises_document_id?: string | null;
+  sent_at?: string | null;
+  sent_how?: string | null;
 };
 
 export type Approval = {
@@ -356,9 +363,70 @@ export type Approval = {
   due_at: string | null;
   decided_at: string | null;
   invalidated_by_event: string | null;
+  decision_before_invalidation?: string | null;
+  invalidated_at?: string | null;
+  invalidated_by_name?: string | null;
+  invalidated_by_change_id?: string | null;
+  carried_from_id?: string | null;
+  carry_reason?: string | null;
+  carried_by_name?: string | null;
+  carried_at?: string | null;
+  document_id?: string | null;
   actionable: boolean;
   approver_name: string | null;
   notes: string[];
+};
+
+export type ChangedParagraph = {
+  kind: "changed" | "added" | "removed";
+  position: number;
+  where: string | null;
+  before: string | null;
+  after: string | null;
+  trivial: boolean;
+};
+
+export type InvalidatedApproval = {
+  id: string;
+  step_name: string;
+  approver_name: string | null;
+  decision_before_invalidation: string | null;
+  invalidated_by_event: string | null;
+  invalidated_at: string | null;
+};
+
+export type DocumentChange = {
+  id: string;
+  matter_id: string;
+  from_document_id: string;
+  to_document_id: string;
+  from_version: number;
+  to_version: number;
+  from_hash: string;
+  to_hash: string;
+  trigger: string;
+  paragraphs: ChangedParagraph[];
+  material_count: number;
+  trivial_count: number;
+  only_trivial: boolean;
+  approvals_invalidated: number;
+  created_by_name: string | null;
+  created_at: string;
+  carry_reason: string | null;
+  carried_by_name: string | null;
+  carried_at: string | null;
+  summary_status: "none" | "ready" | "failed";
+  summary: string | null;
+  summary_points: string[];
+  summary_error: string | null;
+  summary_model: string | null;
+  summary_prompt_version: string | null;
+  summary_latency_ms: number;
+  invalidated: InvalidatedApproval[];
+  carry_offered: boolean;
+  carry_refusal: string | null;
+  may_carry: boolean;
+  is_current: boolean;
 };
 
 export type Finding = {
@@ -1351,4 +1419,105 @@ export type OpenDraft = {
     unacceptable_position: string | null;
     fallbacks: Fallback[];
   } | null;
+};
+
+export type PaperVersion = {
+  id: string;
+  label: string;
+  side: "counterparty" | "dsn";
+  version: number;
+  document_type: string;
+  name: string;
+  created_at: string;
+  revises_document_id: string | null;
+  sent_at: string | null;
+  sent_how: string | null;
+  drive_url: string | null;
+};
+
+export type FindingResolution = {
+  base_document_id: string | null;
+  base_label: string | null;
+  reviewed: boolean;
+  total: number;
+  resolved: number;
+  unresolved: string[];
+};
+
+export type RevisionState = {
+  document_id: string;
+  label: string;
+  base_label: string | null;
+  resolution: FindingResolution;
+  blocks: string[];
+  copy_ready: boolean;
+  copy_problems: string[];
+  sent_at: string | null;
+  sent_how: string | null;
+  approval_open: boolean;
+};
+
+export type MarkupOutcome = {
+  id: string;
+  position: number;
+  kind: string;
+  location: string | null;
+  before_text: string | null;
+  dsn_text: string | null;
+  their_text: string | null;
+  proposed: "accepted" | "rejected" | "reworded";
+  rationale: string | null;
+  confirmed: "accepted" | "rejected" | "reworded" | null;
+  confirmed_by_name: string | null;
+  confirmed_at: string | null;
+};
+
+export type MarkupRun = {
+  id: string;
+  revision_document_id: string;
+  response_document_id: string;
+  status: "ok" | "failed";
+  error: string | null;
+  model: string | null;
+  prompt_version: string;
+  latency_ms: number;
+  created_at: string;
+  outcomes: MarkupOutcome[];
+};
+
+export type PaperRoute = {
+  paper_matter: boolean;
+  draft_needed: boolean;
+  request_drafts: number;
+  versions: PaperVersion[];
+  revisions: RevisionState[];
+  pending_response: {
+    revision_id: string;
+    revision_label: string;
+    answer_id: string;
+    answer_label: string;
+  } | null;
+  response: MarkupRun | null;
+  playbook: {
+    proposed_id: string | null;
+    proposed_name: string | null;
+    confirmed_id: string | null;
+    confirmed_name: string | null;
+    change_reason: string | null;
+    options: { id: string; name: string; subtype: string; version: number }[];
+    reason_min: number;
+    reason_limit: number;
+  };
+};
+
+export type PaperCompare = {
+  from_label: string;
+  to_label: string;
+  changes: {
+    kind: "added" | "removed" | "changed";
+    position: number;
+    where: string | null;
+    before: string | null;
+    after: string | null;
+  }[];
 };

@@ -47,6 +47,7 @@ from app.schemas.matters import (
 from app.schemas.portal import PortalAwaitingDecision, PortalDecision
 from app.services import approvals as service
 from app.services import (
+    counterparty_route,
     document_review,
     external_copy,
     memory,
@@ -78,7 +79,9 @@ def _resolve_approver(db, entity: str):
     return resolve
 
 
-def _refuse_counterparty_paper(document: Document, act: str, instead: str) -> None:
+def _refuse_counterparty_paper(
+    document: Document, act: str, instead: str, revision_allowed: bool = False
+) -> None:
     """Their paper is evidence, not our position.
 
     Nothing in it came from an approved clause, so approving or executing it
@@ -91,7 +94,24 @@ def _refuse_counterparty_paper(document: Document, act: str, instead: str) -> No
             [
                 f"{document.name} is their draft, held for comparison against the "
                 f"playbook. Generate our own document from an approved template and "
-                f"{instead}."
+                f"{instead}.",
+                *(
+                    [
+                        "Or create a DSN revision of their paper, mark it up in Google Drive, "
+                        "and route the revision once every playbook finding is resolved."
+                    ]
+                    if revision_allowed
+                    else []
+                ),
+            ],
+        )
+    if document.document_type == DocumentType.DSN_REVISION.value and not revision_allowed:
+        raise Refused(
+            f"A DSN revision of counterparty paper cannot be {act} here.",
+            [
+                f"{document.name} is our markup of their paper. It can be routed for "
+                "approval; signature and execution of counterparty-based documents are "
+                "handled outside the platform for now."
             ],
         )
 
@@ -110,10 +130,16 @@ def open_approvals(
     document = db.get(Document, payload.document_id)
     if matter is None or document is None or document.matter_id != matter.id:
         raise NotFound("That matter or document was not found.")
-    _refuse_counterparty_paper(document, "routed for approval", "route that instead")
+    _refuse_counterparty_paper(
+        document, "routed for approval", "route that instead", revision_allowed=True
+    )
     party_details.refuse_if_flagged(document, "open approvals")
+    counterparty_route.refuse_unready_revision(db, document, "routed for approval")
     document_review.refuse_unreviewed(db, document, "open approvals")
+    unfrozen = document
     document = _freeze_from_drive(db, document, principal)
+    if document is not unfrozen:
+        counterparty_route.refuse_unready_revision(db, document, "routed for approval")
     _refuse_broken_structure(document, "routed for approval")
 
     if document.immutable or document.document_type == DocumentType.EXECUTED.value:
@@ -167,7 +193,8 @@ def open_approvals(
         requester_id=matter.requester_id,
         drafter_id=document.generated_by_id,
         drafter_is_head=bool(drafter and Role.HEAD_OF_LEGAL.value in (drafter.roles or [])),
-        counterparty_paper=document.document_type == DocumentType.COUNTERPARTY.value,
+        counterparty_paper=document.document_type
+        in (DocumentType.COUNTERPARTY.value, DocumentType.DSN_REVISION.value),
         has_value=has_value,
         procurement_route=has_value and agreement_type in service.PROCUREMENT_TYPES,
         finance_reasons=terms.finance_reasons(

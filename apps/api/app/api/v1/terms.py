@@ -21,6 +21,7 @@ from app.db.models.matter import Matter
 from app.domain import terms
 from app.domain.enums import MatterState, Role
 from app.schemas.terms import MatterTerms, TermsUpdate
+from app.services import approval_invalidation
 
 router = APIRouter(tags=["matters"])
 
@@ -122,6 +123,7 @@ def update_terms(
 
     current = terms.values_of(matter)
     changed, warnings = _checked(payload, current)
+    before = approval_invalidation.material_snapshot(db, matter) if changed else (None, {})
     for field, value in changed.items():
         setattr(matter, field, value)
     _audit(
@@ -135,6 +137,7 @@ def update_terms(
         warnings=warnings,
     )
     db.flush()
+    approval_invalidation.after_record_edit(db, matter, before, principal, "terms edit")
     return _out(terms.values_of(matter), finance_reasons_for(db, matter))
 
 
