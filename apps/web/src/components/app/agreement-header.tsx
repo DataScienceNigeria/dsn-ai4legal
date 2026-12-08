@@ -4,6 +4,7 @@ import Link from "next/link";
 import * as React from "react";
 
 import { PartySnapshotPanel } from "@/components/app/party-snapshot";
+import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Button, Mono, PageTitle, Pill } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { Contract, Vocabulary } from "@/lib/types";
@@ -71,6 +72,7 @@ export function AgreementHeader({
             {vocabulary.data?.contract_statuses.find((term) => term.key === record.status)?.label ??
               record.status}
           </Pill>
+          <RecordClassBadge value={record.record_class} />
           {record.end_date ? <span>{`Ends ${formatDate(record.end_date)}`}</span> : null}
         </div>
       ) : null}

@@ -125,7 +125,7 @@ export default function Review() {
     from.
   */
   function authorised(finding: Finding): boolean {
-    if (has("head_of_legal", "admin")) return true;
+    if (has("head_of_legal")) return true;
     if (has("counsel")) {
       return (
         finding.required_authority !== "fallback_2" &&
@@ -168,7 +168,7 @@ export default function Review() {
 
   const decided = all.filter((finding) => finding.decision !== "pending").length;
   const latest = rounds.data?.[rounds.data.length - 1] ?? null;
-  const canEdit = has("counsel", "head_of_legal", "admin");
+  const canEdit = has("counsel", "head_of_legal");
 
   return (
     <div className="space-y-6">

@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { RecordClassBadge } from "@/components/app/record-class-badge";
+import { RecordClassTrigger } from "@/components/app/record-class-action";
 import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
@@ -309,7 +311,7 @@ function EditCounterparty({
     else await save.run();
   });
 
-  if (!has("counsel", "head_of_legal", "admin")) return null;
+  if (!has("counsel", "head_of_legal")) return null;
 
   const value = (name: keyof CounterpartyRow) =>
     draft[name] ?? ((row[name] as string | null) ?? "");
@@ -439,7 +441,7 @@ function MergeCounterparty({
     setOpen(false);
   });
 
-  if (!has("counsel", "head_of_legal", "admin")) return null;
+  if (!has("counsel", "head_of_legal")) return null;
 
   return (
     <>
@@ -590,9 +592,16 @@ function PartyRow({
             {titleCase(row.risk_class)}
           </Pill>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <RecordClassBadge value={row.record_class} />
           <EditCounterparty row={row} onDone={onChanged} />
           <MergeCounterparty row={row} others={others} onDone={onChanged} />
+          <RecordClassTrigger
+            kind="counterparty"
+            recordId={row.id}
+            current={row.record_class}
+            onDone={onChanged}
+          />
         </div>
       </Row>
       {expanded ? (
@@ -633,7 +642,7 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
           </div>
         }
       />
-      <div className="table-scroll">
+      <div role="table" className="table-scroll">
         <div className="min-w-[60rem]">
           <Row cols={PARTY_COLS} head>
             <div>Identifier</div>
@@ -723,7 +732,7 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
 
       <Card>
         <CardHeader title="Vendors" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[56.25rem]">
             <Row cols={VENDOR_COLS} head>
               <div>Vendor</div>

@@ -10,6 +10,7 @@ import {
   CardHeader,
   Empty,
   inputClass,
+  Notice,
   NumberInput,
   PageTitle,
   Spinner,
@@ -29,14 +30,16 @@ import {
   validateIntake,
   visibleAnswers,
 } from "@/lib/intake";
+import type { DraftAnswerValue, DraftSaved, RequestDraft } from "@/lib/types-drafts";
 import type { RequestType } from "@/lib/types";
-import { cn, formatDate } from "@/lib/utils";
+import { cn, formatDate, formatDateTime } from "@/lib/utils";
 
 const ENTITY_NAMES: Record<string, string> = {
   DSN: "Data Science Nigeria",
   EAI: "EqualyzAI",
 };
 const FILE_FIELDS = ["counterparty_draft", "supporting_documents"] as const;
+const FILE_FIELD_SET: ReadonlySet<string> = new Set(FILE_FIELDS);
 const MAX_FILES = 20;
 
 type HeldAttachment = {
@@ -281,6 +284,9 @@ function FilePicker({
       >
         Choose files
       </Button>
+      <p className="text-xs text-muted-foreground">
+        Files are not kept in a draft. Add them before you submit.
+      </p>
       <ul className="space-y-1 text-sm">
         {held.map((file) => (
           <li key={file.id} className="flex gap-2 text-muted-foreground">
@@ -328,7 +334,33 @@ export function GuidedRequest({
   const [reviewing, setReviewing] = React.useState(false);
   const [sending, setSending] = React.useState(false);
   const [names, setNames] = React.useState<Record<string, string>>({});
-  const focusFirst = React.useRef(false);
+  const [draftNotice, setDraftNotice] = React.useState<RequestDraft | null>(null);
+  const [draftSection, setDraftSection] = React.useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = React.useState<"idle" | "saving" | "saved" | "failed">(
+    "idle",
+  );
+  const [draftSavedAt, setDraftSavedAt] = React.useState<string | null>(null);
+  const summaryRef = React.useRef<HTMLDivElement>(null);
+  const focusSummary = React.useRef(false);
+  const dirtyRef = React.useRef(false);
+  const draftReadyRef = React.useRef(false);
+  const [draftReady, setDraftReady] = React.useState(false);
+  const noticeRef = React.useRef<RequestDraft | null>(null);
+  const submittedRef = React.useRef(false);
+  const queueRef = React.useRef<Promise<unknown>>(Promise.resolve());
+  const latestRef = React.useRef<{ answers: Answers; section: string | null }>({
+    answers: {},
+    section: null,
+  });
+  const prevSectionRef = React.useRef<string | null>(null);
+
+  function focusField(name: string) {
+    const target = document.querySelector<HTMLElement>(
+      `[data-first="${name}"], #intake-${name}`,
+    );
+    target?.focus();
+    target?.scrollIntoView({ block: "center" });
+  }
 
   const remember = React.useCallback((found: Name[]) => {
     setNames((current) => ({
@@ -348,6 +380,102 @@ export function GuidedRequest({
     setRaisingFor(held.entity);
   }, [existing.data]);
 
+  React.useEffect(() => {
+    if (editing) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const draft = await api<RequestDraft>(
+          `/requests/drafts/${encodeURIComponent(type.code)}`,
+        );
+        if (!cancelled) setDraftNotice(draft);
+      } catch {
+        // No draft yet, or the draft could not be loaded. Autosave still
+        // starts once the person types, and its status line reports failure.
+      } finally {
+        if (!cancelled) {
+          draftReadyRef.current = true;
+          setDraftReady(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editing, type.code]);
+
+  const writeDraft = React.useCallback(async () => {
+    const snapshot = latestRef.current.answers;
+    const section = latestRef.current.section;
+    const draftAnswers: Record<string, DraftAnswerValue> = {};
+    for (const [name, value] of Object.entries(snapshot)) {
+      if (!FILE_FIELD_SET.has(name)) draftAnswers[name] = value;
+    }
+    setDraftStatus("saving");
+    try {
+      const saved = await api<DraftSaved>(
+        `/requests/drafts/${encodeURIComponent(type.code)}`,
+        { method: "PUT", body: { answers: draftAnswers, section } },
+      );
+      if (latestRef.current.answers === snapshot) dirtyRef.current = false;
+      setDraftSavedAt(saved.updated_at);
+      setDraftStatus("saved");
+    } catch {
+      setDraftStatus("failed");
+    }
+  }, [type.code]);
+
+  const enqueue = React.useCallback((task: () => Promise<unknown>) => {
+    const next = queueRef.current.then(task, task);
+    queueRef.current = next.catch(() => undefined);
+    return next;
+  }, []);
+
+  const saveDraft = React.useCallback(async () => {
+    const blocked = () =>
+      editing ||
+      !draftReadyRef.current ||
+      !dirtyRef.current ||
+      noticeRef.current !== null ||
+      submittedRef.current;
+    if (blocked()) return;
+    await enqueue(async () => {
+      if (blocked()) return;
+      await writeDraft();
+    });
+  }, [editing, enqueue, writeDraft]);
+
+  React.useEffect(() => {
+    latestRef.current = { answers, section: draftSection };
+    noticeRef.current = draftNotice;
+  });
+
+  React.useEffect(() => {
+    if (editing || !draftReady || draftNotice || !dirtyRef.current) return undefined;
+    const timer = globalThis.setTimeout(() => {
+      void saveDraft();
+    }, 1500);
+    return () => globalThis.clearTimeout(timer);
+  }, [answers, draftSection, draftReady, draftNotice, editing, saveDraft]);
+
+  React.useEffect(() => {
+    const previous = prevSectionRef.current;
+    prevSectionRef.current = draftSection;
+    if (editing) return;
+    if (previous !== null && draftSection !== previous && dirtyRef.current) {
+      void saveDraft();
+    }
+  }, [draftSection, editing, saveDraft]);
+
+  React.useEffect(() => {
+    if (editing) return undefined;
+    const onVisible = () => {
+      if (document.visibilityState === "hidden" && dirtyRef.current) void saveDraft();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [editing, saveDraft]);
+
   const questions = definition.data?.questions ?? [];
   const held = existing.data?.attachments ?? [];
   const fileCounts = Object.fromEntries(
@@ -360,17 +488,11 @@ export function GuidedRequest({
   const { shown, kept } = visibleAnswers(questions, answers, type.code);
 
   React.useEffect(() => {
-    if (!focusFirst.current || reviewing) return;
-    focusFirst.current = false;
-    const first = questions.find(
-      (question) => errors[question.name] && shown.has(question.name),
-    );
-    if (!first) return;
-    const target = document.querySelector<HTMLElement>(
-      `[data-first="${first.name}"], #intake-${first.name}`,
-    );
-    target?.focus();
-    target?.scrollIntoView({ block: "center" });
+    if (!focusSummary.current) return;
+    focusSummary.current = false;
+    const first = questions.find((question) => errors[question.name])?.name;
+    if (first && shown.has(first)) focusField(first);
+    else if (Object.keys(errors).length > 0) summaryRef.current?.focus();
   });
 
   if (definition.loading || existing.loading) return <Spinner />;
@@ -400,6 +522,9 @@ export function GuidedRequest({
   const entities = me?.entities ?? [];
 
   function set(name: string, value: AnswerValue) {
+    dirtyRef.current = true;
+    const question = questions.find((item) => item.name === name);
+    if (question) setDraftSection(question.section);
     setAnswers((current) => ({ ...current, [name]: value }));
     setErrors((current) => {
       if (!current[name]) return current;
@@ -407,6 +532,44 @@ export function GuidedRequest({
       delete next[name];
       return next;
     });
+  }
+
+  function continueDraft() {
+    if (!draftNotice) return;
+    const restored: Answers = {};
+    for (const [name, value] of Object.entries(draftNotice.answers)) {
+      if (FILE_FIELD_SET.has(name)) continue;
+      if (!questions.some((question) => question.name === name)) continue;
+      if (typeof value === "string") restored[name] = value;
+      else if (Array.isArray(value))
+        restored[name] = value.filter((item) => typeof item === "string");
+      else if (typeof value === "number" || typeof value === "boolean")
+        restored[name] = String(value);
+    }
+    dirtyRef.current = false;
+    setAnswers(restored);
+    setDraftSection(draftNotice.section);
+    setDraftNotice(null);
+    setDraftStatus("idle");
+    const section = draftNotice.section;
+    if (section) {
+      globalThis.setTimeout(() => {
+        document
+          .getElementById(`intake-section-${section}`)
+          ?.scrollIntoView({ block: "start" });
+      }, 0);
+    }
+  }
+
+  async function startAgain() {
+    setDraftNotice(null);
+    try {
+      await api(`/requests/drafts/${encodeURIComponent(type.code)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // The notice stays dismissed for this visit either way.
+    }
   }
 
   function addFiles(name: string, added: File[]) {
@@ -437,7 +600,7 @@ export function GuidedRequest({
     setFormError(
       `${Object.keys(found).length} ${Object.keys(found).length === 1 ? "answer needs" : "answers need"} attention before you can continue.`,
     );
-    focusFirst.current = true;
+    focusSummary.current = true;
     return false;
   }
 
@@ -463,6 +626,18 @@ export function GuidedRequest({
         body.append("entity", raisingFor);
         created = await postForm<Created>("/requests/intake", body);
       }
+      if (!existing.data) {
+        submittedRef.current = true;
+        try {
+          await queueRef.current;
+          await api(`/requests/drafts/${encodeURIComponent(type.code)}`, {
+            method: "DELETE",
+          });
+        } catch {
+          // The request is sent either way. A leftover draft is offered
+          // again next time and can be started again from there.
+        }
+      }
       router.push(
         existing.data
           ? `/portal/status/${created.id}`
@@ -484,7 +659,7 @@ export function GuidedRequest({
       setFormError([message, ...elsewhere].join(" "));
       if (Object.keys(fieldErrors).some((name) => shown.has(name))) {
         setReviewing(false);
-        focusFirst.current = true;
+        focusSummary.current = true;
       }
     } finally {
       setSending(false);
@@ -759,6 +934,9 @@ export function GuidedRequest({
     <form
       noValidate
       className="space-y-6"
+      onBlur={() => {
+        if (dirtyRef.current) void saveDraft();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (check()) {
@@ -768,6 +946,62 @@ export function GuidedRequest({
       }}
     >
       <PageTitle title={label} subtitle={templateLine ?? undefined} />
+
+      {draftNotice && !existing.data ? (
+        <Notice tone="info">
+          <p>You have a saved draft from {formatDateTime(draftNotice.updated_at)}.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" variant="primary" size="sm" onClick={continueDraft}>
+              Continue the draft
+            </Button>
+            <Button type="button" size="sm" onClick={() => void startAgain()}>
+              Start again
+            </Button>
+          </div>
+        </Notice>
+      ) : null}
+
+      {!existing.data && draftStatus !== "idle" ? (
+        <output className="block text-xs text-muted-foreground">
+          {draftStatus === "saving"
+            ? "Saving..."
+            : draftStatus === "saved"
+              ? `Draft saved at ${formatDateTime(draftSavedAt)}.`
+              : "Draft not saved. Check your connection."}
+        </output>
+      ) : null}
+
+      {Object.keys(errors).length > 0 ? (
+        <div
+          ref={summaryRef}
+          tabIndex={-1}
+          className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 focus:outline-none"
+        >
+          <h2 className="text-sm font-semibold text-destructive">
+            Some answers need attention
+          </h2>
+          <ul className="mt-2 space-y-1 text-sm">
+            {questions
+              .filter((question) => errors[question.name] && shown.has(question.name))
+              .map((question) => (
+                <li key={question.name}>
+                  <button
+                    type="button"
+                    className="text-left text-destructive underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => focusField(question.name)}
+                  >
+                    {question.label}: {errors[question.name]}
+                  </button>
+                </li>
+              ))}
+            {Object.entries(errors)
+              .filter(([name]) => !shown.has(name))
+              .map(([name, message]) => (
+                <li key={name}>{message}</li>
+              ))}
+          </ul>
+        </div>
+      ) : null}
 
       <Card>
         <CardHeader title="Which organisation is making this request?" />
@@ -812,7 +1046,7 @@ export function GuidedRequest({
       </Card>
 
       {sections.map((section, sectionIndex) => (
-        <Card key={section.key}>
+        <Card key={section.key} id={`intake-section-${section.key}`}>
           <CardHeader
             title={`${sectionIndex + 1}. ${section.title}`}
             subtitle={section.intent}

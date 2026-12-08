@@ -110,7 +110,7 @@ def _audit(db, principal, *, object_type, object_id, entity, before, changed, wa
 def update_terms(
     matter_id: uuid.UUID, payload: TermsUpdate, db: Db, principal: CurrentUser
 ) -> MatterTerms:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)

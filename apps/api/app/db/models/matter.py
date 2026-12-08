@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, EntityScoped, Timestamped, UUIDPrimaryKey
-from app.domain.enums import DataClass, MatterState, RiskTier
+from app.domain.enums import DataClass, MatterState, RecordClass, RiskTier
 
 
 class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
@@ -114,6 +114,9 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     parent_matter_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="SET NULL")
+    )
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
     )
 
     counterparty = relationship("Counterparty", lazy="joined")

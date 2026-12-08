@@ -215,7 +215,11 @@ function Measure({
 
 function Improvement({ entity }: Readonly<{ entity: string }>) {
   const { has } = useRoles();
-  const kpis = useApi<KpiRow[]>("/reports/kpi", [entity]);
+  const [includeNonLive, setIncludeNonLive] = React.useState(false);
+  const kpis = useApi<KpiRow[]>(
+    includeNonLive ? "/reports/kpi?include_non_live=true" : "/reports/kpi",
+    [entity, includeNonLive],
+  );
   const rows = kpis.data ?? [];
 
   // Setting the number the team is measured against is the lead's, like every
@@ -236,9 +240,24 @@ function Improvement({ entity }: Readonly<{ entity: string }>) {
         </Notice>
       ) : null}
 
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={includeNonLive}
+          onChange={(event) => setIncludeNonLive(event.target.checked)}
+        />
+        <span>
+          Include test and demo records
+          <span className="text-muted-foreground">
+            {" "}
+            (off by default; these records are not the team&apos;s work)
+          </span>
+        </span>
+      </label>
+
       <Card>
         <CardHeader title="Performance against baseline and target" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[68rem]">
             <Row cols={KPI_COLS} head>
               <div>Measure</div>
@@ -270,7 +289,7 @@ function ConcededClauses({ report }: Readonly<{ report: ExposureReport }>) {
   return (
     <Card>
       <CardHeader title="Clauses accepted outside the house position" />
-      <div className="table-scroll">
+      <div role="table" className="table-scroll">
         <div className="min-w-[35rem]">
           <Row cols="minmax(0,1fr) 7.5rem 11.25rem" head>
             <div>Clause</div>
@@ -379,7 +398,7 @@ function Patterns({ entity }: Readonly<{ entity: string }>) {
         title="Clause negotiation patterns"
         subtitle="See which clauses are challenged and how those points were resolved."
       />
-      <div className="table-scroll">
+      <div role="table" className="table-scroll">
         <div className="min-w-[51.25rem]">
           <Row cols={PATTERN_COLS} head>
             <div>Clause</div>
@@ -460,7 +479,7 @@ function Accuracy({ entity }: Readonly<{ entity: string }>) {
 
         <Card>
           <CardHeader title="Accuracy by category" />
-          <div className="table-scroll">
+          <div role="table" className="table-scroll">
             <div className="min-w-[47.5rem]">
               <Row cols={ACCURACY_COLS} head>
                 <div>Category</div>
@@ -497,7 +516,7 @@ function Accuracy({ entity }: Readonly<{ entity: string }>) {
             title="Monthly quality review"
             subtitle="Review documents selected for quality checks."
           />
-          <div className="table-scroll">
+          <div role="table" className="table-scroll">
             <div className="min-w-[45rem]">
               <Row cols={SAMPLE_COLS} head>
                 <div>Period</div>

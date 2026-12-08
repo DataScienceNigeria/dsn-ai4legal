@@ -31,6 +31,7 @@ class RequestContext:
     ip_address: str | None = None
     session_id: str | None = None
     user_agent: str | None = None
+    entities: list[str] | None = None
 
 
 _current: ContextVar[RequestContext] = ContextVar("request_context", default=RequestContext())
@@ -58,3 +59,8 @@ def attach_session(session_id: str | None) -> None:
     """
     if session_id:
         _current.get().session_id = session_id
+
+
+def attach_entities(entities: list[str]) -> None:
+    """Record which entities the caller belongs to, for the object store."""
+    _current.get().entities = list(entities)

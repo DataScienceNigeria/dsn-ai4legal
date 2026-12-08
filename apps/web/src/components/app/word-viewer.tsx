@@ -13,6 +13,13 @@ import { cn } from "@/lib/utils";
   its numbering, styles, tables, headers and footers, and is loaded only when a
   document is opened.
 */
+const ZOOM_KEY = "dsn-lai-word-viewer-zoom";
+
+function clampZoom(value: number): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.min(200, Math.max(50, Math.round(value / 10) * 10));
+}
+
 class NotWordFile extends Error {
   constructor(readonly isPdf: boolean) {
     super(
@@ -58,13 +65,84 @@ export function WordViewer({
   downloadable?: boolean;
   height?: string;
 }>) {
-  const mountRef = React.useRef<HTMLDivElement>(null);
+  const mountRef = React.useRef<HTMLElement>(null);
   const [state, setState] = React.useState<"loading" | "ready" | "failed">("loading");
   const [message, setMessage] = React.useState<string | null>(null);
   const [fullscreen, setFullscreen] = React.useState(false);
   const [extension, setExtension] = React.useState("docx");
+  const [zoom, setZoom] = React.useState(100);
+  const [zoomReady, setZoomReady] = React.useState(false);
   const sourceRef = React.useRef(onSource);
   sourceRef.current = onSource;
+
+  React.useEffect(() => {
+    try {
+      const stored = Number(globalThis.sessionStorage.getItem(ZOOM_KEY));
+      if (stored) setZoom(clampZoom(stored));
+    } catch {
+      // A browser that refuses storage still gets the viewer at 100 percent.
+    }
+    setZoomReady(true);
+  }, []);
+
+  React.useEffect(() => {
+    if (!zoomReady) return;
+    try {
+      globalThis.sessionStorage.setItem(ZOOM_KEY, String(zoom));
+    } catch {
+      // The zoom still applies for this view of the document.
+    }
+  }, [zoom, zoomReady]);
+
+  React.useEffect(() => {
+    if (state !== "ready") return;
+    const sheets = mountRef.current?.querySelector<HTMLElement>(".docx-sheets");
+    sheets?.style.setProperty("zoom", String(zoom / 100));
+  }, [zoom, state]);
+
+  function naturalSheetSize() {
+    const sheet = mountRef.current?.querySelector<HTMLElement>(".docx-sheet");
+    if (!sheet) return null;
+    const rect = sheet.getBoundingClientRect();
+    const scale = zoom / 100 || 1;
+    return { width: rect.width / scale, height: rect.height / scale };
+  }
+
+  function fitToWidth() {
+    const mount = mountRef.current;
+    const sheets = mount?.querySelector<HTMLElement>(".docx-sheets");
+    const size = naturalSheetSize();
+    if (!mount || !sheets || !size || size.width === 0) return;
+    const style = globalThis.getComputedStyle(sheets);
+    const padding =
+      Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+    setZoom(clampZoom(((mount.clientWidth - padding) / size.width) * 100));
+  }
+
+  function fitToPage() {
+    const mount = mountRef.current;
+    const sheets = mount?.querySelector<HTMLElement>(".docx-sheets");
+    const size = naturalSheetSize();
+    if (!mount || !sheets || !size || size.height === 0) return;
+    const style = globalThis.getComputedStyle(sheets);
+    const padding =
+      Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+    setZoom(clampZoom(((mount.clientHeight - padding) / size.height) * 100));
+  }
+
+  function viewerKeys(event: React.KeyboardEvent<HTMLElement>) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      setZoom((previous) => clampZoom(previous + 10));
+    } else if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      setZoom((previous) => clampZoom(previous - 10));
+    } else if (event.key === "0") {
+      event.preventDefault();
+      setZoom(100);
+    }
+  }
 
   const scope = `docx-${React.useId().replaceAll(/[^a-zA-Z0-9]/g, "")}`;
 
@@ -137,19 +215,57 @@ export function WordViewer({
         fullscreen && "fixed inset-0 z-50 overflow-auto bg-background",
       )}
     >
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          size="sm"
-          onClick={() => setFullscreen((previous) => !previous)}
-          title={fullscreen ? "Leave full screen, or press escape" : "Use the whole window"}
-        >
-          {fullscreen ? "Leave full screen" : "Full screen"}
-        </Button>
-        {downloadable ? (
-          <Button size="sm" onClick={() => void download(source, `${documentName}.${extension}`)}>
-            Download
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="min-h-11"
+            aria-label="Zoom out"
+            onClick={() => setZoom((previous) => clampZoom(previous - 10))}
+          >
+            Zoom out
           </Button>
-        ) : null}
+          <span aria-live="polite" className="min-w-16 text-center text-sm tabular-nums">
+            Zoom {zoom}%
+          </span>
+          <Button
+            size="sm"
+            className="min-h-11"
+            aria-label="Zoom in"
+            onClick={() => setZoom((previous) => clampZoom(previous + 10))}
+          >
+            Zoom in
+          </Button>
+          <Button size="sm" className="min-h-11" onClick={() => setZoom(100)}>
+            Reset
+          </Button>
+          <Button size="sm" className="min-h-11" onClick={fitToWidth}>
+            Fit to width
+          </Button>
+          <Button size="sm" className="min-h-11" onClick={fitToPage}>
+            Fit to page
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="min-h-11"
+            aria-pressed={fullscreen}
+            onClick={() => setFullscreen((previous) => !previous)}
+            title={fullscreen ? "Leave full screen, or press escape" : "Use the whole window"}
+          >
+            {fullscreen ? "Leave full screen" : "Full screen"}
+          </Button>
+          {downloadable ? (
+            <Button
+              size="sm"
+              className="min-h-11"
+              onClick={() => void download(source, `${documentName}.${extension}`)}
+            >
+              Download
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {state === "loading" ? <Spinner label="Opening the document" /> : null}
@@ -167,13 +283,17 @@ export function WordViewer({
         />
       ) : null}
 
-      <div
+      {/* eslint-disable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions -- a scrollable document region must be reachable by keyboard and handles zoom shortcuts */}
+      <section
         ref={mountRef}
         hidden={state === "failed"}
+        tabIndex={0}
+        onKeyDown={viewerKeys}
         style={{ height: fullscreen ? "calc(100vh - 5.5rem)" : height }}
-        className="docx-viewer min-h-[22rem] overflow-auto rounded-lg border"
+        className="docx-viewer min-h-[22rem] overflow-auto rounded-lg border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={`${documentName}, read only`}
       />
+      {/* eslint-enable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions */}
     </div>
   );
 }

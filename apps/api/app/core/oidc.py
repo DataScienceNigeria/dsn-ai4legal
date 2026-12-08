@@ -21,10 +21,11 @@ from typing import Any
 
 import httpx
 import jwt
+from fastapi import status
 
 from app.core.config import settings
-from app.core.errors import Unauthenticated
-from app.core.security import Principal
+from app.core.errors import PlatformError, Unauthenticated
+from app.core.security import ALGORITHM, Principal, decode_token
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,82 @@ def jwks(force: bool = False) -> dict[str, Any]:
         return keys
 
 
+#: Authentication method references (RFC 8176) that name a second factor.
+MFA_METHODS = frozenset({"mfa", "otp", "hwk", "swk", "fido", "sms", "totp"})
+
+
+class _FactorRefusal(PlatformError):
+    """A 401 that the local-token fallback must not swallow."""
+
+    def __init__(self, detail: str):
+        super().__init__(detail, status.HTTP_401_UNAUTHORIZED)
+
+
+class MfaCodeRequired(_FactorRefusal):
+    code = "mfa_code_required"
+
+
+class MfaNotShownAtProvider(_FactorRefusal):
+    code = "mfa_required_at_provider"
+
+
+def provider_mfa(claims: dict[str, Any]) -> bool:
+    """Whether the identity provider says the person showed a second factor."""
+    amr = claims.get("amr") or []
+    if isinstance(amr, str):
+        amr = amr.split()
+    if MFA_METHODS & {str(method).lower() for method in amr}:
+        return True
+    wanted = settings.dsnlai_oidc_mfa_acr.strip()
+    return bool(wanted) and str(claims.get("acr") or "") == wanted
+
+
+def _require_factor(principal: Principal) -> None:
+    """Refuse a federated session that a factor-requiring role needs and lacks.
+
+    The platform's own record decides the roles, as it does for everything
+    else. Someone enrolled here as well may present the local code instead,
+    through the second-factor endpoint; anyone else signs in again at the
+    provider with the factor.
+    """
+    from sqlalchemy import or_, select
+
+    from app.core import audit, mfa
+    from app.db.models.organisation import User
+    from app.db.session import owner_session
+
+    with owner_session() as session:
+        user = session.execute(
+            select(User).where(
+                or_(User.subject == principal.subject, User.work_email == principal.email)
+            )
+        ).scalars().first()
+        if user is None:
+            return
+        roles = list(user.roles or []) or principal.roles
+        if not mfa.is_required_for(roles):
+            return
+        if user.mfa_enrolled:
+            raise MfaCodeRequired(
+                "Your role requires two-step verification and the identity provider did not "
+                "report one. Enter the code from your authenticator to continue."
+            )
+        user_id, name = str(user.id), user.name
+    audit.record_refusal(
+        action="federated_sign_in_refused_no_mfa",
+        object_type="app_user",
+        object_id=user_id,
+        actor_id=user_id,
+        actor_label=name,
+        session_id=principal.session_id,
+        detail="The provider's token reported no second factor, and the role requires one.",
+    )
+    raise MfaNotShownAtProvider(
+        "Your role requires two-step verification. Sign in again at your organisation's "
+        "identity provider and complete its second step."
+    )
+
+
 def _claim_list(claims: dict[str, Any], path: str) -> list[str]:
     """Read a claim that may be nested, as Keycloak's realm_access.roles is."""
     node: Any = claims
@@ -116,7 +193,7 @@ def _decode(token: str, keys: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def verify(token: str) -> Principal:
+def verify(token: str, require_factor: bool = True) -> Principal:
     """Verify a federated token and map it onto the platform's principal.
 
     Roles and entities come from the claims the provider was configured to
@@ -124,6 +201,12 @@ def verify(token: str) -> Principal:
     nothing, which is the correct outcome for an account the directory has not
     yet placed in a group.
     """
+    if _is_bridged(token):
+        bridged = decode_token(token)
+        if not bridged.extra.get("bridged"):
+            raise Unauthenticated("That token was not accepted by this deployment.")
+        return bridged
+
     try:
         claims = _decode(token, jwks())
     except jwt.PyJWTError:
@@ -135,7 +218,7 @@ def verify(token: str) -> Principal:
             raise Unauthenticated("That token was not accepted by this deployment.") from exc
 
     auth_time = claims.get("auth_time") or claims.get("iat") or 0
-    return Principal(
+    principal = Principal(
         user_id=str(claims.get("uid") or claims.get("oid") or claims.get("sub", "")),
         subject=str(claims.get("sub", "")),
         name=str(claims.get("name") or claims.get("preferred_username") or ""),
@@ -144,5 +227,21 @@ def verify(token: str) -> Principal:
         entities=_claim_list(claims, settings.dsnlai_oidc_entities_claim),
         authenticated_at=datetime.fromtimestamp(int(auth_time), tz=UTC),
         session_id=str(claims.get("sid") or claims.get("jti") or ""),
-        extra={"issuer": str(claims.get("iss", "")), "federated": True},
+        extra={
+            "issuer": str(claims.get("iss", "")),
+            "federated": True,
+            "mfa": provider_mfa(claims),
+            "expires_at": int(claims.get("exp") or 0),
+        },
     )
+    if require_factor and not principal.mfa_satisfied:
+        _require_factor(principal)
+    return principal
+
+
+def _is_bridged(token: str) -> bool:
+    """A platform-signed session issued after a federated person gave the local code."""
+    try:
+        return jwt.get_unverified_header(token).get("alg") == ALGORITHM
+    except jwt.PyJWTError:
+        return False

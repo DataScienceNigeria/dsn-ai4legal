@@ -5,11 +5,12 @@ import { useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { LinkCounterparty, MatterActions } from "@/components/app/matter-actions";
+import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Rename } from "@/components/app/rename";
 import { PlaceFields } from "@/components/app/place-fields";
 import { RequestPanel } from "@/components/app/request-panel";
 import { TermsPanel } from "@/components/app/terms-panel";
-import { useRoles } from "@/components/app/session";
+import { ADMIN_NOT_LEGAL, useRoles } from "@/components/app/session";
 import { ApprovalChangeNotices, CarriedOver, WhatChanged } from "@/components/app/approval-changes";
 import { CounterpartyRoute } from "@/components/app/counterparty-route";
 import { StepUpGate } from "@/components/app/step-up";
@@ -373,6 +374,7 @@ function ApprovalDecision({
   const [open, setOpen] = React.useState(false);
   const [decision, setDecision] = React.useState("approved");
   const [comments, setComments] = React.useState("");
+  const { technicalOnly } = useRoles();
 
   const decide = useAction(async () => {
     await api(`/approvals/${approval.id}/decision`, {
@@ -384,7 +386,7 @@ function ApprovalDecision({
     setComments("");
   });
 
-  if (!approval.actionable) return null;
+  if (!approval.actionable || technicalOnly) return null;
 
   return (
     <>
@@ -537,7 +539,7 @@ function SignaturePanel({
           />
         </CardBody>
       ) : null}
-      <div className="table-scroll">
+      <div role="table" className="table-scroll">
         <div className="min-w-[50rem]">
           <Row cols={cols} head>
             <div>Reference</div>
@@ -566,7 +568,7 @@ function SignaturePanel({
                 </div>
                 <Mono>{row.document_hash.slice(0, 12)}</Mono>
                 <div>
-                  {row.status === "sent" && has("counsel", "head_of_legal", "admin") ? (
+                  {row.status === "sent" && has("counsel", "head_of_legal") ? (
                     <Button size="sm" variant="destructive" onClick={() => setCancelling(row.id)}>
                       Cancel
                     </Button>
@@ -666,8 +668,8 @@ export default function MatterDetail() {
   const { matterId } = useRouteParams<{ matterId: string }>();
   const wantedTab = useSearchParams().get("tab");
   const [tab, setTab] = React.useState("overview");
-  const { has, readOnly } = useRoles();
-  const canAct = !readOnly && has("counsel", "head_of_legal", "admin");
+  const { has, readOnly, technicalOnly } = useRoles();
+  const canAct = !readOnly && has("counsel", "head_of_legal");
 
   React.useEffect(() => {
     if (wantedTab && MATTER_TABS.includes(wantedTab)) setTab(wantedTab);
@@ -766,6 +768,7 @@ export default function MatterDetail() {
             <Mono>{data.number}</Mono>
             <TierPill tier={data.risk_tier} />
             <StatusPill status={data.status} />
+            <RecordClassBadge value={data.record_class} />
             <SlaPill sla={data.sla} />
             {data.restricted ? <Pill tone="bad">&#128274; Restricted</Pill> : null}
             {data.privacy_flag ? <Pill tone="warn">&#9873; Privacy flag</Pill> : null}
@@ -782,6 +785,12 @@ export default function MatterDetail() {
           />
         }
       />
+
+      {technicalOnly ? (
+        <Notice tone="info" title="Read-only for administrators">
+          {ADMIN_NOT_LEGAL}
+        </Notice>
+      ) : null}
 
       {data.privacy_reasons?.length ? (
         <Notice tone="warn" title="Privacy and confidentiality review needed because">

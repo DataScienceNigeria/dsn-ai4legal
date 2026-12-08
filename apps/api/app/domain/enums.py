@@ -65,7 +65,7 @@ class Role(StrEnum):
     ADMIN = "admin"
     AUDITOR = "auditor"
 
-LEGAL_ROLES: frozenset[Role] = frozenset({Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN})
+LEGAL_ROLES: frozenset[Role] = frozenset({Role.COUNSEL, Role.HEAD_OF_LEGAL})
 
 #: Roles that confirm one aspect of a draft without owning it. They are asked a
 #: question inside their competence and answer it; none of them can bind the
@@ -129,9 +129,22 @@ class VersionStatus(StrEnum):
     """PRD section 7.3, template and clause version lifecycle."""
 
     DRAFT = "draft"
+    UNDER_REVIEW = "under_review"
+    REVIEWED = "reviewed"
     APPROVED = "approved"
+    SUSPENDED = "suspended"
     SUPERSEDED = "superseded"
     WITHDRAWN = "withdrawn"
+
+VERSION_STATUS_LABELS: dict[str, str] = {
+    VersionStatus.DRAFT.value: "Draft",
+    VersionStatus.UNDER_REVIEW.value: "Under review",
+    VersionStatus.REVIEWED.value: "Approved, awaiting publication",
+    VersionStatus.APPROVED.value: "Published",
+    VersionStatus.SUSPENDED.value: "Suspended",
+    VersionStatus.SUPERSEDED.value: "Superseded",
+    VersionStatus.WITHDRAWN.value: "Archived",
+}
 
 class Severity(StrEnum):
     """PRD section 7.6, deviation severity."""
@@ -266,6 +279,23 @@ class CapabilityState(StrEnum):
     ENABLED = "enabled"
     SHADOW = "shadow"
     DISABLED = "disabled"
+
+class RecordClass(StrEnum):
+    LIVE = "live"
+    TEST = "test"
+    DEMO = "demo"
+    TRAINING = "training"
+    PRECEDENT = "precedent"
+    HISTORICAL = "historical"
+
+RECORD_CLASS_LABELS: dict[str, str] = {
+    RecordClass.LIVE.value: "Live",
+    RecordClass.TEST.value: "Test",
+    RecordClass.DEMO.value: "Demo",
+    RecordClass.TRAINING.value: "Training",
+    RecordClass.PRECEDENT.value: "Precedent",
+    RecordClass.HISTORICAL.value: "Historical",
+}
 
 class HumanDecision(StrEnum):
     PENDING = "pending"

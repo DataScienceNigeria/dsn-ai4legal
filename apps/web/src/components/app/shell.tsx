@@ -311,7 +311,7 @@ function SidebarBrand({
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar"}
           title={collapsed ? "Expand the sidebar" : "Collapse the sidebar"}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <Icon name={collapsed ? "expand" : "collapse"} className="h-[1.15rem] w-[1.15rem]" />
         </button>
@@ -350,7 +350,7 @@ function EntitySwitch({
             aria-label={ENTITY_NAMES[code] ?? code}
             title={ENTITY_NAMES[code] ?? code}
             className={cn(
-              "rounded-sm py-1.5 text-sm font-semibold transition-colors",
+              "rounded-sm py-1.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               collapsed ? "w-full" : "flex-1",
               entity === code
                 ? "bg-background text-foreground shadow-sm"
@@ -391,7 +391,7 @@ function NavLink({
       href={item.href}
       onClick={onNavigate}
       title={collapsed ? hint : `${hint}, ${item.module}`}
-      aria-label={collapsed ? item.label : undefined}
+      aria-label={collapsed ? hint : undefined}
       aria-current={active ? "page" : undefined}
       className={cn(
         "flex min-h-10 items-center rounded-md py-2 text-[0.9375rem] no-underline transition-colors",
@@ -406,7 +406,7 @@ function NavLink({
           name={item.icon}
           className={cn(
             "h-[1.15rem] w-[1.15rem]",
-            active ? "text-heading" : "text-muted-foreground/70",
+            active ? "text-heading" : "text-muted-foreground",
           )}
         />
         {collapsed && badge ? (
@@ -578,6 +578,8 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
   const router = useRouter();
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
+  const menuButtonRef = React.useRef<HTMLButtonElement>(null);
+  const drawerPanelRef = React.useRef<HTMLDialogElement>(null);
 
   /*
     Read once on mount rather than during render, because the server has no
@@ -618,12 +620,44 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
   }, [pathname]);
 
   React.useEffect(() => {
-    if (!drawerOpen) return;
+    if (!drawerOpen) return undefined;
+    const menuButton = menuButtonRef.current;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    drawerPanelRef.current?.querySelector<HTMLElement>("a[href]")?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDrawerOpen(false);
+      if (event.key === "Escape") {
+        setDrawerOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const panel = drawerPanelRef.current;
+      if (!panel) return;
+      const items = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((item) => item.offsetParent !== null || item === document.activeElement);
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
+    return () => {
+      globalThis.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+      if (menuButton?.isConnected) menuButton.focus();
+    };
   }, [drawerOpen]);
 
   const sections = me ? visibleNav(me.roles) : [];
@@ -730,10 +764,17 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
           <button
             type="button"
             aria-label="Close the menu"
-            className="absolute inset-0 bg-foreground/40"
+            className="absolute inset-0 bg-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             onClick={() => setDrawerOpen(false)}
           />
-          <div className="absolute inset-y-0 left-0 w-[18rem] max-w-[85vw] border-r shadow-xl">
+          <dialog
+            ref={drawerPanelRef}
+            open
+            id="workspace-mobile-menu"
+            aria-modal="true"
+            aria-label="Main menu"
+            className="absolute inset-y-0 left-0 m-0 w-[18rem] max-w-[85vw] border-r bg-transparent p-0 shadow-xl"
+          >
             <Sidebar
               me={me}
               entity={entity}
@@ -743,19 +784,21 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
               counts={counts.data ?? null}
               onNavigate={() => setDrawerOpen(false)}
             />
-          </div>
+          </dialog>
         </div>
       ) : null}
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col" inert={drawerOpen || undefined}>
         <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card px-4 sm:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <Button
+              ref={menuButtonRef}
               variant="ghost"
               size="sm"
               className="lg:hidden"
               aria-label="Open the menu"
               aria-expanded={drawerOpen}
+              aria-controls="workspace-mobile-menu"
               onClick={() => setDrawerOpen(true)}
             >
               <span aria-hidden className="text-lg leading-none">

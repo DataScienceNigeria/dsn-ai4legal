@@ -95,6 +95,7 @@ class RequestOut(ApiModel):
     urgency_reason: str | None = None
     counterparty_deadline: date | None = None
     guided: bool = False
+    record_class: str = "live"
     attachments: list[AttachmentOut] = Field(default_factory=list)
 
 

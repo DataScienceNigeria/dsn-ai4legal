@@ -9,7 +9,7 @@ import { Button, PageTitle, Refusal } from "@/components/ui";
 export default function LibraryImport() {
   const { has } = useRoles();
 
-  if (!has("counsel", "head_of_legal", "admin")) {
+  if (!has("counsel", "head_of_legal")) {
     return (
       <Refusal
         title="The clause library is not available to you"

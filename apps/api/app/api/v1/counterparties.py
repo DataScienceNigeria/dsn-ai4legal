@@ -119,9 +119,18 @@ def find_duplicates(db, payload: CounterpartyCreate) -> list[DuplicateWarning]:
 
 @router.get("/counterparties", response_model=list[CounterpartyOut])
 def list_counterparties(
-    db: Db, principal: CurrentUser, search: str | None = Query(default=None)
+    db: Db,
+    principal: CurrentUser,
+    search: str | None = Query(default=None),
+    include_non_live: bool = Query(default=False),
+    record_class: str | None = Query(default=None),
 ) -> list[CounterpartyOut]:
     stmt = select(Counterparty).where(Counterparty.merged_into_id.is_(None))
+    if record_class:
+        classes = [c.strip() for c in record_class.split(",") if c.strip()]
+        stmt = stmt.where(Counterparty.record_class.in_(classes))
+    elif not include_non_live:
+        stmt = stmt.where(Counterparty.record_class == "live")
     if search:
         stmt = stmt.where(Counterparty.legal_name.ilike(f"%{search}%"))
     rows = db.execute(stmt.order_by(Counterparty.legal_name).limit(200)).scalars()
@@ -133,7 +142,7 @@ def create_counterparty(
     payload: CounterpartyCreate, db: Db, principal: CurrentUser
 ) -> CounterpartyCreateResult:
     """Creation warns on likely duplicates and offers merge instead."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     payload.legal_name = " ".join(payload.legal_name.split())
     payload.registration_number = (payload.registration_number or "").strip() or None
@@ -236,7 +245,7 @@ def update_counterparty(
     executed contract names, and a correction after execution is a different
     conversation from a correction before it.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(Counterparty, counterparty_id)
     if record is None:
@@ -324,7 +333,7 @@ def preview_change_impact(
     principal: CurrentUser,
 ) -> PartyChangeImpact:
     """What saving this change would flag, before anything is saved."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(Counterparty, counterparty_id)
     if record is None:
         raise NotFound(COUNTERPARTY_NOT_FOUND)
@@ -412,7 +421,7 @@ def merge(
     principal: CurrentUser,
 ) -> Ack:
     """Merges retain both prior identifiers as aliases."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     source = db.get(Counterparty, counterparty_id)
     target = db.get(Counterparty, payload.into_id)

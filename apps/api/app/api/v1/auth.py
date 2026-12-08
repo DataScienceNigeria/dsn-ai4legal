@@ -9,16 +9,26 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
-from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core import audit, mfa
 from app.core.config import settings
 from app.core.deps import AnonDb, CurrentUser, client_ip
 from app.core.errors import Conflict, Unauthenticated, ValidationFailed
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import (
+    ENROLMENT_MINUTES,
+    Principal,
+    create_access_token,
+    create_enrolment_token,
+    decode_enrolment_token,
+    hash_password,
+    verify_password,
+)
 from app.db.models.organisation import User
 from app.db.session import owner_session
 from app.schemas.common import Ack
@@ -26,10 +36,13 @@ from app.schemas.common import Ack
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+CODE_LIMIT = 32
+
+
 class LoginRequest(BaseModel):
     email: str
     password: str
-    code: str | None = None
+    code: str | None = Field(default=None, max_length=CODE_LIMIT)
     """The second factor, where the account has one enrolled."""
 
 
@@ -42,7 +55,7 @@ class MfaEnrolment(BaseModel):
 
 
 class MfaConfirm(BaseModel):
-    code: str
+    code: str = Field(max_length=CODE_LIMIT)
 
 
 class MfaStatus(BaseModel):
@@ -60,6 +73,17 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+    #: "session" for a working session. "mfa_enrolment" for the ten-minute
+    #: token that reaches only the sign-in enrolment endpoints.
+    scope: str = "session"
+
+
+class MfaCodeRequired(ValidationFailed):
+    code = "mfa_code_required"
+
+
+class SecondFactor(BaseModel):
+    code: str = Field(min_length=1, max_length=CODE_LIMIT)
 
 
 class MeResponse(BaseModel):
@@ -128,15 +152,19 @@ def _refuse_when_disabled() -> None:
         )
 
 
+def _last_counter(user: User) -> int | None:
+    """Replay protection, waived only for the shared development secret."""
+    return None if mfa.is_demo_secret(user.mfa_secret) else user.mfa_last_used_counter
+
+
 def _check_second_factor(
     db, user: User, code: str | None, request: Request
 ) -> bool:
     """Whether a second factor was actually presented and accepted.
 
-    Enforce the factor where the account has one. Signing in is never gated on
-    it, because someone who cannot yet enrol still has reading to do; the
-    privileged act is what the factor protects, and ``require_step_up`` is
-    where that is enforced.
+    Enforce the factor where the account has one. An account whose role
+    requires the factor and has none enrolled never reaches here at sign-in:
+    ``issue_token`` sends it to enrolment first.
     """
     if not mfa.enabled():
         # Turned off wholesale. An account that enrolled while it was on is
@@ -145,17 +173,15 @@ def _check_second_factor(
         return False
 
     if not user.mfa_enrolled:
-        # Not a refusal. Signing in is fine; the privileged act is what the
-        # factor protects, and require_step_up is where that is enforced.
         return False
 
     if not code:
-        raise ValidationFailed(
+        raise MfaCodeRequired(
             "This account requires a second factor.",
             {"code": "Enter the six-digit code from your authenticator."},
         )
 
-    counter = mfa.verify(user.mfa_secret or "", code, user.mfa_last_used_counter)
+    counter = mfa.verify(user.mfa_secret or "", code, _last_counter(user))
     if counter is None:
         if _consume_recovery_code(user, code):
             audit.record(
@@ -264,6 +290,9 @@ def issue_token(payload: LoginRequest, db: AnonDb, request: Request) -> TokenRes
             "or the legal operations team to have it reinstated."
         )
 
+    if _needs_enrolment(user):
+        return _enrolment_token(user, request)
+
     try:
         factor_presented = _check_second_factor(db, user, payload.code, request)
     except ValidationFailed:
@@ -271,8 +300,55 @@ def issue_token(payload: LoginRequest, db: AnonDb, request: Request) -> TokenRes
         # walked once the password was known. A missing code does not.
         if payload.code:
             _count_failure(user)
+        else:
+            audit.record_refusal(
+                action="mfa_required_at_sign_in",
+                object_type="app_user",
+                object_id=str(user.id),
+                actor_id=user.id,
+                actor_label=user.name,
+                ip_address=client_ip(request),
+                detail="Password accepted. The second factor was asked for.",
+            )
         raise
 
+    return _open_session(db, user, request, factor_presented)
+
+
+def _needs_enrolment(user: User) -> bool:
+    return (
+        mfa.enabled()
+        and mfa.is_required_for(list(user.roles or []))
+        and not user.mfa_enrolled
+    )
+
+
+def _enrolment_token(user: User, request: Request) -> TokenResponse:
+    """The password was right, and the role needs a factor the account lacks."""
+    session_id = uuid.uuid4().hex
+    audit.record_refusal(
+        action="mfa_enrolment_required_at_sign_in",
+        object_type="app_user",
+        object_id=str(user.id),
+        actor_id=user.id,
+        actor_label=user.name,
+        session_id=session_id,
+        ip_address=client_ip(request),
+        detail="Password accepted. An enrolment-only token was issued in place of a session.",
+    )
+    token = create_enrolment_token(
+        subject=user.subject,
+        user_id=str(user.id),
+        name=user.name,
+        email=user.work_email,
+        session_id=session_id,
+    )
+    return TokenResponse(
+        access_token=token, expires_in=ENROLMENT_MINUTES * 60, scope="mfa_enrolment"
+    )
+
+
+def _open_session(db, user: User, request: Request, factor_presented: bool) -> TokenResponse:
     session_id = uuid.uuid4().hex
     user.last_login = datetime.now(UTC)
     user.failed_login_count = 0
@@ -487,6 +563,10 @@ def enrol_mfa(
     ).scalar_one_or_none()
     if user is None:
         raise Unauthenticated("That account was not found.")
+    return _start_enrolment(db, user, request, restart)
+
+
+def _start_enrolment(db, user: User, request: Request, restart: bool) -> MfaEnrolment:
     _refuse_when_disabled()
     if user.mfa_enrolled:
         raise Conflict(
@@ -555,24 +635,30 @@ def confirm_mfa(
     payload: MfaConfirm, principal: CurrentUser, db: AnonDb, request: Request
 ) -> MfaStatus:
     """Prove the authenticator holds the secret, and the factor goes live."""
-    _refuse_when_disabled()
     user = db.execute(
         select(User).where(User.id == uuid.UUID(principal.user_id))
     ).scalar_one_or_none()
+    return _confirm_enrolment(db, user, payload.code, request)
+
+
+def _confirm_enrolment(db, user: User | None, code: str, request: Request) -> MfaStatus:
+    _refuse_when_disabled()
     if user is None or not user.mfa_secret:
         raise ValidationFailed(
             "There is no enrolment to confirm.",
             {"code": "Start enrolment before confirming it."},
         )
 
-    counter = mfa.verify(user.mfa_secret, payload.code, user.mfa_last_used_counter)
+    if user.mfa_enrolled:
+        raise Conflict("A second factor is already enrolled.")
+    counter = mfa.verify(user.mfa_secret, code, _last_counter(user))
     if counter is None:
         # Not Unauthenticated. The session is perfectly good; it is the six
         # digits that are wrong, and answering with a 401 told every client
         # that the caller had been signed out mid-enrolment.
         raise ValidationFailed(
             "That code was not accepted.",
-            {"code": _why_rejected(user, payload.code)},
+            {"code": _why_rejected(user, code)},
         )
 
     user.mfa_enrolled_at = datetime.now(UTC)
@@ -634,3 +720,111 @@ def remove_mfa(
         ip_address=client_ip(request),
     )
     return Ack(message="The second factor is removed from this account.")
+
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+def _enrolment_principal(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    if credentials is None:
+        raise Unauthenticated("Sign in again to set up two-step verification.")
+    return decode_enrolment_token(credentials.credentials)
+
+
+EnrolmentPrincipal = Annotated[Principal, Depends(_enrolment_principal)]
+
+
+def _enrolling_user(db, principal: Principal) -> User:
+    user = db.execute(
+        select(User).where(User.id == uuid.UUID(principal.user_id))
+    ).scalar_one_or_none()
+    if user is None or not user.active:
+        raise Unauthenticated("Sign in again to set up two-step verification.")
+    return user
+
+
+@router.post("/sign-in/mfa/enrol")
+def sign_in_enrol(
+    principal: EnrolmentPrincipal, db: AnonDb, request: Request, restart: bool = False
+) -> MfaEnrolment:
+    """Enrolment for an account the sign-in sent here, on its enrolment token."""
+    return _start_enrolment(db, _enrolling_user(db, principal), request, restart)
+
+
+@router.post("/sign-in/mfa/confirm")
+def sign_in_confirm(
+    payload: MfaConfirm, principal: EnrolmentPrincipal, db: AnonDb, request: Request
+) -> TokenResponse:
+    """The first code proves the authenticator, and the session opens with it."""
+    user = _enrolling_user(db, principal)
+    _confirm_enrolment(db, user, payload.code, request)
+    return _open_session(db, user, request, factor_presented=True)
+
+
+@router.post("/federated/second-factor")
+def federated_second_factor(
+    payload: SecondFactor,
+    db: AnonDb,
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> TokenResponse:
+    """A federated person whose provider showed no factor gives the local code.
+
+    Only for someone already enrolled here. The session that comes back is
+    signed by the platform and ends no later than the provider's token.
+    """
+    if settings.dsnlai_auth_mode != "oidc" or credentials is None:
+        raise Unauthenticated("Present the identity provider's token with the code.")
+    from app.core import oidc
+
+    federated = oidc.verify(credentials.credentials, require_factor=False)
+    user = db.execute(
+        select(User).where(User.subject == federated.subject)
+    ).scalar_one_or_none() or db.execute(
+        select(User).where(User.work_email == federated.email)
+    ).scalar_one_or_none()
+    if user is None or not user.active or not user.mfa_enrolled:
+        raise Unauthenticated(
+            "No authenticator is enrolled here for this account. Sign in again at "
+            "the identity provider and complete its second step."
+        )
+    if _locked(user):
+        raise Unauthenticated(LOCKED_OUT)
+    try:
+        _check_second_factor(db, user, payload.code, request)
+    except ValidationFailed:
+        _count_failure(user)
+        raise
+    user.failed_login_count = 0
+    audit.record(
+        db,
+        action="federated_second_factor_accepted",
+        object_type="app_user",
+        object_id=str(user.id),
+        actor_id=user.id,
+        actor_label=user.name,
+        session_id=federated.session_id,
+        ip_address=client_ip(request),
+    )
+    provider_expiry = datetime.fromtimestamp(federated.extra.get("expires_at") or 0, tz=UTC)
+    session_expiry = datetime.now(UTC) + timedelta(minutes=settings.dsnlai_access_token_minutes)
+    expires_at = min(provider_expiry, session_expiry)
+    token = create_access_token(
+        subject=user.subject,
+        user_id=str(user.id),
+        name=user.name,
+        email=user.work_email,
+        roles=list(user.roles or []),
+        entities=user.entity_codes,
+        session_id=federated.session_id or uuid.uuid4().hex,
+        authenticated_at=federated.authenticated_at,
+        mfa_satisfied=True,
+        expires_at=expires_at,
+        bridged=True,
+    )
+    return TokenResponse(
+        access_token=token,
+        expires_in=max(0, int((expires_at - datetime.now(UTC)).total_seconds())),
+    )

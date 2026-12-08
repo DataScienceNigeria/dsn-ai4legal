@@ -194,6 +194,7 @@ class CounterpartyOut(ApiModel):
     #: for it on every document instead.
     addresses: list[dict] = Field(default_factory=list)
     registered_address: str | None = None
+    record_class: str = "live"
     impact: PartyChangeImpact | None = None
 
 

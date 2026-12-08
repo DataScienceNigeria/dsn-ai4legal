@@ -26,14 +26,15 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.errors import NotFound
+from app.core.errors import Forbidden, NotFound
 from app.core.security import Principal
 from app.db.models.contract import Approval
 from app.db.models.organisation import User
 from app.domain.enums import ApprovalDecision, Role
 
 PORTAL_ROLES = frozenset({Role.REQUESTER.value, Role.CONSULTANT.value})
-LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
+STAFF_ROLES = (*LEGAL_ROLES, Role.ADMIN)
 
 SHARED_PREFIXES: tuple[str, ...] = ("/auth/", "/workspace/notifications")
 REQUESTER_PREFIXES: tuple[str, ...] = (*SHARED_PREFIXES, "/requests")
@@ -58,6 +59,9 @@ PORTAL_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/assessments/{assessment_id}"),
         ("PATCH", "/assessments/{assessment_id}/answers"),
         ("POST", "/assessments/{assessment_id}/submit"),
+        ("GET", "/requests/drafts/{request_type_code}"),
+        ("PUT", "/requests/drafts/{request_type_code}"),
+        ("DELETE", "/requests/drafts/{request_type_code}"),
     }
 )
 
@@ -69,13 +73,56 @@ CONSULTANT_ROUTES: frozenset[tuple[str, str]] = frozenset(
 )
 
 
+ADMIN_PREFIXES: tuple[str, ...] = (
+    *SHARED_PREFIXES,
+    "/ai/ask",
+    "/ai/conversations",
+    "/scim/",
+    "/webhooks/",
+    "/admin/",
+    "/capabilities/",
+    "/users",
+    "/organisations/",
+    "/deletions",
+    "/exports",
+)
+
+ADMIN_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/obligations/run-reminders"),
+        ("PUT", "/reports/kpi/{code}"),
+    }
+)
+
+ADMIN_NOT_LEGAL = (
+    "Administrators run the platform and do not take legal actions. "
+    "Ask the Legal team to do this."
+)
+
+
+def technical_only(principal: Principal) -> bool:
+    """An administrator with no role that carries legal or business authority."""
+    if not principal.is_admin or principal.has_role(*LEGAL_ROLES):
+        return False
+    return set(principal.roles) <= {Role.ADMIN.value, Role.AUDITOR.value}
+
+
+def admin_route_allowed(method: str, path: str) -> bool:
+    if method.upper() in ("GET", "HEAD", "OPTIONS"):
+        return True
+    path = path.removeprefix("/api/v1")
+    return _under(path, ADMIN_PREFIXES) or (method.upper(), path) in ADMIN_ROUTES
+
+
 def portal_only(principal: Principal) -> bool:
     """True for an account that holds no role beyond requester or consultant."""
     return bool(principal.roles) and set(principal.roles) <= PORTAL_ROLES
 
 
 def is_legal(principal: Principal) -> bool:
-    return principal.has_role(*LEGAL_ROLES)
+    """Whether the caller reads Legal's full view of a record. Administrators
+    read it in support of the platform; they act on none of it."""
+    return principal.has_role(*STAFF_ROLES)
 
 
 def _under(path: str, prefixes: Iterable[str]) -> bool:
@@ -104,10 +151,12 @@ def guard(principal: Principal, request: Request) -> Principal:
     A refusal reads as not found, the same answer a record outside the
     caller's reach gets, so it says nothing about what exists behind it.
     """
-    if not portal_only(principal):
-        return principal
     route = request.scope.get("route")
     path = getattr(route, "path", request.url.path)
+    if technical_only(principal) and not admin_route_allowed(request.method, path):
+        raise Forbidden(ADMIN_NOT_LEGAL)
+    if not portal_only(principal):
+        return principal
     if not portal_route_allowed(principal, request.method, path):
         raise NotFound("That was not found.")
     return principal

@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, File, Form, Header, Request, UploadFile
 from sqlalchemy import select
 
-from app.core import audit
+from app.core import access, audit
 from app.core.config import settings
 from app.core.deps import AnonDb, CurrentUser, Db
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
@@ -42,7 +44,6 @@ from app.schemas.matters import (
     AwaitingDecision,
     SignatureOut,
     SignatureRequestCreate,
-    WetInkExecution,
 )
 from app.schemas.portal import PortalAwaitingDecision, PortalDecision
 from app.services import approvals as service
@@ -50,12 +51,11 @@ from app.services import (
     counterparty_route,
     document_review,
     external_copy,
-    memory,
     notifications,
     party_details,
-    sequences,
     storage,
 )
+from app.services import execution as execution_service
 from app.services import signature as signature_service
 
 logger = logging.getLogger(__name__)
@@ -124,7 +124,7 @@ def open_approvals(
     principal: CurrentUser,
 ) -> list[ApprovalOut]:
     """Route a document for approval. Approval binds to its content hash."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     document = db.get(Document, payload.document_id)
@@ -481,7 +481,7 @@ def placement_session(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
     document there already belongs to, so this grants nothing that issuing the
     request did not.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(SignatureRequest, request_id)
     if record is None:
@@ -532,7 +532,7 @@ def decide(
     if approval.approver_id:
         named = db.get(User, approval.approver_id)
         is_delegate = bool(named and named.delegate_id == caller)
-    if not (is_named or is_delegate or principal.is_admin):
+    if not (is_named or is_delegate):
         raise Forbidden("This approval step is assigned to someone else.")
 
     # A requester confirming their own request is not exercising a legal
@@ -638,7 +638,7 @@ def request_signature(
     payload: SignatureRequestCreate, db: Db, principal: CurrentUser
 ) -> SignatureOut:
     """A signature request cannot be issued for an unapproved hash."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     principal.require_step_up("issue a signature request")
 
     document = db.get(Document, payload.document_id)
@@ -710,7 +710,7 @@ def request_signature(
 
 @router.post("/signature/requests/{request_id}/cancel")
 def cancel_signature(request_id: uuid.UUID, reason: str, db: Db, principal: CurrentUser) -> Ack:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     request = db.get(SignatureRequest, request_id)
     if request is None:
         raise NotFound("That signature request was not found.")
@@ -929,14 +929,7 @@ def _archive(db, request: SignatureRequest, certificate: dict) -> Contract:
 
     signed, completion = _fetch_signed(certificate)
     if signed:
-        # Under object lock, because this is the copy an argument is settled
-        # against. Written before the document is marked immutable: the
-        # immutability trigger refuses an update afterwards, which is the
-        # point of it.
-        key = f"executed/{matter.number}/{document.content_hash[:16]}.pdf"
-        storage.store.put_immutable(key, signed, "application/pdf")
-        document.storage_key = key
-        certificate = {**certificate, "stored_key": key, "stored_bytes": len(signed)}
+        certificate = {**certificate, "stored_bytes": len(signed)}
     else:
         logger.warning(
             "No signed copy was stored for %s. The record says executed and the "
@@ -949,135 +942,157 @@ def _archive(db, request: SignatureRequest, certificate: dict) -> Contract:
         storage.store.put_immutable(key, completion, "application/pdf")
         certificate = {**certificate, "certificate_key": key}
 
-    document.document_type = DocumentType.EXECUTED.value
-    document.immutable = True
+    signing_date = None
+    raw_completed = certificate.get("completed_at")
+    if raw_completed:
+        try:
+            signing_date = datetime.fromisoformat(str(raw_completed).replace("Z", "+00:00")).date()
+        except ValueError:
+            signing_date = None
+    signers = request.signers or []
+    names = [s.get("name") for s in signers if isinstance(s, dict) and s.get("name")]
 
-    reference, sequence = sequences.new_contract_reference(db, matter.entity)
-    agreement_type = "unknown"
-    if matter.request_type_id:
-        from app.db.models.intake import RequestType
-
-        record = db.get(RequestType, matter.request_type_id)
-        if record:
-            agreement_type = record.agreement_type
-
-    contract = Contract(
-        reference=reference,
-        matter_id=matter.id,
-        entity=matter.entity,
-        counterparty_id=matter.counterparty_id,
-        agreement_type=agreement_type,
-        effective_date=datetime.now(UTC).date(),
-        value_amount=matter.value_amount,
-        value_currency=matter.value_currency,
-        signature_status="executed",
-        executed_document_id=document.id,
-        executed_at=datetime.now(UTC),
-        content_hash=document.content_hash,
-        signature_certificate=certificate,
-        authoritative=True,
-    )
-    party_details.take_snapshot(db, contract, document, request.signers)
-    db.add(contract)
-    db.flush()
-
-    # Memory is written by the work that produces it. An agreement executed
-    # this morning has to be answerable this afternoon; indexing on a schedule
-    # would leave a window where the platform holds an answer it will not give.
-    memory.index_contract(
+    contract = execution_service.create_executed_record(
         db,
-        contract,
         matter=matter,
-        counterparty=db.get(Counterparty, matter.counterparty_id)
-        if matter.counterparty_id
-        else None,
+        approved_document=document,
+        executed_file=signed,
+        executed_filename="signed.pdf",
+        executed_mime="application/pdf",
+        signing_date=signing_date or datetime.now(UTC).date(),
+        signatories=names,
+        recorded_by=None,
+        source="signature_service",
+        certificate=certificate,
     )
-    memory.index_contract_clauses(db, contract, document, matter=matter)
-
-    matter.status = MatterState.EXECUTED.value
-    # What is actually true. It used to say "Confirm the proposed obligations"
-    # while nothing had proposed any: extraction is a separate, substantive AI
-    # call that a person asks for, so the executed contract arrives with none
-    # and the matter pointed at a step that did not exist.
-    matter.next_action = "Extract the obligations from the executed contract"
-
-    audit.record(
-        db,
-        action="agreement_executed",
-        object_type="contract",
-        object_id=reference,
-        actor_label="signature service",
-        entity=matter.entity,
-        after_state={"hash": document.content_hash, "matter": matter.number},
-    )
+    request.contract_id = contract.id
     return contract
 
 
-@router.post("/matters/{matter_id}/execute-wet-ink")
-def wet_ink(matter_id: uuid.UUID, payload: WetInkExecution, db: Db, principal: CurrentUser) -> Ack:
-    """A manual fallback for execution outside the platform.
+def _read_signed_file(signed_file) -> tuple[bytes, str, str]:
+    if signed_file is None:
+        return b"", "signed.pdf", "application/pdf"
+    if isinstance(signed_file, bytes):
+        return signed_file, "signed.pdf", "application/pdf"
+    filename = getattr(signed_file, "filename", None) or "signed.pdf"
+    content_type = getattr(signed_file, "content_type", None) or "application/pdf"
+    raw = getattr(signed_file, "file", signed_file)
+    try:
+        raw.seek(0)
+    except Exception:
+        pass
+    data = raw.read()
+    if isinstance(data, str):
+        data = data.encode()
+    return data or b"", filename, content_type
 
-    Metadata completeness rules still apply.
-    """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+
+@router.post("/matters/{matter_id}/execute-wet-ink")
+def wet_ink(
+    matter_id: uuid.UUID,
+    db: Db,
+    principal: CurrentUser,
+    approved_document_id: Annotated[uuid.UUID | None, Form()] = None,
+    signed_file: Annotated[UploadFile | None, File()] = None,
+    signature_date: Annotated[date | None, Form()] = None,
+    signatories: Annotated[str | None, Form()] = None,
+    reason: Annotated[str | None, Form()] = None,
+):
+    """Record an execution signed outside the platform."""
+    matter = db.get(Matter, matter_id)
+    if matter is None:
+        raise NotFound("That matter was not found.")
+    if not principal.in_entity(matter.entity):
+        raise NotFound("That matter was not found.")
+    access.ensure_matter(db, principal, matter, "That matter was not found.")
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     principal.require_step_up("record a wet-ink execution")
 
-    matter = db.get(Matter, matter_id)
-    document = db.get(Document, payload.document_id)
-    if matter is None or document is None or document.matter_id != matter.id:
+    document = db.get(Document, approved_document_id) if approved_document_id else None
+    if document is None or document.matter_id != matter.id:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "recorded as executed", "record that instead")
     party_details.refuse_if_flagged(document, "record an execution")
-    if not payload.signatories:
-        raise Refused(
-            "This execution cannot be recorded.",
-            ["At least one signatory must be named."],
-        )
+    if document.document_type == DocumentType.EXECUTED.value:
+        raise Conflict("That document has already been recorded as executed.")
 
-    document.document_type = DocumentType.EXECUTED.value
-    document.immutable = True
-
-    reference, _ = sequences.new_contract_reference(db, matter.entity)
-    wet_ink = Contract(
-        reference=reference,
-        matter_id=matter.id,
-        entity=matter.entity,
-        counterparty_id=matter.counterparty_id,
-        agreement_type="unknown",
-        effective_date=payload.signature_date,
-        value_amount=matter.value_amount,
-        value_currency=matter.value_currency,
-        signature_status="executed",
-        executed_document_id=document.id,
-        executed_at=datetime.now(UTC),
-        content_hash=document.content_hash,
-        executed_outside_platform=True,
-        execution_reason=payload.reason,
-        authoritative=True,
-        signature_certificate={"signatories": payload.signatories},
+    approvals = list(
+        db.execute(select(Approval).where(Approval.matter_id == matter.id)).scalars()
     )
-    party_details.take_snapshot(db, wet_ink, document)
-    db.add(wet_ink)
-    db.flush()
-    memory.index_contract(
+    service.assert_signable(approvals, document.content_hash)
+
+    errors: dict[str, str] = {}
+    data, filename, content_type = _read_signed_file(signed_file)
+    if not data:
+        errors["signed_file"] = "Upload the signed file."
+    else:
+        sniffed = storage.sniff(data)
+        allowed = {
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+        if sniffed not in allowed:
+            errors["signed_file"] = "The signed file must be a PDF or Word document."
+        elif len(data) > settings.dsnlai_max_upload_mb * 1024 * 1024:
+            errors["signed_file"] = (
+                f"The file is larger than the {settings.dsnlai_max_upload_mb} MB limit."
+            )
+        else:
+            clean, scan_detail = storage.scan_upload(data)
+            if not clean:
+                audit.record_refusal(
+                    action="upload_quarantined",
+                    object_type="matter",
+                    object_id=matter.number,
+                    actor_id=principal.user_id,
+                    actor_label=principal.name,
+                    entity=matter.entity,
+                    detail=scan_detail,
+                )
+                errors["signed_file"] = scan_detail
+            content_type = sniffed
+
+    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+    if signature_date is None:
+        errors["signature_date"] = "Give the signature date."
+    elif signature_date > today:
+        errors["signature_date"] = "The signature date cannot be in the future."
+    elif matter.created_at is not None and signature_date < matter.created_at.date():
+        errors["signature_date"] = "The signature date cannot be before the matter was opened."
+
+    if isinstance(signatories, list):
+        names = [str(item).strip() for item in signatories]
+    else:
+        names = [line.strip() for line in (signatories or "").splitlines() if line.strip()]
+    if not (1 <= len(names) <= 20):
+        errors["signatories"] = "Name between 1 and 20 signatories, one per line."
+    elif any(not (2 <= len(name) <= 200) for name in names):
+        errors["signatories"] = "Each signatory name must be between 2 and 200 characters."
+
+    clean_reason = (reason or "").strip()
+    if not (10 <= len(clean_reason) <= 2000):
+        errors["reason"] = "Give a reason between 10 and 2000 characters."
+
+    if errors:
+        raise ValidationFailed("This wet-ink execution cannot be recorded.", errors)
+
+    contract = execution_service.create_executed_record(
         db,
-        wet_ink,
         matter=matter,
-        counterparty=db.get(Counterparty, matter.counterparty_id)
-        if matter.counterparty_id
-        else None,
+        approved_document=document,
+        executed_file=data,
+        executed_filename=filename,
+        executed_mime=content_type,
+        signing_date=signature_date,
+        signatories=names,
+        recorded_by=principal,
+        source="wet_ink",
+        certificate={"signatories": names},
     )
-    memory.index_contract_clauses(db, wet_ink, document, matter=matter)
-    matter.status = MatterState.EXECUTED.value
+    contract.executed_outside_platform = True
+    contract.execution_reason = clean_reason
+    db.flush()
 
-    audit.record(
-        db,
-        action="agreement_executed_outside_platform",
-        object_type="contract",
-        object_id=reference,
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-        entity=matter.entity,
-        after_state={"reason": payload.reason, "signatories": payload.signatories},
-    )
-    return Ack(message=f"Execution recorded as {reference}.")
+    from app.api.v1.contracts import _decorate
+
+    return _decorate(db, contract)

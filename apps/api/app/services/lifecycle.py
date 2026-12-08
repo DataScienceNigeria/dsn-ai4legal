@@ -537,6 +537,13 @@ def progress(rows: list[ContractClosureItem]) -> tuple[int, int]:
 
 
 def close(contract: Contract, status: str, note: str | None) -> None:
+    if status not in lifecycle.CONTRACT_STATUSES:
+        from app.core.errors import ValidationFailed
+
+        raise ValidationFailed(
+            "That contract status cannot be used.",
+            {"status": "Choose a valid contract status."},
+        )
     contract.status = status
     contract.closed_at = datetime.now(UTC)
     contract.closure_note = note

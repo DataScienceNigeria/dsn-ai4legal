@@ -86,20 +86,20 @@ class Principal:
         changes all need a fresh authentication (LOP-M15-US-02).
 
         Where the role carries a second-factor requirement, fresh means the
-        factor as well as the password. Signing in is not gated on the factor,
-        because someone who cannot yet enrol still has read work to do; the
-        privileged act is what the factor protects.
+        factor as well as the password. Those roles also show the factor at
+        sign-in, so their sessions normally arrive here already satisfied.
 
-        A session that proved the second factor, at sign-in or at a step-up,
-        has done everything a step-up would ask for, so it is not asked again
-        for the life of the token. Only a password-only session is held to
-        the window.
+        A session that proved the second factor to this platform, at sign-in
+        or at a step-up, has done everything a step-up would ask for, so it is
+        not asked again for the life of the token. A federated session whose
+        provider reported the factor counts only inside the window, because
+        the provider's token can outlive the moment the factor was shown.
         """
-        if self.mfa_satisfied:
-            return
-
         window = timedelta(minutes=settings.dsnlai_step_up_window_minutes)
-        if datetime.now(UTC) - self.authenticated_at > window:
+        fresh = datetime.now(UTC) - self.authenticated_at <= window
+        if self.mfa_satisfied and (fresh or not self.extra.get("federated")):
+            return
+        if not fresh:
             raise StepUpRequired(action)
 
         from app.core import mfa
@@ -119,6 +119,8 @@ def create_access_token(
     session_id: str,
     authenticated_at: datetime | None = None,
     mfa_satisfied: bool = False,
+    expires_at: datetime | None = None,
+    bridged: bool = False,
 ) -> str:
     now = datetime.now(UTC)
     auth_time = authenticated_at or now
@@ -133,14 +135,51 @@ def create_access_token(
         "auth_time": int(auth_time.timestamp()),
         "mfa": mfa_satisfied,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=settings.dsnlai_access_token_minutes)).timestamp()),
+        "exp": int(
+            (expires_at or now + timedelta(minutes=settings.dsnlai_access_token_minutes))
+            .timestamp()
+        ),
+        "aud": settings.dsnlai_oidc_audience,
+    }
+    if bridged:
+        claims["bridged"] = True
+    return jwt.encode(claims, settings.dsnlai_secret_key, algorithm=ALGORITHM)
+
+
+ENROLMENT_SCOPE = "mfa_enrolment"
+ENROLMENT_MINUTES = 10
+
+
+class MfaEnrolmentRequired(Unauthenticated):
+    code = "mfa_enrolment_required"
+
+
+def create_enrolment_token(
+    *, subject: str, user_id: str, name: str, email: str, session_id: str
+) -> str:
+    """A ten-minute token that reaches only the sign-in enrolment endpoints.
+
+    Issued in place of a session when a role requires the second factor and
+    the account has not enrolled one. It proves the password and nothing more.
+    """
+    now = datetime.now(UTC)
+    claims = {
+        "sub": subject,
+        "uid": user_id,
+        "name": name,
+        "email": email,
+        "sid": session_id,
+        "scope": ENROLMENT_SCOPE,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=ENROLMENT_MINUTES)).timestamp()),
         "aud": settings.dsnlai_oidc_audience,
     }
     return jwt.encode(claims, settings.dsnlai_secret_key, algorithm=ALGORITHM)
 
-def decode_token(token: str) -> Principal:
+
+def _claims(token: str) -> dict[str, Any]:
     try:
-        claims = jwt.decode(
+        return jwt.decode(
             token,
             settings.dsnlai_secret_key,
             algorithms=[ALGORITHM],
@@ -148,6 +187,30 @@ def decode_token(token: str) -> Principal:
         )
     except jwt.PyJWTError as exc:
         raise Unauthenticated("The session token is not valid.") from exc
+
+
+def decode_enrolment_token(token: str) -> Principal:
+    claims = _claims(token)
+    if claims.get("scope") != ENROLMENT_SCOPE:
+        raise Unauthenticated("This endpoint takes only the enrolment token issued at sign-in.")
+    return Principal(
+        user_id=claims.get("uid", ""),
+        subject=claims.get("sub", ""),
+        name=claims.get("name", ""),
+        email=claims.get("email", ""),
+        roles=[],
+        entities=[],
+        authenticated_at=datetime.fromtimestamp(claims.get("iat", 0), tz=UTC),
+        session_id=claims.get("sid", ""),
+    )
+
+def decode_token(token: str) -> Principal:
+    claims = _claims(token)
+    if claims.get("scope") == ENROLMENT_SCOPE:
+        raise MfaEnrolmentRequired(
+            "Your role requires two-step verification. Finish setting up an "
+            "authenticator on the sign-in page before you continue."
+        )
 
     return Principal(
         user_id=claims.get("uid", ""),
@@ -158,7 +221,7 @@ def decode_token(token: str) -> Principal:
         entities=list(claims.get("entities", [])),
         authenticated_at=datetime.fromtimestamp(claims.get("auth_time", 0), tz=UTC),
         session_id=claims.get("sid", ""),
-        extra={"mfa": bool(claims.get("mfa"))},
+        extra={"mfa": bool(claims.get("mfa")), "bridged": bool(claims.get("bridged"))},
     )
 
 def sign_webhook(payload: bytes, secret: str | None = None) -> str:

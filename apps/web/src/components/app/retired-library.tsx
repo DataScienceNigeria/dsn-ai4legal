@@ -29,6 +29,7 @@ const COLS = "6.5rem minmax(0,1fr) minmax(0,1.2fr) 10rem 7rem";
 export function RetiredLibrary() {
   const { has } = useRoles();
   const allowed = has("head_of_legal", "admin");
+  const canRestore = has("head_of_legal");
   const rows = useApi<RetiredRow[]>(allowed ? "/library/retired" : null);
   const [kind, setKind] = React.useState("all");
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -75,7 +76,7 @@ export function RetiredLibrary() {
           isEmpty={!listed.length}
           emptyTitle={kind === "all" ? "Nothing has been retired" : `No retired ${KINDS.find((k) => k.id === kind)?.label.toLowerCase()}`}
         >
-          <div className="table-scroll">
+          <div role="table" className="table-scroll">
             <div className="min-w-[50rem]">
               <Row cols={COLS} head>
                 <div>Type</div>
@@ -98,9 +99,13 @@ export function RetiredLibrary() {
                     <div className="text-muted-foreground">{row.retired_by ?? "Unknown"}</div>
                   </div>
                   <div className="flex justify-end">
-                    <Button size="sm" disabled={restore.busy} onClick={() => void restore.run(row)}>
-                      Restore
-                    </Button>
+                    {canRestore ? (
+                      <Button size="sm" disabled={restore.busy} onClick={() => void restore.run(row)}>
+                        Restore
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Head of Legal restores</span>
+                    )}
                   </div>
                 </Row>
               ))}

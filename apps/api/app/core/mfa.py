@@ -56,6 +56,11 @@ def code_at(secret: str, when: float | None = None) -> str:
     return _counter_code(secret, int((when or time.time()) // PERIOD))
 
 
+def current_code(secret: str) -> str:
+    """The code an authenticator holding this secret shows now."""
+    return code_at(secret.strip().replace(" ", ""))
+
+
 def verify(secret: str, code: str, last_counter: int | None = None) -> int | None:
     """Return the counter the code matched, or None.
 
@@ -108,6 +113,23 @@ def provisioning_uri(secret: str, email: str) -> str:
 def enabled() -> bool:
     """Whether the second factor is in force at all."""
     return settings.dsnlai_mfa_enabled
+
+
+def demo_secret() -> str:
+    """The shared development secret, or empty wherever it must not apply."""
+    if settings.dsnlai_env == "production":
+        return ""
+    return settings.dsnlai_demo_totp_secret.strip().replace(" ", "").upper()
+
+
+def is_demo_secret(secret: str | None) -> bool:
+    """Whether an account holds the shared development secret.
+
+    Such an account skips replay protection, so browser scripts can sign the
+    same demo user in twice inside one thirty-second step. Never in production.
+    """
+    demo = demo_secret()
+    return bool(demo and secret) and hmac.compare_digest(demo, (secret or "").upper())
 
 
 def required_roles() -> set[str]:

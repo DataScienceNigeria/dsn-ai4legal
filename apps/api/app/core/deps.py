@@ -64,6 +64,7 @@ def _local_account(principal: Principal) -> Principal:
 def _remembered(principal: Principal) -> Principal:
     """Put the session on the request context, for the audit to pick up."""
     context.attach_session(principal.session_id)
+    context.attach_entities(principal.entities)
     return principal
 
 
@@ -206,11 +207,11 @@ def client_ip(request: Request) -> str | None:
     return hops[0] if hops else peer
 
 def require_legal(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     return principal
 
 def require_counsel(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     return principal
 
 def require_admin(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:

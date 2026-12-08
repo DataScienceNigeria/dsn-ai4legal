@@ -387,6 +387,14 @@ QUESTIONS: list[dict] = [
         show_when=[_when("existing_counterparty", NOT_LISTED["value"])],
     ),
     _q(
+        "worked_before",
+        "Has DSN or EqualyzAI worked with this counterparty before?",
+        "choice",
+        "counterparty",
+        options=YES_NO_UNKNOWN,
+        show_when=[_when("existing_counterparty", NOT_LISTED["value"])],
+    ),
+    _q(
         "counterparty_kind",
         "Is the counterparty an individual or an organisation?",
         "choice",
@@ -404,14 +412,6 @@ QUESTIONS: list[dict] = [
         show_when=[_when("counterparty_kind", "organisation")],
         unavailable=NOT_AVAILABLE,
         help_text="RC number or the equivalent where they are registered.",
-    ),
-    _q(
-        "worked_before",
-        "Has DSN or EqualyzAI worked with this counterparty before?",
-        "choice",
-        "counterparty",
-        options=YES_NO_UNKNOWN,
-        show_when=[_when("existing_counterparty", NOT_LISTED["value"])],
     ),
     _q(
         "registered_address",
@@ -630,18 +630,18 @@ QUESTIONS: list[dict] = [
         show_when=[_when("payment_method", *PAID)],
     ),
     _q(
-        "completion_confirmer",
-        "Who is responsible for confirming that the work has been completed?",
-        "text",
-        "commercial",
-    ),
-    _q(
         "finance_budget",
         "Has Finance confirmed the budget?",
         "choice",
         "commercial",
         options=[*YES_NO, {"value": "not_yet", "label": "Not yet"}],
         show_when=[_when("payment_method", *PAID)],
+    ),
+    _q(
+        "completion_confirmer",
+        "Who is responsible for confirming that the work has been completed?",
+        "text",
+        "commercial",
     ),
     _q(
         "purchase_order",

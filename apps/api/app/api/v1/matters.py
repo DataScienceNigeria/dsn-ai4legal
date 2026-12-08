@@ -157,19 +157,26 @@ def triage_queue(
     principal: CurrentUser,
     entity: WorkingEntity,
     _: Any = None,
+    record_class: str | None = Query(default=None),
 ) -> list[dict]:
     """New requests, sorted by declared deadline then derived urgency."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
 
+    stmt = select(RequestRecord).where(
+        RequestRecord.entity == entity,
+        RequestRecord.status.in_(
+            [MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value]
+        ),
+    )
+    if record_class:
+        stmt = stmt.where(
+            RequestRecord.record_class.in_(
+                [c.strip() for c in record_class.split(",") if c.strip()]
+            )
+        )
     records = list(
         db.execute(
-            select(RequestRecord)
-            .where(
-                RequestRecord.entity == entity,
-                RequestRecord.status.in_(
-                    [MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value]
-                ),
-            )
+            stmt
             .order_by(
                 RequestRecord.urgent.desc(),
                 RequestRecord.required_date.asc().nulls_last(),
@@ -450,13 +457,29 @@ def accept_request(
         )
 
     if payload.restricted:
-        principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+        principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     owner_id = payload.owner_id or record.suggested_owner_id
     if owner_id is not None:
         owner_id = _legal_owner(db, owner_id, record.entity).id
 
     proposal, confirmed, link, problems = classifying.confirm(db, record, payload)
+    from app.db.models.library import Template
+    from app.services.record_class import guard_usable_on_matter
+
+    template = (
+        db.get(Template, uuid.UUID(confirmed["template_id"]))
+        if confirmed.get("template_id")
+        else None
+    )
+    for field, item, label in (
+        ("counterparty_id", counterparty, getattr(counterparty, "legal_name", "")),
+        ("template_id", template, getattr(template, "name", "")),
+    ):
+        try:
+            guard_usable_on_matter(record, item, field=field, name=label)
+        except ValidationFailed as refused:
+            problems.update(refused.field_errors)
     paper = counterparty_route.is_paper_request(record)
     proposed_playbook = playbook = playbook_reason = None
     if paper and "agreement_type" not in problems:
@@ -520,6 +543,9 @@ def accept_request(
         review_playbook_id=playbook.id if playbook else None,
         playbook_change_reason=playbook_reason if playbook != proposed_playbook else None,
     )
+    from app.services.record_class import inherit_record_class
+
+    inherit_record_class(matter, record)
     db.add(matter)
     db.flush()
 
@@ -738,6 +764,7 @@ def list_matters(
     status: str | None = Query(default=None),
     tier: str | None = Query(default=None),
     stage: str | None = Query(default=None),
+    record_class: str | None = Query(default=None),
     limit: int = Query(default=100, le=500),
 ) -> list[MatterListItem]:
     """Row-level security already scopes this to the caller's entities and
@@ -760,6 +787,10 @@ def list_matters(
         stmt = stmt.where(Matter.status == status)
     if tier:
         stmt = stmt.where(Matter.risk_tier == tier)
+    if record_class:
+        stmt = stmt.where(
+            Matter.record_class.in_([c.strip() for c in record_class.split(",") if c.strip()])
+        )
     stmt = stmt.order_by(Matter.created_at.desc()).limit(limit)
 
     return [_decorate(db, matter) for matter in db.execute(stmt).scalars()]
@@ -816,7 +847,7 @@ def matter_request(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> Requ
 def update_matter(
     matter_id: uuid.UUID, payload: MatterUpdate, db: Db, principal: CurrentUser
 ) -> MatterOut:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -876,7 +907,7 @@ def update_matter(
 def transition_matter(
     matter_id: uuid.UUID, payload: TransitionRequest, db: Db, principal: CurrentUser
 ) -> MatterOut:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -1043,7 +1074,7 @@ def link_counterparty(
     than a per-entity record, so there is no entity to check it against. What
     is separated is the matter, not the company it is with.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -1051,6 +1082,11 @@ def link_counterparty(
     counterparty = db.get(Counterparty, payload.counterparty_id)
     if counterparty is None:
         raise NotFound("That counterparty was not found.")
+    from app.services.record_class import guard_usable_on_matter
+
+    guard_usable_on_matter(
+        matter, counterparty, field="counterparty_id", name=counterparty.legal_name
+    )
 
     previous = matter.counterparty_id
     if previous == counterparty.id:
@@ -1088,7 +1124,7 @@ def reassign(
 ) -> MatterOut:
     """Reassignment records both owners, the reason and the time, and retains
     the full history on the matter (LOP-M02-US-07)."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -1155,7 +1191,7 @@ def set_restricted(
     matter_id: uuid.UUID, payload: RestrictRequest, db: Db, principal: CurrentUser
 ) -> Ack:
     """A matter can be marked restricted by legal staff or above."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     principal.require_step_up("change the restriction on a matter")
 
     matter = db.get(Matter, matter_id)
@@ -1207,7 +1243,7 @@ def set_restricted(
 def override_tier(
     matter_id: uuid.UUID, payload: TierOverride, db: Db, principal: CurrentUser
 ) -> MatterOut:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
@@ -1241,7 +1277,7 @@ def override_tier(
 
 @router.post("/matters/{matter_id}/links", status_code=201)
 def link_matter(matter_id: uuid.UUID, payload: LinkRequest, db: Db, principal: CurrentUser) -> Ack:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     target = db.get(Matter, payload.linked_matter_id)
     if matter is None or target is None:

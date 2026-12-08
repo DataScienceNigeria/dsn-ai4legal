@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, EntityScoped, Timestamped, UUIDPrimaryKey
-from app.domain.enums import DataClass, DocumentSide, DocumentType
+from app.domain.enums import DataClass, DocumentSide, DocumentType, RecordClass
 
 
 class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
@@ -76,6 +76,10 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
     )
     sent_how: Mapped[str | None] = mapped_column(String(16))
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
+    )
+    playbook_version_ref: Mapped[str | None] = mapped_column(String(64))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""

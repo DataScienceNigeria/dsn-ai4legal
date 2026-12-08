@@ -111,7 +111,7 @@ def decide_proposal(
 ) -> ObligationOut:
     """Legal confirms, edits or rejects a proposal, and confirmation creates a
     tracked task (LOP-M08-US-02)."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     obligation = db.get(Obligation, obligation_id)
     if obligation is None:
@@ -169,7 +169,7 @@ def complete(
     if obligation.contract is not None:
         owners.add(obligation.contract.contract_owner_id)
     is_owner = uuid.UUID(principal.user_id) in owners
-    if not (is_owner or principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)):
+    if not (is_owner or principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)):
         raise Forbidden("Only Legal or the owner of this obligation can mark it complete.")
 
     evidence = payload.evidence_reference or obligation.evidence_reference
@@ -205,7 +205,7 @@ def complete(
                     lead_time_days=obligation.lead_time_days,
                     evidence_required=obligation.evidence_required,
                     escalation_rule=obligation.escalation_rule,
-                    status=ObligationStatus.OPEN.value,
+                    status=ObligationStatus.PROPOSED.value,
                 )
             )
 
@@ -352,7 +352,7 @@ def add_compliance_item(
     deadline that passes with everyone assuming it was somebody else's. It is
     also where the reminder will be addressed when there is one to send.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     if payload.recurrence not in service.RECURRENCES:
         raise ValidationFailed(
@@ -411,7 +411,7 @@ def complete_compliance(
     principal: CurrentUser,
 ) -> ComplianceItem:
     """Completion requires filing evidence where configured."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     item = db.get(ComplianceItem, item_id)
     if item is None:
         raise NotFound(COMPLIANCE_NOT_FOUND)
@@ -465,7 +465,7 @@ def create_renewal_task(
     carries the four decisions that are actually available, so the owner records
     a choice rather than letting the window pass by default.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     contract = db.get(Contract, contract_id)
     if contract is None:
@@ -505,7 +505,7 @@ def create_renewal_task(
         lead_time_days=lead_time_days,
         evidence_required=False,
         decision_options=RENEWAL_OPTIONS,
-        status=ObligationStatus.OPEN.value,
+        status=ObligationStatus.PROPOSED.value,
     )
     db.add(obligation)
     db.flush()
@@ -537,7 +537,7 @@ def record_renewal_decision(
     reason: str | None = None,
 ) -> ObligationOut:
     """Record renew, renegotiate, terminate or allow to lapse."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     obligation = db.get(Obligation, obligation_id)
     if obligation is None:
@@ -582,7 +582,7 @@ def version_requirement(
     leaves the old one in place, so historical compliance is assessed against
     the rule that applied at the time rather than the rule that applies now.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN, Role.COUNSEL)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL)
 
     current = db.get(ComplianceItem, item_id)
     if current is None:

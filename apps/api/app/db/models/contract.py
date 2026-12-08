@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, EntityScoped, Timestamped, UUIDPrimaryKey
 from app.domain import lifecycle
-from app.domain.enums import ApprovalDecision, ObligationStatus
+from app.domain.enums import ApprovalDecision, ObligationStatus, RecordClass
 
 if TYPE_CHECKING:
     from app.db.models.counterparty import Counterparty
@@ -107,6 +107,27 @@ class Contract(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     closure_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closure_note: Mapped[str | None] = mapped_column(Text)
+    agreement_subtype: Mapped[str | None] = mapped_column(String(128))
+    signing_date: Mapped[date | None] = mapped_column(Date)
+    start_date: Mapped[date | None] = mapped_column(Date)
+    renewal_date: Mapped[date | None] = mapped_column(Date)
+    recorded_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    verified_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verification: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    approved_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("document.id", ondelete="SET NULL")
+    )
+    template_version_ref: Mapped[str | None] = mapped_column(String(64))
+    clause_versions: Mapped[list | None] = mapped_column(JSONB)
+    playbook_version_ref: Mapped[str | None] = mapped_column(String(64))
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
+    )
     party_snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     """The counterparty's details fixed at execution, so a later register edit
     never changes who the signed agreement says the other party was."""

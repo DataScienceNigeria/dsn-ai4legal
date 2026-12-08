@@ -63,6 +63,7 @@ export type Matter = {
   value_currency?: string;
   permitted_transitions?: string[];
   created_at?: string;
+  record_class?: string;
 };
 
 export type TriageRow = {
@@ -531,6 +532,10 @@ export type Contract = {
   open_issue_count: number;
   open_change_count: number;
   party_snapshot: PartySnapshot | null;
+  record_class?: string;
+  template_version_ref?: string | null;
+  clause_versions?: string[];
+  playbook_version_ref?: string | null;
 };
 
 export type Fallback = {
@@ -559,6 +564,16 @@ export type ClauseVersion = {
   change_summary?: string | null;
   proposed_by_id?: string | null;
   closed_reason?: string | null;
+  submitted_by_id?: string | null;
+  submitted_at?: string | null;
+  reviewed_by_id?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  published_by_id?: string | null;
+  published_at?: string | null;
+  suspended_by_id?: string | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
 };
 
 export type ClauseVariant = {
@@ -606,6 +621,30 @@ export type Playbook = {
   active: boolean;
   required_clauses: RequiredClause[];
   drafts?: number;
+  owner_id?: string | null;
+  source?: string | null;
+  review_date?: string | null;
+  status?: string;
+  current_version_id?: string | null;
+  current_version?: PlaybookVersion | null;
+  versions?: PlaybookVersion[];
+};
+
+export type PlaybookVersion = {
+  id: string;
+  version: number;
+  reference?: string;
+  status: string;
+  snapshot: Record<string, unknown>;
+  owner_id?: string | null;
+  source?: string | null;
+  review_date?: string | null;
+  reviewed_by_id?: string | null;
+  reviewed_at?: string | null;
+  published_by_id?: string | null;
+  published_at?: string | null;
+  submitted_by_id?: string | null;
+  submitted_at?: string | null;
 };
 
 export type WorkbookIssue = {
@@ -661,6 +700,16 @@ export type TemplateVersion = {
   import_id?: string | null;
   proposed_by_id?: string | null;
   closed_reason?: string | null;
+  submitted_by_id?: string | null;
+  submitted_at?: string | null;
+  reviewed_by_id?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  published_by_id?: string | null;
+  published_at?: string | null;
+  suspended_by_id?: string | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
 };
 
 export type Template = {
@@ -674,6 +723,7 @@ export type Template = {
   jurisdiction: string;
   current: TemplateVersion | null;
   versions: TemplateVersion[];
+  record_class?: string;
 };
 
 export type ExtractedValue = {
@@ -1020,6 +1070,7 @@ export type CounterpartyRow = {
   risk_class: string;
   negotiation_notes: string | null;
   registered_address: string | null;
+  record_class?: string;
 };
 
 export type VendorRow = {

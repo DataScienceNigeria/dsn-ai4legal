@@ -6,6 +6,7 @@ import * as React from "react";
 import { CounterpartyMatch } from "@/components/app/counterparty-match";
 import { Rename } from "@/components/app/rename";
 import { RequestPanel } from "@/components/app/request-panel";
+import { ADMIN_NOT_LEGAL, useRoles } from "@/components/app/session";
 import { TermsPanel } from "@/components/app/terms-panel";
 import {
   type ClassificationDraft,
@@ -142,6 +143,7 @@ function OutcomeDialog({
 export default function TriageDetail() {
   const { requestId } = useRouteParams<{ requestId: string }>();
   const router = useRouter();
+  const { technicalOnly } = useRoles();
 
   const proposal = useApi<TriageProposal>(`/triage/${requestId}`);
   const users = useApi<UserRow[]>("/users");
@@ -254,7 +256,7 @@ export default function TriageDetail() {
             <Button
               variant="primary"
               onClick={submit}
-              disabled={accept.busy || (tierChanged && !reason.trim())} loading={accept.busy}
+              disabled={technicalOnly || accept.busy || (tierChanged && !reason.trim())} loading={accept.busy}
             >
               {accept.busy ? "Creating" : "Accept and create matter"}
             </Button>
@@ -460,6 +462,7 @@ export default function TriageDetail() {
       </Notice>
 
       <div className="flex flex-wrap items-center justify-end gap-3">
+        {technicalOnly ? <p className="text-sm text-muted-foreground">{ADMIN_NOT_LEGAL}</p> : null}
         {Object.keys(problems).length || accept.error ? (
           <p role="alert" className="flex items-start gap-1 text-sm text-destructive">
             <span aria-hidden>&#9888;</span>
@@ -471,7 +474,7 @@ export default function TriageDetail() {
         <Button
           variant="primary"
           onClick={submit}
-          disabled={accept.busy || (tierChanged && !reason.trim())}
+          disabled={technicalOnly || accept.busy || (tierChanged && !reason.trim())}
           loading={accept.busy}
         >
           {accept.busy ? "Creating" : "Accept and create matter"}

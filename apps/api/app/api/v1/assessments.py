@@ -430,7 +430,7 @@ def record_section_assessment(
     and a date. The score is the DPO's, not a computation: it is what they think
     the information is worth against what the section reasonably required.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
@@ -477,7 +477,7 @@ def record_dpia_decision(
     is a formality, and a formality is what a DPIA becomes when the only
     available answer is a longer list of conditions.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
@@ -547,7 +547,7 @@ def list_assessments(
 def create_assessment(
     payload: AssessmentCreate, db: Db, principal: CurrentUser
 ) -> Assessment:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     assessment = Assessment(
         reference=sequences.new_assessment_reference(db),
@@ -646,7 +646,7 @@ def close_assessment(
     The platform will not close an assessment with an unassigned residual risk,
     and outstanding conditions become tracked tasks on the same engine as M08.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:

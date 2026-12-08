@@ -28,7 +28,7 @@ from app.services.document_review import MAX_REASON, MIN_REASON
 router = APIRouter(tags=["approvals"])
 
 LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-CARRIERS = (Role.HEAD_OF_LEGAL, Role.ADMIN)
+CARRIERS = (Role.HEAD_OF_LEGAL,)
 CHANGE_NOT_FOUND = "That change was not found."
 MATTER_NOT_FOUND = "That matter was not found."
 DOCUMENT_NOT_FOUND = "That document was not found."

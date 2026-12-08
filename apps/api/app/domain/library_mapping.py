@@ -8,7 +8,9 @@ code, so the reading of the workbook is never decided silently at import.
 
 from __future__ import annotations
 
+import calendar
 import re
+from datetime import date
 
 #: Entity column to the scope a variant or precedent applies in. The first
 #: label for each scope is the one an export writes.
@@ -277,6 +279,7 @@ REVIEW_MONTHS = 12
 WORDING_STATUSES: dict[str, str] = {
     "Approved template wording": "approved",
     "Reference wording": "reference",
+    "Precedent": "precedent",
     "Prohibited wording": "prohibited",
 }
 
@@ -363,3 +366,11 @@ def type_label(code: str, subtype: str) -> str:
     if code == "all":
         return "All agreements"
     return f"{label(code)}, {subtype}" if subtype else label(code)
+
+
+def months_later(start: date, months: int) -> date:
+    month = start.month - 1 + months
+    year = start.year + month // 12
+    month = month % 12 + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)

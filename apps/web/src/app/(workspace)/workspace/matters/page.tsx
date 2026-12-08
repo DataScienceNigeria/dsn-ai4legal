@@ -3,6 +3,10 @@
 import Link from "next/link";
 import * as React from "react";
 
+import {
+  RECORD_CLASS_OPTIONS,
+  RecordClassBadge,
+} from "@/components/app/record-class-badge";
 import { useSession } from "@/components/app/session";
 import { SlaPill, StatusPill, TierPill } from "@/components/app/status";
 import { Card, CardHeader, Chips, Empty, Notice, PageTitle, Row, Spinner } from "@/components/ui";
@@ -63,18 +67,20 @@ export default function Matters() {
   const ownerName = params.get("owner_name");
   const tier = params.get("tier");
   const [filter, setFilter] = React.useState(FILTER_IDS.has(requested) ? requested : "all");
+  const [recordClass, setRecordClass] = React.useState("all");
   const { data, loading, error } = useApi<Matter[]>("/matters", [entity]);
 
   const rows = React.useMemo(() => {
     let all = data ?? [];
     if (owner) all = all.filter((m) => m.responsible_lawyer_id === owner);
     if (tier) all = all.filter((m) => m.risk_tier === tier);
+    if (recordClass !== "all") all = all.filter((m) => (m.record_class ?? "live") === recordClass);
     const open = all.filter((m) => !CONCLUDED.has(m.status));
     if (filter === "mine") return open.filter((m) => m.responsible_lawyer_id === me?.id);
     if (filter === "breach") return open.filter((m) => m.sla?.breached);
     if (filter === "waiting") return open.filter((m) => m.blocker || m.sla?.running === false);
     return open;
-  }, [data, filter, owner, tier, me?.id]);
+  }, [data, filter, owner, tier, recordClass, me?.id]);
 
   /*
     Each chip carries how many it would leave. A filter that turns out to be
@@ -109,10 +115,19 @@ export default function Matters() {
       ) : null}
 
       <Chips options={chips} active={filter} onChange={setFilter} label="Narrow the matters" />
+      <Chips
+        options={[
+          { id: "all", label: "All records" },
+          ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
+        ]}
+        active={recordClass}
+        onChange={setRecordClass}
+        label="Show only one record type"
+      />
 
       <Card>
         <CardHeader title={`${rows.length} open matters`} subtitle={`Entity ${entity}`} />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[63.75rem]">
             <Row cols="10.625rem minmax(0,1fr) minmax(0,0.9fr) 4.375rem 8.75rem minmax(0,1fr) 6.875rem" head>
               <div>Matter</div>
@@ -145,6 +160,7 @@ export default function Matters() {
                           &#128274;
                         </span>
                       ) : null}
+                      <RecordClassBadge value={matter.record_class} />
                     </div>
                     <div className="truncate">{matter.title}</div>
                     <div className="truncate text-muted-foreground">

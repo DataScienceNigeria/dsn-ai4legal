@@ -85,7 +85,9 @@ def _compliance_due(db, entity: str, today: date) -> int:
 
 
 @router.get("/counts")
-def nav_counts(db: Db, principal: CurrentUser, entity: WorkingEntity) -> NavCounts:
+def nav_counts(
+    db: Db, principal: CurrentUser, entity: WorkingEntity, include_non_live: bool = False
+) -> NavCounts:
     """What is waiting behind each menu item, for this entity.
 
     A badge answers "is there work here" without a visit, so every count is
@@ -97,33 +99,45 @@ def nav_counts(db: Db, principal: CurrentUser, entity: WorkingEntity) -> NavCoun
 
     today = date.today()
 
+    live_matters = select(Matter.id).where(Matter.record_class == "live")
+    live_contracts = select(Contract.id).where(Contract.record_class == "live")
+
     open_matters = select(Matter.id).where(
         Matter.entity == entity, Matter.status.in_(OPEN_MATTER_STATES)
     )
+    triage_stmt = select(RequestRecord.id).where(
+        RequestRecord.entity == entity, RequestRecord.status.in_(TRIAGE_STATES)
+    )
+    review_stmt = (
+        select(ReviewFinding.id)
+        .join(Matter, Matter.id == ReviewFinding.matter_id)
+        .where(Matter.entity == entity, ReviewFinding.decision == "pending")
+    )
+    obligations_stmt = select(Obligation.id).where(
+        Obligation.entity == entity,
+        Obligation.status.in_([ObligationStatus.PROPOSED.value, ObligationStatus.OPEN.value]),
+    )
+    lifecycle_stmt = select(ContractIssue.id).where(
+        ContractIssue.entity == entity,
+        ContractIssue.status.notin_(list(ISSUE_SETTLED)),
+    )
+    if not include_non_live:
+        open_matters = open_matters.where(Matter.record_class == "live")
+        triage_stmt = triage_stmt.where(RequestRecord.record_class == "live")
+        review_stmt = review_stmt.where(Matter.record_class == "live")
+        obligations_stmt = obligations_stmt.where(
+            or_(
+                Obligation.matter_id.in_(live_matters),
+                Obligation.matter_id.is_(None),
+            )
+        )
+        lifecycle_stmt = lifecycle_stmt.where(ContractIssue.contract_id.in_(live_contracts))
 
     return NavCounts(
-        triage=_count(
-            db,
-            select(RequestRecord.id).where(
-                RequestRecord.entity == entity, RequestRecord.status.in_(TRIAGE_STATES)
-            ),
-        ),
+        triage=_count(db, triage_stmt),
         matters=_count(db, open_matters),
-        review=_count(
-            db,
-            select(ReviewFinding.id)
-            .join(Matter, Matter.id == ReviewFinding.matter_id)
-            .where(Matter.entity == entity, ReviewFinding.decision == "pending"),
-        ),
-        obligations=_count(
-            db,
-            select(Obligation.id).where(
-                Obligation.entity == entity,
-                Obligation.status.in_(
-                    [ObligationStatus.PROPOSED.value, ObligationStatus.OPEN.value]
-                ),
-            ),
-        ),
+        review=_count(db, review_stmt),
+        obligations=_count(db, obligations_stmt),
         inbox=_count(
             db,
             select(Communication.id).where(
@@ -140,18 +154,17 @@ def nav_counts(db: Db, principal: CurrentUser, entity: WorkingEntity) -> NavCoun
         compliance=_compliance_due(db, entity, today),
         # An issue nobody has settled and a change nobody has determined are
         # both somebody in Legal not having answered yet.
-        lifecycle=_count(
-            db,
-            select(ContractIssue.id).where(
-                ContractIssue.entity == entity,
-                ContractIssue.status.notin_(list(ISSUE_SETTLED)),
-            ),
-        )
+        lifecycle=_count(db, lifecycle_stmt)
         + _count(
             db,
             select(ContractChangeRequest.id).where(
                 ContractChangeRequest.entity == entity,
                 ContractChangeRequest.decision == "pending",
+                *(
+                    []
+                    if include_non_live
+                    else [ContractChangeRequest.contract_id.in_(live_contracts)]
+                ),
             ),
         ),
     )

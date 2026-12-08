@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import func, select, text
 
 from app.ai.retrieval import embed
+from app.core import mfa
 from app.core.config import settings
 from app.core.security import hash_password
 from app.db.models.ai import Baseline, Capability
@@ -147,6 +148,7 @@ def seed_users(session) -> dict[str, User]:
             workload=workload,
             active=True,
         )
+        enrol_demo_factor(user)
         session.add(user)
         session.flush()
         for entity in entities:
@@ -154,6 +156,26 @@ def seed_users(session) -> dict[str, User]:
         users[name] = user
     session.flush()
     return users
+
+
+DEMO_FACTOR_ROLES = frozenset({Role.ADMIN.value, Role.HEAD_OF_LEGAL.value, Role.COUNSEL.value})
+
+
+def enrol_demo_factor(user: User) -> bool:
+    """Enrol a Legal or admin demo account with DSNLAI_DEMO_TOTP_SECRET.
+
+    Those roles must show a second factor at sign-in. A shared development
+    secret lets scripts and reviewers compute the code. Never in production,
+    where ``mfa.demo_secret`` is always empty.
+    """
+    secret = mfa.demo_secret()
+    if not secret or not DEMO_FACTOR_ROLES & set(user.roles or []):
+        return False
+    user.mfa_secret = secret
+    user.mfa_enrolled_at = datetime.now(UTC)
+    user.mfa_recovery_codes = mfa.generate_recovery_codes()
+    user.mfa_last_used_counter = None
+    return True
 
 
 def seed_request_types(session) -> dict[str, RequestType]:
@@ -1081,6 +1103,7 @@ def build_origin_request(number: str, matter, users, types, counterparty) -> Req
 
     raised = NOW - timedelta(hours=origin["raised_hours"])
     return Request(
+        record_class="demo",
         reference=origin["reference"],
         entity=matter.entity,
         request_type_id=types[origin["type_code"]].id,
@@ -1228,6 +1251,7 @@ def seed_matters(session, users, counterparties, types, templates, clauses) -> d
         restricted = number == "DSN-CRP-2026-0002"
         created = datetime.now(UTC) - timedelta(hours=age_hours)
         matter = Matter(
+            record_class="demo",
             number=number,
             entity=entity,
             practice_code=number.split("-")[1],
@@ -1508,6 +1532,7 @@ def seed_review(session, users, matters, templates) -> Document:
     matter = matters["EAI-COM-2026-0009"]
 
     document = Document(
+        record_class="demo",
         matter_id=matter.id,
         entity=matter.entity,
         name="Sahel Cloud master services agreement, their draft 4",
@@ -1598,6 +1623,7 @@ def seed_review(session, users, matters, templates) -> Document:
 def seed_archive(session, users, counterparties, matters) -> Contract:
     matter = matters["EAI-CON-2026-0038"]
     executed = Document(
+        record_class="demo",
         matter_id=matter.id,
         entity="EAI",
         name="Partnership agreement, Kano Partners, executed",
@@ -1615,6 +1641,7 @@ def seed_archive(session, users, counterparties, matters) -> Contract:
     session.flush()
 
     contract = Contract(
+        record_class="demo",
         reference="EAI-CON-2026-0038",
         matter_id=matter.id,
         entity="EAI",
@@ -2028,6 +2055,20 @@ CAPABILITIES = [
         "Every item stays Proposed until Legal confirms it.",
         "counsel",
         "Confirmation rate per outcome",
+        "measured from confirmations, not gated",
+        None,
+        None,
+        False,
+    ),
+    (
+        "execution_details_agent",
+        "Execution details agent",
+        "M07",
+        DataClass.CONFIDENTIAL,
+        "tier_4",
+        "A Legal person confirms every proposed date before anything is saved.",
+        "counsel",
+        "Proposal acceptance rate",
         "measured from confirmations, not gated",
         None,
         None,
@@ -2917,6 +2958,7 @@ def seed_requests(session, users, types, counterparties) -> None:
         request_type = types[type_code]
         session.add(
             Request(
+                record_class="demo",
                 reference=reference,
                 entity=entity,
                 request_type_id=request_type.id,
@@ -2949,6 +2991,12 @@ def run(if_empty: bool = False, force: bool = False) -> None:
     development gets ``app.bootstrap`` instead, which writes the reference data
     and one administrator whose password the deployer sets.
     """
+    if settings.dsnlai_env == "production":
+        raise SystemExit(
+            "Refusing to seed demo data into a production deployment. "
+            "Every seeded account shares a password that is in the repository. "
+            "Run python -m app.bootstrap instead."
+        )
     if settings.dsnlai_env != "development" and not force:
         raise SystemExit(
             f"Refusing to seed demo data into a {settings.dsnlai_env} deployment. "

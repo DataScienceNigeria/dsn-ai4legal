@@ -270,7 +270,7 @@ export function PlaybookList({
   onRetired,
 }: Readonly<{ entity: string; onRetired: (message: string) => void }>) {
   const { has } = useRoles();
-  const canPublish = has("head_of_legal", "admin");
+  const canPublish = has("head_of_legal");
   const playbooks = useApi<Playbook[]>("/playbooks", [entity]);
   const [open, setOpen] = React.useState<string | null>(null);
 
@@ -454,7 +454,7 @@ function CheckResult({
   onApplied,
 }: Readonly<{ record: WorkbookImport; onApplied: (record: WorkbookImport) => void }>) {
   const { has } = useRoles();
-  const canApply = has("head_of_legal", "admin");
+  const canApply = has("head_of_legal");
   const [confirming, setConfirming] = React.useState(false);
   const [leaveOut, setLeaveOut] = React.useState(false);
   const [playbook, setPlaybook] = React.useState("");

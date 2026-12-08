@@ -39,7 +39,7 @@ export function RetireItem({
   const [busy, setBusy] = React.useState(false);
   const fieldId = React.useId();
 
-  if (!has("head_of_legal", "admin")) return null;
+  if (!has("head_of_legal")) return null;
 
   const close = () => {
     setOpen(false);
@@ -84,7 +84,7 @@ export function RetireItem({
       <Modal
         open={open}
         title={`Delete ${label}?`}
-        subtitle={`The ${kind} is retired. It leaves the library, search and drafting, but past agreements keep their record of it. Head of Legal or an admin can restore it from Admin, Retired library items.`}
+        subtitle={`The ${kind} is retired. It leaves the library, search and drafting, but past agreements keep their record of it. Head of Legal can restore it from Admin, Retired library items.`}
         width="sm"
         dismissible={!busy}
         onClose={close}

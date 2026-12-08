@@ -464,7 +464,7 @@ export function LegacyRequest() {
                   </span>
                   <button
                     type="button"
-                    className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() =>
                       setFiles((previous) =>
                         previous.filter(

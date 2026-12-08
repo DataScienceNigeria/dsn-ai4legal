@@ -37,7 +37,7 @@ const SEVERITY_TONE: Record<string, "bad" | "warn" | "neutral"> = {
 export default function AgreementIssues() {
   const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
-  const canAct = has("counsel", "head_of_legal", "admin");
+  const canAct = has("counsel", "head_of_legal");
 
   const issues = useApi<ContractIssue[]>(`/contracts/${contractId}/issues`, [contractId]);
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");

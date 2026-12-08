@@ -303,16 +303,18 @@ CLOSURE_STATUSES: dict[str, str] = {
 #: the platform had only ``authoritative`` and a signature state, which between
 #: them cannot say that an agreement is live, being varied, or winding down.
 CONTRACT_STATUSES: dict[str, str] = {
-    "executed": "Executed",
-    "active": "Active",
+    "verification_required": "Execution verification required",
+    "active": "Executed and active",
+    "executed": "Executed (legacy, not verified)",
+    "expired": "Expired",
+    "terminated": "Terminated",
+    "superseded": "Superseded",
     "in_closure": "Closing",
     "closed": "Closed",
-    "terminated": "Terminated early",
     "lapsed": "Allowed to lapse",
-    "superseded": "Superseded by a later agreement",
 }
 
-CONTRACT_LIVE = frozenset({"executed", "active", "in_closure"})
+CONTRACT_LIVE = frozenset({"verification_required", "executed", "active", "in_closure"})
 
 
 def not_applicable_needs_reason(status: str, reason: str | None) -> bool:

@@ -35,6 +35,7 @@ class MatterListItem(ApiModel):
     privacy_reasons: list[str] = Field(default_factory=list)
     restricted: bool
     responsible_lawyer_id: UUID | None
+    record_class: str = "live"
     counterparty: CounterpartyBrief | None = None
     days_open: int = 0
     sla: SlaOut | None = None
@@ -134,6 +135,16 @@ class ClauseVersionOut(ApiModel):
     change_summary: str | None = None
     proposed_by_id: UUID | None = None
     closed_reason: str | None = None
+    submitted_by_id: UUID | None = None
+    submitted_at: datetime | None = None
+    reviewed_by_id: UUID | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+    published_by_id: UUID | None = None
+    published_at: datetime | None = None
+    suspended_by_id: UUID | None = None
+    suspended_at: datetime | None = None
+    suspension_reason: str | None = None
 
 
 class ClauseVariantOut(ApiModel):
@@ -204,6 +215,16 @@ class TemplateVersionOut(ApiModel):
     change_summary: str | None
     proposed_by_id: UUID | None = None
     closed_reason: str | None = None
+    submitted_by_id: UUID | None = None
+    submitted_at: datetime | None = None
+    reviewed_by_id: UUID | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+    published_by_id: UUID | None = None
+    published_at: datetime | None = None
+    suspended_by_id: UUID | None = None
+    suspended_at: datetime | None = None
+    suspension_reason: str | None = None
     #: Set where this version came from a Word document. It is what makes the
     #: clause candidates extracted at import reachable from the template.
     import_id: UUID | None = None
@@ -226,6 +247,7 @@ class TemplateOut(ApiModel):
     owner_id: UUID | None
     entity_applicability: list[str]
     jurisdiction: str
+    record_class: str = "live"
     current: TemplateVersionOut | None = None
     versions: list[TemplateVersionOut] = Field(default_factory=list)
 
@@ -365,6 +387,7 @@ class DocumentOut(ApiModel):
     revises_document_id: UUID | None = None
     sent_at: datetime | None = None
     sent_how: str | None = None
+    record_class: str = "live"
 
 
 class DriveStatusOut(BaseModel):
@@ -506,6 +529,58 @@ class ContractOut(ApiModel):
     open_issue_count: int = 0
     open_change_count: int = 0
     party_snapshot: dict | None = None
+    agreement_subtype: str | None = None
+    signing_date: date | None = None
+    start_date: date | None = None
+    renewal_date: date | None = None
+    recorded_by_id: UUID | None = None
+    verified_by_id: UUID | None = None
+    verified_at: datetime | None = None
+    verification: dict = {}
+    approved_document_id: UUID | None = None
+    template_version_ref: str | None = None
+    clause_versions: list | None = None
+    playbook_version_ref: str | None = None
+    record_class: str = "live"
+
+
+class VerificationFields(BaseModel):
+    agreement_type: str | None = None
+    agreement_subtype: str | None = None
+    signing_date: date | None = None
+    effective_date: date | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    renewal_date: date | None = None
+    termination_deadline: date | None = None
+    notice_period_days: int | None = None
+
+
+class VerifyExecution(VerificationFields):
+    confirm: bool = False
+
+
+class VerificationCheck(BaseModel):
+    key: str
+    label: str
+    ok: bool
+    detail: str
+
+
+class PersonRef(BaseModel):
+    id: UUID
+    name: str
+
+
+class VerificationOut(BaseModel):
+    status: str
+    recorded_by: PersonRef | None = None
+    verified_by: PersonRef | None = None
+    verified_at: datetime | None = None
+    can_verify: bool = False
+    cannot_verify_reason: str | None = None
+    checks: list[VerificationCheck] = []
+    fields: VerificationFields = VerificationFields()
 
 
 class ObligationOut(ApiModel):

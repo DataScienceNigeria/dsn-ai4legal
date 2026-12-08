@@ -7,10 +7,12 @@ path, a search term whose wildcards matched everything, a notification sweep
 with no target, and a counterparty edit that stopped at the editor's entity.
 """
 
+import io
 import uuid
 from datetime import UTC, date, datetime
 
 import pytest
+from fastapi import UploadFile
 from sqlalchemy import text
 
 from app.api.v1.approvals import open_approvals, wet_ink
@@ -25,7 +27,7 @@ from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import Matter
 from app.db.session import AppSession, apply_security_context
 from app.domain.enums import ApprovalDecision, MatterState
-from app.schemas.matters import ReassignRequest, SignatureRequestCreate, WetInkExecution
+from app.schemas.matters import ReassignRequest, SignatureRequestCreate
 from app.services import executed_agreements, party_details
 from tests.conftest import needs_database
 
@@ -84,16 +86,23 @@ def test_a_document_from_another_matter_is_refused_for_approval_and_wet_ink():
     try:
         here, there = _matter(session, "DSN"), _matter(session, "DSN")
         elsewhere = _draft(session, there)
-        admin = _principal(["admin"], ["DSN"])
+        counsel = _principal(["counsel"], ["DSN"])
         with pytest.raises(NotFound):
             open_approvals(
-                here.id, SignatureRequestCreate(document_id=elsewhere.id), session, admin
+                here.id, SignatureRequestCreate(document_id=elsewhere.id), session, counsel
             )
-        execution = WetInkExecution(
-            document_id=elsewhere.id, signature_date=date.today(), signatories=["A"], reason="x"
-        )
+        signed = UploadFile(filename="signed.pdf", file=io.BytesIO(b"%PDF-1.4 test"))
         with pytest.raises(NotFound):
-            wet_ink(here.id, execution, session, admin)
+            wet_ink(
+                here.id,
+                approved_document_id=elsewhere.id,
+                signed_file=signed,
+                signature_date=date.today(),
+                signatories="Ada Lovelace",
+                reason="Signed outside the platform for this test.",
+                db=session,
+                principal=counsel,
+            )
     finally:
         session.rollback()
         session.close()

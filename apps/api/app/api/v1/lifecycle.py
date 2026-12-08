@@ -67,13 +67,13 @@ CONTRACT_NOT_FOUND = "That agreement was not found."
 ISSUE_NOT_FOUND = "That issue was not found."
 CHANGE_NOT_FOUND = "That change request was not found."
 
-LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
 #: Who may read the register's working records without acting on them. An
 #: auditor reads everything and changes nothing, which is what an auditor does
 #: everywhere else in the platform, and the queues sit on a page they can
 #: already open.
-READERS = (*LEGAL, Role.AUDITOR)
+READERS = (*LEGAL, Role.ADMIN, Role.AUDITOR)
 
 
 def _terms(mapping: dict[str, str]) -> list[dict]:
@@ -723,7 +723,7 @@ def determine_change(
     new matter runs the ordinary pipeline and the contract it produces points
     back at the one it changes.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     change = db.get(ContractChangeRequest, change_id)
     if change is None:
         raise NotFound(CHANGE_NOT_FOUND)
@@ -976,7 +976,7 @@ def close_contract(
     that will be ticked, and the line it would be ticked over is usually the
     return or deletion of personal data.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("Closing a contract")
     contract = _contract(db, contract_id, principal)
 

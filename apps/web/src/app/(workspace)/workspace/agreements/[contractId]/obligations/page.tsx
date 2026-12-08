@@ -42,7 +42,7 @@ export default function ContractObligations() {
   const params = useRouteParams<{ contractId: string }>();
   const contractId = params.contractId;
   const { has } = useRoles();
-  const canAct = has("counsel", "head_of_legal", "admin");
+  const canAct = has("counsel", "head_of_legal");
 
   const contract = useApi<Contract>(`/contracts/${contractId}`, [contractId]);
   const obligations = useApi<Obligation[]>(`/contracts/${contractId}/obligations`, [contractId]);

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { AgreementHeader } from "@/components/app/agreement-header";
+import { ExecutionVerification } from "@/components/app/execution-verification";
 import { useRoles } from "@/components/app/session";
 import {
   Button,
@@ -11,6 +12,7 @@ import {
   CardHeader,
   Field,
   Input,
+  Mono,
   Notice,
   Refusal,
   Select,
@@ -36,7 +38,7 @@ import { formatDate } from "@/lib/utils";
 export default function RegisterEntry() {
   const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
-  const canEdit = has("counsel", "head_of_legal", "admin");
+  const canEdit = has("counsel", "head_of_legal");
 
   const contract = useApi<Contract>(`/contracts/${contractId}`, [contractId]);
   const users = useApi<UserRow[]>("/users");
@@ -96,6 +98,45 @@ export default function RegisterEntry() {
         title="Register entry"
         subtitle="How the organisation finds and runs this agreement, as against what the parties agreed."
       />
+
+      <Card>
+        <CardHeader
+          title="Versions used"
+          subtitle="What this agreement was drafted and reviewed against, kept with it."
+        />
+        <CardBody className="grid gap-2 text-sm sm:grid-cols-3">
+          <div>
+            <p className="text-xs text-muted-foreground">Template version</p>
+            <Mono>{record.template_version_ref ?? "Not recorded"}</Mono>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">Playbook version</p>
+            <Mono>{record.playbook_version_ref ?? "Not recorded"}</Mono>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">Clause versions</p>
+            {(record.clause_versions ?? []).length === 0 ? (
+              <span>Not recorded</span>
+            ) : (
+              <ul className="space-y-0.5">
+                {(record.clause_versions ?? []).map((reference) => (
+                  <li key={reference}>
+                    <Mono>{reference}</Mono>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </CardBody>
+      </Card>
+
+      {record.status === "verification_required" ? (
+        <ExecutionVerification
+          contractId={contractId}
+          agreementTypes={vocabulary.data?.agreement_types ?? []}
+          onVerified={() => contract.reload()}
+        />
+      ) : null}
 
       {saved ? (
         <Notice tone="good" title="Recorded">

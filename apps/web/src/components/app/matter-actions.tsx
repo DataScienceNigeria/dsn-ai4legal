@@ -3,6 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { RecordClassDialog } from "@/components/app/record-class-action";
 import { useRoles } from "@/components/app/session";
 import { ReviewPlaybookSelect, useReviewPlaybooks } from "@/components/app/workbook-import";
 import { StepUpGate } from "@/components/app/step-up";
@@ -29,7 +30,7 @@ import {
   WorkingModal,
   Textarea,
 } from "@/components/ui";
-import { api, query, upload } from "@/lib/api";
+import { api, postForm, query, upload } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type {
   AttachmentBrief,
@@ -866,6 +867,44 @@ function SignatureDialog({
   );
 }
 
+function checkWetInk({
+  documentId,
+  signatureDate,
+  signatories,
+  reason,
+  signedFile,
+}: {
+  documentId: string;
+  signatureDate: string;
+  signatories: string;
+  reason: string;
+  signedFile: File | null;
+}): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!documentId) errors.approved_document_id = "Choose the approved draft.";
+  if (!signedFile) errors.signed_file = "Upload the signed file.";
+  else if (!/\.(pdf|docx?)$/i.test(signedFile.name)) {
+    errors.signed_file = "The signed file must be a PDF or Word document.";
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (!signatureDate) errors.signature_date = "Give the signature date.";
+  else if (signatureDate > today) errors.signature_date = "The signature date cannot be in the future.";
+  const names = signatories
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (names.length < 1 || names.length > 20) {
+    errors.signatories = "Name between 1 and 20 signatories, one per line.";
+  } else if (names.some((name) => name.length < 2 || name.length > 200)) {
+    errors.signatories = "Each signatory name must be between 2 and 200 characters.";
+  }
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 10 || cleanReason.length > 2000) {
+    errors.reason = "Give a reason between 10 and 2000 characters.";
+  }
+  return errors;
+}
+
 function WetInkDialog({
   matterId,
   documents,
@@ -883,25 +922,27 @@ function WetInkDialog({
   const [signatureDate, setSignatureDate] = React.useState("");
   const [signatories, setSignatories] = React.useState("");
   const [reason, setReason] = React.useState("");
+  const [signedFile, setSignedFile] = React.useState<File | null>(null);
+  const [clientErrors, setClientErrors] = React.useState<Record<string, string>>({});
 
   const record = useAction(async () => {
-    await api(`/matters/${matterId}/execute-wet-ink`, {
-      method: "POST",
-      body: {
-        document_id: documentId,
-        signature_date: signatureDate,
-        signatories: signatories
-          .split(",")
-          .map((name) => name.trim())
-          .filter(Boolean),
-        reason,
-      },
-    });
+    const errors = checkWetInk({ documentId, signatureDate, signatories, reason, signedFile });
+    setClientErrors(errors);
+    if (Object.keys(errors).length > 0 || !signedFile) return;
+    const body = new FormData();
+    body.append("approved_document_id", documentId);
+    body.append("signed_file", signedFile);
+    body.append("signature_date", signatureDate);
+    body.append("signatories", signatories);
+    body.append("reason", reason);
+    await postForm(`/matters/${matterId}/execute-wet-ink`, body);
     onDone();
     onClose();
   });
 
-  const ready = documentId && signatureDate && signatories.trim() && reason.trim();
+  const serverErrors = record.error?.problem.field_errors ?? {};
+  const errorFor = (name: string) => clientErrors[name] ?? serverErrors[name];
+  const ready = documentId && signatureDate && signatories.trim() && reason.trim() && signedFile;
 
   return (
     <Modal
@@ -918,9 +959,9 @@ function WetInkDialog({
         </>
       }
     >
-      <Field label="Document" required>
+      <Field label="Approved draft" required error={errorFor("approved_document_id")}>
         <Select value={documentId} onChange={(event) => setDocumentId(event.target.value)}>
-          <option value="">Choose the executed document</option>
+          <option value="">Choose the approved draft</option>
           {documents.map((document) => (
             <option key={document.id} value={document.id}>
               {document.name}, v{document.version}
@@ -928,19 +969,39 @@ function WetInkDialog({
           ))}
         </Select>
       </Field>
+      <Field
+        label="Signed file"
+        required
+        hint="The copy signed on paper, as PDF or Word, scanned for unsafe content."
+        error={errorFor("signed_file")}
+      >
+        <Input
+          type="file"
+          accept=".pdf,.doc,.docx"
+          onChange={(event) => setSignedFile(event.target.files?.[0] ?? null)}
+        />
+      </Field>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Date signed" required>
+        <Field label="Date signed" required error={errorFor("signature_date")}>
           <Input
             type="date"
             value={signatureDate}
             onChange={(event) => setSignatureDate(event.target.value)}
           />
         </Field>
-        <Field label="Signatories" required hint="Separated by commas.">
-          <Input value={signatories} onChange={(event) => setSignatories(event.target.value)} />
+        <Field label="Signatories" required hint="One name per line." error={errorFor("signatories")}>
+          <Textarea
+            value={signatories}
+            rows={3}
+            onChange={(event) => setSignatories(event.target.value)}
+          />
         </Field>
       </div>
-      <Field label="Why it was signed outside the platform" required>
+      <Field
+        label="Why it was signed outside the platform"
+        required
+        error={errorFor("reason")}
+      >
         <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
       </Field>
       {record.error ? (
@@ -1345,9 +1406,9 @@ export function MatterActions({
     close();
   });
 
-  if (readOnly || !has("counsel", "head_of_legal", "admin")) return null;
+  if (readOnly || !has("counsel", "head_of_legal")) return null;
 
-  const canSign = has("counsel", "head_of_legal", "admin");
+  const canSign = has("counsel", "head_of_legal");
 
   /*
     One filled button, and it follows the state the matter is actually in. The
@@ -1384,6 +1445,9 @@ export function MatterActions({
             </>
           ) : null}
           <MenuItem onClick={() => setDialog("governance")}>Governance</MenuItem>
+          {has("head_of_legal") ? (
+            <MenuItem onClick={() => setDialog("record-class")}>Change record type</MenuItem>
+          ) : null}
           <MenuItem
             tone={matter.restricted ? "default" : "destructive"}
             onClick={() => setDialog("restrict")}
@@ -1444,6 +1508,14 @@ export function MatterActions({
         matter={matter}
         documents={documents}
         open={dialog === "consultant"}
+        onClose={close}
+        onDone={onChanged}
+      />
+      <RecordClassDialog
+        kind="matter"
+        recordId={matter.id}
+        current={matter.record_class}
+        open={dialog === "record-class"}
         onClose={close}
         onDone={onChanged}
       />

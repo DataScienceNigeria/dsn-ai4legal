@@ -146,15 +146,18 @@ export function Notifications({ entity }: Readonly<{ entity: string }>) {
           type="button"
           onClick={() => openItem(item)}
           className={cn(
-            "flex w-full flex-col gap-1 px-3.5 py-2.5 pr-20 text-left transition-colors hover:bg-muted",
+            "flex w-full flex-col gap-1 px-3.5 py-2.5 pr-20 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             !item.read_at && "bg-brand/[0.06]",
           )}
         >
           <span className="flex items-center gap-2">
             {!item.read_at ? (
-              <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+              <>
+                <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                <span className="sr-only">Unread</span>
+              </>
             ) : (
-              <Icon name="check" className="h-3 w-3 shrink-0 text-muted-foreground/60" />
+              <Icon name="check" className="h-3 w-3 shrink-0 text-muted-foreground" />
             )}
             <span className="text-2xs uppercase tracking-wide text-muted-foreground">
               {item.available
@@ -186,7 +189,7 @@ export function Notifications({ entity }: Readonly<{ entity: string }>) {
                 type="button"
                 disabled={busy}
                 onClick={() => void markRead(item)}
-                className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+                className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               >
                 Mark read
               </button>
@@ -197,7 +200,7 @@ export function Notifications({ entity }: Readonly<{ entity: string }>) {
               disabled={busy}
               aria-label={`Dismiss ${item.title}`}
               onClick={() => void dismiss(item)}
-              className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+              className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
               Dismiss
             </button>
@@ -248,7 +251,7 @@ export function Notifications({ entity }: Readonly<{ entity: string }>) {
                 type="button"
                 disabled={busy}
                 onClick={() => void clearAll()}
-                className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               >
                 Mark all read
               </button>

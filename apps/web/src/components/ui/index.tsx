@@ -304,24 +304,51 @@ export function Tabs({
   tabs,
   active,
   onChange,
+  panelIdPrefix,
 }: Readonly<{
   tabs: { id: string; label: string; badge?: number }[];
   active: string;
   onChange: (id: string) => void;
+  panelIdPrefix?: string;
 }>) {
+  const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+
+  function selectTab(index: number) {
+    const next = tabs[index];
+    if (!next) return;
+    onChange(next.id);
+    tabRefs.current[index]?.focus();
+  }
+
   return (
     <div
       className="-mx-4 flex items-center gap-1 overflow-x-auto border-b px-4 sm:mx-0 sm:px-0"
       role="tablist"
     >
-      {tabs.map((tab) => (
+      {tabs.map((tab, index) => (
         <button
           key={tab.id}
+          ref={(element) => {
+            tabRefs.current[index] = element;
+          }}
+          id={panelIdPrefix ? `${panelIdPrefix}-${tab.id}-tab` : undefined}
           role="tab"
           aria-selected={active === tab.id}
+          aria-controls={panelIdPrefix ? `${panelIdPrefix}-${tab.id}-panel` : undefined}
+          tabIndex={active === tab.id ? 0 : -1}
           onClick={() => onChange(tab.id)}
+          onKeyDown={(event) => {
+            let next: number | null = null;
+            if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+            else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = tabs.length - 1;
+            if (next === null) return;
+            event.preventDefault();
+            selectTab(next);
+          }}
           className={cn(
-            "-mb-px flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors",
+            "-mb-px flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
             active === tab.id
               ? "border-brand text-brand"
               : "border-transparent text-muted-foreground hover:text-foreground",
@@ -416,6 +443,142 @@ export function Spinner({ label = "Loading" }: Readonly<{ label?: string }>) {
   );
 }
 
+type ModalEntry = { panel: HTMLElement; returnTo: Element | null };
+
+const modalStack: ModalEntry[] = [];
+let backgroundLocked = false;
+let backgroundOverflow: string | null = null;
+let inertedRoots: Array<{ element: HTMLElement; inert: string | null; hidden: string | null }> =
+  [];
+
+function focusablesIn(container: HTMLElement): HTMLElement[] {
+  const found = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((item) => item.getClientRects().length > 0);
+  const radioGroups = new Map<string, HTMLInputElement>();
+  for (const item of found) {
+    if (item instanceof HTMLInputElement && item.type === "radio" && item.name) {
+      const kept = radioGroups.get(item.name);
+      if (!kept || (item.checked && !kept.checked)) radioGroups.set(item.name, item);
+    }
+  }
+  return found.filter(
+    (item) =>
+      !(item instanceof HTMLInputElement && item.type === "radio" && item.name) ||
+      radioGroups.get(item.name) === item,
+  );
+}
+
+function lockBackground(panel: HTMLElement) {
+  if (backgroundLocked || typeof document === "undefined") return;
+  backgroundLocked = true;
+  backgroundOverflow = document.body.style.overflow;
+  document.body.style.overflow = "hidden";
+  for (const child of Array.from(document.body.children) as HTMLElement[]) {
+    if (["SCRIPT", "STYLE", "LINK"].includes(child.tagName)) continue;
+    if (child === panel || child.contains(panel)) continue;
+    inertedRoots.push({
+      element: child,
+      inert: child.getAttribute("inert"),
+      hidden: child.getAttribute("aria-hidden"),
+    });
+    child.setAttribute("inert", "");
+    child.setAttribute("aria-hidden", "true");
+  }
+}
+
+function unlockBackground() {
+  if (!backgroundLocked) return;
+  backgroundLocked = false;
+  for (const entry of inertedRoots) {
+    if (entry.inert === null) entry.element.removeAttribute("inert");
+    else entry.element.setAttribute("inert", entry.inert);
+    if (entry.hidden === null) entry.element.removeAttribute("aria-hidden");
+    else entry.element.setAttribute("aria-hidden", entry.hidden);
+  }
+  inertedRoots = [];
+  if (backgroundOverflow !== null) {
+    document.body.style.overflow = backgroundOverflow;
+    backgroundOverflow = null;
+  }
+}
+
+function focusFirstField(panel: HTMLElement) {
+  const field = panel.querySelector<HTMLElement>(
+    "input:not([type='hidden']), select, textarea",
+  );
+  (field ?? panel.querySelector<HTMLElement>("button:not([data-dismiss])") ?? panel).focus();
+}
+
+function focusPanel(panel: HTMLElement) {
+  panel.focus();
+}
+
+function useDialogTrap<T extends HTMLElement>(
+  panelRef: React.RefObject<T | null>,
+  open: boolean,
+  dismissible: boolean,
+  onClose: () => void,
+  focusInitial: (panel: HTMLElement) => void,
+) {
+  const closeRef = React.useRef(onClose);
+  closeRef.current = onClose;
+  const dismissibleRef = React.useRef(dismissible);
+  dismissibleRef.current = dismissible;
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const panel = panelRef.current as HTMLElement | null;
+    if (!panel) return undefined;
+    const entry: ModalEntry = { panel, returnTo: document.activeElement };
+    modalStack.push(entry);
+    lockBackground(panel);
+    focusInitial(panel);
+    const onKey = (event: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== entry) return;
+      if (event.key === "Escape") {
+        if (dismissibleRef.current) closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusablesIn(panel);
+      if (items.length === 0) {
+        event.preventDefault();
+        panel.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const inside = panel.contains(document.activeElement);
+      if (event.shiftKey && (!inside || document.activeElement === first)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const at = modalStack.indexOf(entry);
+      if (at >= 0) modalStack.splice(at, 1);
+      if (modalStack.length === 0) unlockBackground();
+      const target = entry.returnTo;
+      if (!(target instanceof HTMLElement) || !target.isConnected) return;
+      if (target.getClientRects().length > 0) {
+        target.focus();
+        return;
+      }
+      const menu = target.closest<HTMLElement>("[role='menu']");
+      const trigger = menu?.id ? document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(menu.id)}"]`) : null;
+      trigger?.focus();
+    };
+  }, [open, panelRef, focusInitial]);
+}
+
 /*
   Shown over everything while a long request runs, so nobody clicks away or
   submits twice. The request is one call, so the steps advance by elapsed time
@@ -427,6 +590,7 @@ export function WorkingModal({
   steps,
 }: Readonly<{ open: boolean; title: string; steps: ReadonlyArray<{ label: string; after: number }> }>) {
   const [seconds, setSeconds] = React.useState(0);
+  const panelRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -436,17 +600,21 @@ export function WorkingModal({
     return () => window.clearInterval(timer);
   }, [open]);
 
+  useDialogTrap(panelRef, open, false, () => undefined, focusPanel);
+
   if (!open || typeof document === "undefined") return null;
   const current = steps.reduce((index, step, position) => (seconds >= step.after ? position : index), 0);
 
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm">
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-busy="true"
         aria-labelledby="working-title"
-        className="w-full max-w-sm rounded-lg border border-border bg-card p-6 shadow-lg"
+        className="w-full max-w-sm rounded-lg border border-border bg-card p-6 shadow-lg focus:outline-none"
       >
         <div className="flex items-center gap-3">
           <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-border border-t-brand" />
@@ -462,18 +630,23 @@ export function WorkingModal({
                 "flex items-center gap-2.5",
                 position < current && "text-muted-foreground",
                 position === current && "font-medium text-foreground",
-                position > current && "text-muted-foreground/60",
+                position > current && "text-muted-foreground",
               )}
             >
               <span
                 aria-hidden="true"
                 className={cn(
-                  "h-2 w-2 shrink-0 rounded-full",
-                  position < current && "bg-primary",
-                  position === current && "animate-pulse bg-brand",
-                  position > current && "bg-border",
+                  "flex h-5 w-5 shrink-0 items-center justify-center text-xs",
+                  position < current && "text-primary",
+                  position === current && "animate-pulse text-brand",
+                  position > current && "text-muted-foreground",
                 )}
-              />
+              >
+                {position < current ? "\u2713" : position === current ? "\u25CF" : "\u25CB"}
+              </span>
+              <span className="sr-only">
+                {position < current ? "Done" : position === current ? "In progress" : "Waiting"}:
+              </span>
               {step.label}
             </li>
           ))}
@@ -537,6 +710,7 @@ export function More({
     up: boolean;
   } | null>(null);
   const trigger = React.useRef<HTMLButtonElement>(null);
+  const menuId = React.useId();
   const menu = React.useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = React.useState(false);
 
@@ -575,6 +749,12 @@ export function More({
   React.useLayoutEffect(() => {
     if (!open) return;
     place();
+    const frame = globalThis.requestAnimationFrame(() => {
+      menu.current
+        ?.querySelector<HTMLElement>('a[href], button:not([disabled])')
+        ?.focus();
+    });
+    return () => globalThis.cancelAnimationFrame(frame);
   }, [open, place]);
 
   React.useEffect(() => {
@@ -584,7 +764,10 @@ export function More({
       if (!trigger.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
     }
     function escape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        setOpen(false);
+        trigger.current?.focus();
+      }
     }
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", escape);
@@ -604,6 +787,7 @@ export function More({
         ref={trigger}
         aria-expanded={open}
         aria-haspopup="menu"
+        aria-controls={menuId}
         onClick={() => setOpen((was) => !was)}
       >
         {label}
@@ -621,9 +805,38 @@ export function More({
         ? createPortal(
             <div
               ref={menu}
+              id={menuId}
               role="menu"
+              tabIndex={-1}
               hidden={!open}
               onClick={() => setOpen(false)}
+              onKeyDown={(event) => {
+                if (!open) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setOpen(false);
+                  trigger.current?.focus();
+                  return;
+                }
+                if (event.key === "Tab") {
+                  setOpen(false);
+                  trigger.current?.focus();
+                  return;
+                }
+                if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                const panel = menu.current;
+                if (!panel) return;
+                const items = focusablesIn(panel);
+                if (items.length === 0) return;
+                event.preventDefault();
+                const atIndex = items.indexOf(document.activeElement as HTMLElement);
+                let next = 0;
+                if (event.key === "ArrowDown") next = atIndex < 0 ? 0 : (atIndex + 1) % items.length;
+                else if (event.key === "ArrowUp")
+                  next = atIndex < 0 ? items.length - 1 : (atIndex - 1 + items.length) % items.length;
+                else if (event.key === "End") next = items.length - 1;
+                items[next].focus();
+              }}
               style={{
                 top: at ? at.top : 0,
                 left: at ? at.left : 0,
@@ -664,7 +877,7 @@ export function MenuItem({
   children: React.ReactNode;
 }>) {
   const style = cn(
-    "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm no-underline transition-colors",
+    "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
     tone === "destructive"
       ? "text-destructive hover:bg-destructive/10"
       : "text-foreground hover:bg-muted",
@@ -1070,35 +1283,48 @@ export function Mono({
 export function Row({
   cols,
   head,
+  stickyLast = false,
   className,
   children,
 }: Readonly<{
   cols: string;
   head?: boolean;
+  stickyLast?: boolean;
   className?: string;
   children: React.ReactNode;
 }>) {
+  const role = head ? "columnheader" : "cell";
+  const cells = React.Children.map(children, (child) => {
+    if (!React.isValidElement(child)) return child;
+    const interactive = child.type === Link || child.type === "a" || child.type === "button";
+    if (typeof child.type === "string" && !interactive) {
+      return React.cloneElement(child, { role } as Partial<never>);
+    }
+    return child;
+  });
   return (
     <div
+      role="row"
       style={{ gridTemplateColumns: cols }}
       className={cn(
         "grid items-center gap-3 px-4 sm:gap-4 sm:px-5",
         head
           ? "sticky top-0 z-10 border-b bg-muted py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground"
           : "border-b py-3.5 text-sm last:border-b-0 hover:bg-muted/30",
+        stickyLast && "row-sticky-last",
         className,
       )}
     >
-      {children}
+      {cells}
     </div>
   );
 }
 
 /*
-  One dialog serves every write action in the workspace. It traps nothing and
-  steals no focus beyond the first control, because the actions behind it are
-  short forms rather than applications in their own right. Escape closes it,
-  the backdrop closes it, and the body stops scrolling while it is open.
+  One dialog serves every write action in the workspace. Only the topmost open
+  dialog traps focus or answers Escape. Opening remembers the element that had
+  focus and closing returns focus to it. Escape closes it, the backdrop closes
+  it, and the body stops scrolling while it is open.
 */
 export function Modal({
   open,
@@ -1122,48 +1348,20 @@ export function Modal({
   const panel = React.useRef<HTMLDialogElement>(null);
 
   /*
-    Held in a ref, not a dependency. Every call site passes an inline arrow, so
-    onClose is a new function on every render; depending on it re-ran this
-    effect on every keystroke, and the focus call below moved the caret out of
-    whatever was being typed into.
-  */
-  const closeRef = React.useRef(onClose);
-  closeRef.current = onClose;
-
-  /*
     Some dialogs are a step in a piece of work rather than a thing to look at.
     Losing one to a stray click on the page behind it leaves the reader with no
     idea whether what they started is still happening, so those are dismissed
     deliberately, through their own controls, and not by clicking away or by
     Escape.
-  */
-  React.useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dismissible) closeRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
-    };
-  }, [open, dismissible]);
 
-  /*
     Focus is placed once, when the dialog opens, and on the first field rather
     than the first focusable node. In document order that node is the close
     control in the header, so focusing it put the caret on the dismiss button
-    of a form somebody had just been asked to fill in.
+    of a form somebody had just been asked to fill in. The trap hook holds
+    onClose in a ref, so an inline arrow from a call site does not re-run it on
+    every keystroke.
   */
-  React.useEffect(() => {
-    if (!open) return;
-    const field = panel.current?.querySelector<HTMLElement>(
-      "input:not([type='hidden']), select, textarea",
-    );
-    (field ?? panel.current?.querySelector<HTMLElement>("button:not([data-dismiss])"))?.focus();
-  }, [open]);
+  useDialogTrap(panel, open, dismissible, onClose, focusFirstField);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -1178,7 +1376,7 @@ export function Modal({
         <button
           type="button"
           aria-label="Close this dialog"
-          className="fixed inset-0 cursor-default bg-background/80 backdrop-blur-sm"
+          className="fixed inset-0 cursor-default bg-background/80 backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           onClick={onClose}
         />
       ) : (
@@ -1187,10 +1385,11 @@ export function Modal({
       <dialog
         ref={panel}
         open
+        tabIndex={-1}
         aria-modal="true"
         aria-label={title}
         className={cn(
-          "relative w-full rounded-lg border bg-card text-card-foreground shadow-lg",
+          "relative w-full rounded-lg border bg-card text-card-foreground shadow-lg focus:outline-none",
           width === "sm" && "max-w-md",
           width === "md" && "max-w-2xl",
           width === "lg" && "max-w-4xl",

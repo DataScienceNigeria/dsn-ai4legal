@@ -237,7 +237,7 @@ function RequirementVersion({
           </DataState>
         </div>
 
-        {has("counsel", "head_of_legal", "admin") ? (
+        {has("counsel", "head_of_legal") ? (
           <div className="space-y-3 rounded-md border p-4">
             <div className="text-sm font-semibold">Publish a new version</div>
             <p className="text-sm text-muted-foreground">
@@ -570,7 +570,7 @@ const EMPTY_BY_TAB: Record<string, string> = {
 export default function Compliance() {
   const { entity } = useSession();
   const { has } = useRoles();
-  const canFile = has("counsel", "head_of_legal", "admin");
+  const canFile = has("counsel", "head_of_legal");
   const [tab, setTab] = React.useState("all");
 
   const all = useApi<ComplianceItem[]>("/compliance", [entity]);
@@ -644,7 +644,7 @@ export default function Compliance() {
           title={`${rows.length} ${plural(rows.length, "item", "items")}`}
           subtitle={`Entity ${entity}`}
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[60rem]">
             <Row cols={COLS} head>
               <div>Item</div>

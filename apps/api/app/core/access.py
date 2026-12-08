@@ -153,7 +153,8 @@ def ensure_document(
     raise NotFound(message)
 
 
-LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
+LEGAL_READ_ROLES = (*LEGAL_ROLES, Role.ADMIN)
 
 
 def _matter_open(db: Session, principal: Principal, matter_id: uuid.UUID) -> bool:
@@ -174,7 +175,7 @@ def _request_open(db: Session, principal: Principal, request_id: uuid.UUID, port
         return False
     if portal and str(record.requester_id) == principal.user_id:
         return True
-    return principal.has_role(*LEGAL_ROLES)
+    return principal.has_role(*LEGAL_READ_ROLES)
 
 
 def _assessment_open(
@@ -187,7 +188,7 @@ def _assessment_open(
         return False
     if portal and str(record.raised_by_id) == principal.user_id:
         return True
-    return principal.has_role(*LEGAL_ROLES)
+    return principal.has_role(*LEGAL_READ_ROLES)
 
 
 def _approval_open(db: Session, principal: Principal, approval_id: uuid.UUID) -> bool:
@@ -212,7 +213,7 @@ def _library_open(db: Session, principal: Principal, model, version_id: uuid.UUI
     """A retired clause or template is no longer on the library page a link opens."""
     from app.db.models.library import Clause, Template
 
-    if not principal.has_role(*LEGAL_ROLES):
+    if not principal.has_role(*LEGAL_READ_ROLES):
         return False
     version = db.get(model, version_id)
     if version is None:
@@ -240,7 +241,7 @@ def can_open_target(
 
     checks = {
         "matter": lambda: _matter_open(db, principal, target_id),
-        "matter_review": lambda: principal.has_role(*LEGAL_ROLES)
+        "matter_review": lambda: principal.has_role(*LEGAL_READ_ROLES)
         and _matter_open(db, principal, target_id),
         "request": lambda: _request_open(db, principal, target_id, portal=False),
         "portal_request": lambda: _request_open(db, principal, target_id, portal=True),

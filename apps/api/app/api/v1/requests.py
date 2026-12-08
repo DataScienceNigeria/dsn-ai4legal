@@ -301,7 +301,7 @@ def _picked_counterparty(db, entity: str, value: str | None) -> tuple[str | None
     except ValueError:
         return None, "Choose a counterparty from the list."
     known = db.execute(
-        select(Counterparty.legal_name).where(
+        select(Counterparty.legal_name, Counterparty.record_class).where(
             Counterparty.id == chosen,
             Counterparty.merged_into_id.is_(None),
             Counterparty.id.in_(_known_counterparty_ids(entity)),
@@ -309,6 +309,13 @@ def _picked_counterparty(db, entity: str, value: str | None) -> tuple[str | None
     ).first()
     if known is None:
         return None, "Choose a counterparty from the list."
+    if known.record_class != "live":
+        from app.domain.enums import RECORD_CLASS_LABELS
+
+        label = RECORD_CLASS_LABELS.get(known.record_class, known.record_class)
+        return None, (
+            f"{known.legal_name} is marked {label} and cannot be used on a live matter."
+        )
     return known.legal_name, None
 
 
@@ -544,6 +551,19 @@ def resubmit_request(
         raise ValidationFailed(
             "This request cannot be resubmitted while required information is missing.",
             errors,
+        )
+
+    if payload.counterparty_id is not None:
+        from app.services.record_class import guard_usable_on_matter
+
+        counterparty = db.get(Counterparty, payload.counterparty_id)
+        if counterparty is None:
+            raise ValidationFailed(
+                "Check the counterparty before resubmitting.",
+                {"counterparty_id": "Choose a counterparty from the list."},
+            )
+        guard_usable_on_matter(
+            record, counterparty, field="counterparty_id", name=counterparty.legal_name
         )
 
     before = {"subject": record.subject, "answers": record.answers}

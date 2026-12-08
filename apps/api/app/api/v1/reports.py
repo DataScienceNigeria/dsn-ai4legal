@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
@@ -83,18 +83,23 @@ def _segments(db, matter_id: uuid.UUID) -> list[ClockSegment]:
 
 @router.get("/operational")
 def operational(
-    db: Db, principal: CurrentUser, entity: WorkingEntity, cross_entity: bool = False
+    db: Db,
+    principal: CurrentUser,
+    entity: WorkingEntity,
+    cross_entity: bool = False,
+    include_non_live: bool = False,
 ) -> OperationalReport:
     principal.require_role(
         Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN
     )
     entities = _reporting_entities(db, principal, entity, cross_entity, "operational")
 
-    matters = list(
-        db.execute(
-            select(Matter).where(Matter.entity.in_(entities), Matter.status.in_(OPEN_STATES))
-        ).scalars()
+    matters_stmt = select(Matter).where(
+        Matter.entity.in_(entities), Matter.status.in_(OPEN_STATES)
     )
+    if not include_non_live:
+        matters_stmt = matters_stmt.where(Matter.record_class == "live")
+    matters = list(db.execute(matters_stmt).scalars())
 
     by_tier: dict[str, int] = {}
     by_status: dict[str, int] = {}
@@ -133,16 +138,13 @@ def operational(
         if status.breached:
             row["breached"] += 1
 
-    completed = list(
-        db.execute(
-            select(Matter).where(
-                Matter.entity.in_(entities),
-                Matter.status.in_(
-                    [MatterState.EXECUTED.value, MatterState.ACTIVE.value]
-                ),
-            )
-        ).scalars()
+    completed_stmt = select(Matter).where(
+        Matter.entity.in_(entities),
+        Matter.status.in_([MatterState.EXECUTED.value, MatterState.ACTIVE.value]),
     )
+    if not include_non_live:
+        completed_stmt = completed_stmt.where(Matter.record_class == "live")
+    completed = list(db.execute(completed_stmt).scalars())
     turnarounds = []
     for matter in completed:
         status = evaluate(
@@ -164,15 +166,21 @@ def operational(
         )
     owner_rows.sort(key=lambda row: row.open_matters, reverse=True)
 
-    overdue_obligations = db.execute(
-        select(func.count())
-        .select_from(Obligation)
-        .where(
-            Obligation.entity.in_(entities),
-            Obligation.status == ObligationStatus.OPEN.value,
-            Obligation.due_date < date.today(),
+    overdue_stmt = select(func.count()).select_from(Obligation).where(
+        Obligation.entity.in_(entities),
+        Obligation.status == ObligationStatus.OPEN.value,
+        Obligation.due_date < date.today(),
+    )
+    if not include_non_live:
+        overdue_stmt = overdue_stmt.where(
+            or_(
+                Obligation.matter_id.in_(
+                    select(Matter.id).where(Matter.record_class == "live")
+                ),
+                Obligation.matter_id.is_(None),
+            )
         )
-    ).scalar_one()
+    overdue_obligations = db.execute(overdue_stmt).scalar_one()
 
     reviews_overdue = db.execute(
         select(func.count())
@@ -210,7 +218,9 @@ def operational(
 
 
 @router.get("/kpi")
-def kpi(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[KpiRow]:
+def kpi(
+    db: Db, principal: CurrentUser, entity: WorkingEntity, include_non_live: bool = False
+) -> list[KpiRow]:
     """Every KPI against baseline and target, with the definition visible.
 
     No target is accepted as met without a baseline, so a KPI with no captured
@@ -220,7 +230,7 @@ def kpi(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[KpiRow]:
         Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
     )
 
-    measured = _measure_kpis(db, entity)
+    measured = _measure_kpis(db, entity, include_non_live)
     return [
         _kpi_row(baseline, measured.get(baseline.kpi_code))
         for baseline in db.execute(select(Baseline).order_by(Baseline.kpi_code)).scalars()
@@ -308,13 +318,16 @@ def _kpi_row(baseline: Baseline, current: float | None) -> KpiRow:
     )
 
 
-def _measure_kpis(db, entity: str) -> dict[str, float]:
+def _measure_kpis(db, entity: str, include_non_live: bool = False) -> dict[str, float]:
     """Compute the KPIs the platform can measure from lifecycle events."""
     measured: dict[str, float] = {}
 
     acknowledge: list[float] = []
     first_draft: list[float] = []
-    for matter in db.execute(select(Matter).where(Matter.entity == entity)).scalars():
+    matters_stmt = select(Matter).where(Matter.entity == entity)
+    if not include_non_live:
+        matters_stmt = matters_stmt.where(Matter.record_class == "live")
+    for matter in db.execute(matters_stmt).scalars():
         transitions = list(
             db.execute(
                 select(MatterTransition)
@@ -344,15 +357,19 @@ def _measure_kpis(db, entity: str) -> dict[str, float]:
     if first_draft:
         measured["LOP-KPI-02"] = round(statistics.median(first_draft), 2)
 
-    overdue = db.execute(
-        select(func.count())
-        .select_from(Obligation)
-        .where(
-            Obligation.entity == entity,
-            Obligation.status == ObligationStatus.OPEN.value,
-            Obligation.due_date < date.today(),
+    overdue_stmt = select(func.count()).select_from(Obligation).where(
+        Obligation.entity == entity,
+        Obligation.status == ObligationStatus.OPEN.value,
+        Obligation.due_date < date.today(),
+    )
+    if not include_non_live:
+        overdue_stmt = overdue_stmt.where(
+            or_(
+                Obligation.matter_id.in_(select(Matter.id).where(Matter.record_class == "live")),
+                Obligation.matter_id.is_(None),
+            )
         )
-    ).scalar_one()
+    overdue = db.execute(overdue_stmt).scalar_one()
     measured["LOP-KPI-07"] = float(overdue)
 
     return measured
@@ -410,7 +427,7 @@ def ai_quality(db: Db, principal: CurrentUser) -> list[AiQualityRow]:
 
 @router.get("/weekly-update")
 def weekly_update(
-    db: Db, principal: CurrentUser, entity: WorkingEntity
+    db: Db, principal: CurrentUser, entity: WorkingEntity, include_non_live: bool = False
 ) -> WeeklyUpdate:
     """The weekly progress update, generated rather than written.
 
@@ -423,13 +440,12 @@ def weekly_update(
     start = end - timedelta(days=7)
     since = datetime.combine(start, datetime.min.time(), tzinfo=UTC)
 
-    opened = db.execute(
-        select(func.count())
-        .select_from(Matter)
-        .where(Matter.entity == entity, Matter.created_at >= since)
-    ).scalar_one()
+    opened_stmt = select(Matter).where(Matter.entity == entity, Matter.created_at >= since)
+    if not include_non_live:
+        opened_stmt = opened_stmt.where(Matter.record_class == "live")
+    opened = db.execute(select(func.count()).select_from(opened_stmt.subquery())).scalar_one()
 
-    executed = db.execute(
+    executed_stmt = (
         select(func.count())
         .select_from(MatterTransition)
         .join(Matter, Matter.id == MatterTransition.matter_id)
@@ -438,9 +454,12 @@ def weekly_update(
             MatterTransition.to_state == MatterState.EXECUTED.value,
             MatterTransition.occurred_at >= since,
         )
-    ).scalar_one()
+    )
+    if not include_non_live:
+        executed_stmt = executed_stmt.where(Matter.record_class == "live")
+    executed = db.execute(executed_stmt).scalar_one()
 
-    report = operational(db, principal, entity)
+    report = operational(db, principal, entity, include_non_live=include_non_live)
 
     blocked = [
         f"{row.owner_name} carries {row.breached} matters past their service target."

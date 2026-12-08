@@ -157,7 +157,7 @@ function Retention() {
 
       <Card>
         <CardHeader title="Retention schedules" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[62rem]">
             <Row cols={RETENTION_COLS} head>
               <div>Record class</div>
@@ -371,7 +371,7 @@ function Boundary() {
 
       <Card>
         <CardHeader title="Export requests" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[51.25rem]">
             <Row cols={EXPORT_COLS} head>
               <div>Record class</div>
@@ -413,7 +413,7 @@ function Boundary() {
           title="Deletion requests"
           subtitle="Approved deletions create a retained certificate."
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[56.25rem]">
             <Row cols={DELETION_COLS} head>
               <div>Record class</div>
@@ -524,7 +524,7 @@ function Connectors() {
 
       <Card>
         <CardHeader title="Connection register" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[68rem]">
             <Row cols={CONNECTOR_COLS} head>
               <div>Connector</div>
@@ -599,7 +599,7 @@ function Connectors() {
             </Select>
           }
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[56rem]">
             <Row cols={EGRESS_COLS} head>
               <div>When</div>
@@ -1210,7 +1210,7 @@ function People() {
           title="People and permissions"
           actions={canWrite ? <AddPerson onDone={() => users.reload()} /> : null}
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className={canWrite ? "min-w-[70rem]" : "min-w-[56rem]"}>
             <Row cols={cols} head>
               <div>Name</div>
@@ -1498,7 +1498,7 @@ function Audit() {
             <Refusal title="The export was refused" reason={save.error.message} />
           </CardBody>
         ) : null}
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[56.25rem]">
             <Row cols={AUDIT_COLS} head>
               <div>When</div>
@@ -1754,7 +1754,7 @@ function QualitySamples() {
 
       <Card>
         <CardHeader title="Documents selected for review" subtitle="Documents issued by tier 1 automation" />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[56.25rem]">
             <Row cols={SAMPLE_COLS} head>
               <div>Period</div>
@@ -1852,6 +1852,7 @@ export default function Administration() {
           { id: "organisation", label: "Organisation" },
           { id: "security", label: "Your security" },
           { id: "quality", label: "Quality sample" },
+          ...(seesRetired ? [{ id: "cleanup", label: "Test data" }] : []),
           ...(seesRetired ? [{ id: "retired", label: "Retired library" }] : []),
           { id: "audit", label: "Audit" },
         ]}
@@ -1866,8 +1867,185 @@ export default function Administration() {
       {tab === "organisation" ? <Organisations /> : null}
       {tab === "security" ? <MfaEnrolment /> : null}
       {tab === "quality" ? <QualitySamples /> : null}
+      {tab === "cleanup" && seesRetired ? <TestDataCleanup /> : null}
       {tab === "retired" && seesRetired ? <RetiredLibrary /> : null}
       {tab === "audit" ? <Audit /> : null}
     </div>
+  );
+}
+
+type CleanupPreview = {
+  matters: {
+    number: string;
+    title: string;
+    record_class: string;
+    documents: number;
+    contracts: number;
+  }[];
+  blocked: { number: string; reason: string }[];
+  storage_objects: number;
+};
+
+const CLEANUP_CLASSES = ["test", "demo", "training"];
+
+function TestDataCleanup() {
+  const [classes, setClasses] = React.useState<string[]>(["test"]);
+  const [days, setDays] = React.useState("0");
+  const [preview, setPreview] = React.useState<CleanupPreview | null>(null);
+  const [reason, setReason] = React.useState("");
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+
+  const toggle = (value: string) => {
+    setClasses((current) =>
+      current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
+    );
+    setPreview(null);
+  };
+
+  const look = useAction(async () => {
+    const result = await api<CleanupPreview>("/admin/cleanup/preview", {
+      method: "POST",
+      body: { record_classes: classes, older_than_days: Number(days) },
+    });
+    setPreview(result);
+  });
+
+  const run = useAction(async () => {
+    const problems: Record<string, string> = {};
+    if (!preview) problems.preview = "Preview the records first.";
+    if (reason.trim().length < 10 || reason.trim().length > 2000) {
+      problems.reason = "Give a reason between 10 and 2000 characters.";
+    }
+    setErrors(problems);
+    if (Object.keys(problems).length > 0 || !preview) return;
+    await api("/admin/cleanup/run", {
+      method: "POST",
+      body: {
+        record_classes: classes,
+        older_than_days: Number(days),
+        confirm_count: preview.matters.length,
+        reason,
+      },
+    });
+    setPreview(null);
+    setReason("");
+    look.run();
+  });
+
+  return (
+    <Card>
+      <CardHeader
+        title="Clean up test data"
+        subtitle="Archives matters that are not live records. Anything a live record still uses is blocked and kept."
+      />
+      <CardBody className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Record types" hint="Only matters in these classes are considered.">
+            <div className="flex flex-wrap gap-3 pt-1">
+              {CLEANUP_CLASSES.map((value) => (
+                <label key={value} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={classes.includes(value)}
+                    onChange={() => toggle(value)}
+                  />
+                  <span className="capitalize">{value}</span>
+                </label>
+              ))}
+            </div>
+          </Field>
+          <Field label="Older than (days)" hint="0 means every record in the chosen classes.">
+            <Input
+              type="number"
+              min={0}
+              max={3650}
+              value={days}
+              onChange={(event) => {
+                setDays(event.target.value);
+                setPreview(null);
+              }}
+            />
+          </Field>
+        </div>
+
+        <Actions>
+          <Button
+            disabled={classes.length === 0 || look.busy}
+            onClick={() => void look.run()}
+          >
+            {look.busy ? "Checking" : "Preview"}
+          </Button>
+        </Actions>
+        {errors.preview ? <p className="text-xs text-destructive">{errors.preview}</p> : null}
+        {look.error ? (
+          <Refusal title="That preview was refused" reason={look.error.message} />
+        ) : null}
+
+        {preview ? (
+          <div className="space-y-3">
+            <Notice tone={preview.matters.length > 0 ? "warn" : "neutral"}>
+              {preview.matters.length} matters can be archived,{" "}
+              {preview.blocked.length} are blocked, and {preview.storage_objects} stored files
+              belong to them.
+            </Notice>
+            {preview.matters.length > 0 ? (
+              <ul className="space-y-1 text-sm">
+                {preview.matters.map((row) => (
+                  <li key={row.number} className="flex flex-wrap items-center gap-2">
+                    <Mono>{row.number}</Mono>
+                    <span>{row.title}</span>
+                    <Pill tone="warn">{row.record_class}</Pill>
+                    <span className="text-xs text-muted-foreground">
+                      {row.documents} documents, {row.contracts} agreements
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {preview.blocked.length > 0 ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Blocked and kept</p>
+                <ul className="space-y-1 text-sm">
+                  {preview.blocked.map((row) => (
+                    <li key={row.number}>
+                      <Mono>{row.number}</Mono>{" "}
+                      <span className="text-muted-foreground">{row.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <Field
+              label="Why this cleanup runs"
+              required
+              hint="Ten characters or more. Kept in the audit trail."
+              error={errors.reason}
+            >
+              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+            </Field>
+            <StepUpGate action="Cleaning up test data" state={run} />
+            <Actions>
+              <Button
+                variant="destructive"
+                disabled={preview.matters.length === 0 || run.busy}
+                onClick={() => void run.run()}
+              >
+                {run.busy
+                  ? "Cleaning up"
+                  : `Delete these ${preview.matters.length} matters`}
+              </Button>
+            </Actions>
+            {run.error ? (
+              <Refusal
+                title="That cleanup was refused"
+                reason={run.error.message}
+                reasons={run.error.reasons}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </CardBody>
+    </Card>
   );
 }

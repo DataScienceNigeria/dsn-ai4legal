@@ -172,18 +172,18 @@ export default function DocumentScreen() {
         </Notice>
       ) : null}
 
-      <PartyDetailsFlag document={document} canConfirm={has("counsel", "head_of_legal", "admin")} onChange={reload} />
+      <PartyDetailsFlag document={document} canConfirm={has("counsel", "head_of_legal")} onChange={reload} />
 
-      {has("counsel", "head_of_legal", "admin") ? (
+      {has("counsel", "head_of_legal") ? (
         <ApprovalChangeNotices documentId={document.id} onChange={reload} />
       ) : null}
 
-      {has("counsel", "head_of_legal", "admin") ? (
+      {has("counsel", "head_of_legal") ? (
         <DocumentReviewPanel document={document} onChange={reload} />
       ) : null}
 
       {(document.document_type === "draft" || document.drive_url) &&
-      has("counsel", "head_of_legal", "admin") ? (
+      has("counsel", "head_of_legal") ? (
         <DriveReview document={document} onChange={reload} />
       ) : null}
 

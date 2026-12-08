@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, EntityScoped, Timestamped, UUIDPrimaryKey
-from app.domain.enums import MatterState
+from app.domain.enums import MatterState, RecordClass
 
 
 class RequestType(UUIDPrimaryKey, Timestamped, Base):
@@ -93,6 +93,9 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     )
     owner_rationale: Mapped[str | None] = mapped_column(Text)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
+    )
 
     request_type: Mapped[RequestType] = relationship()
 

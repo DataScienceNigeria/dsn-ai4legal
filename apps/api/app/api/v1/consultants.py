@@ -193,11 +193,11 @@ def return_comments(
     could rewrite the document would put wording into an agreement that no
     clause owner ever cleared.
     """
-    principal.require_role(Role.CONSULTANT, Role.ADMIN)
+    principal.require_role(Role.CONSULTANT)
     review = db.get(ConsultantReview, review_id)
     if review is None:
         raise NotFound(NOT_FOUND)
-    if str(review.consultant_id) != principal.user_id and not principal.is_admin:
+    if str(review.consultant_id) != principal.user_id:
         raise Forbidden("That review was asked of somebody else.")
     if review.status == "assessed":
         raise Conflict("Legal has already assessed this review.")

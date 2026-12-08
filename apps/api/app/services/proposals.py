@@ -24,8 +24,8 @@ from app.db.models.organisation import User
 from app.domain.enums import Role, VersionStatus
 from app.services import notifications
 
-PROPOSAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
-OVERRIDE_ROLES = (Role.HEAD_OF_LEGAL, Role.ADMIN)
+PROPOSAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
+OVERRIDE_ROLES = (Role.HEAD_OF_LEGAL,)
 REASON_MIN = 3
 REASON_MAX = 500
 SUMMARY_MAX = 1000

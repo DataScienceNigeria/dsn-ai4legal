@@ -280,7 +280,7 @@ def index_decision(session: Session, record, matter=None) -> MemoryChunk:
     )
 
 
-def index_finding(session: Session, finding, matter=None) -> MemoryChunk | None:
+def index_finding(session: Session, finding, *, entity: str, matter=None) -> MemoryChunk | None:
     """A concession on counterparty paper, once somebody has made it.
 
     Only accepted findings. A rejected one is the house holding its position,
@@ -289,6 +289,8 @@ def index_finding(session: Session, finding, matter=None) -> MemoryChunk | None:
     """
     if finding.decision not in {"accepted", "edited"}:
         return None
+    if not entity or (matter is not None and matter.entity != entity):
+        raise ValueError("A finding is indexed under the entity of its own matter.")
 
     agreed = finding.edited_text or finding.suggested_redline
     lines = [
@@ -307,7 +309,7 @@ def index_finding(session: Session, finding, matter=None) -> MemoryChunk | None:
 
     return write(
         session,
-        entity=matter.entity if matter else "EAI",
+        entity=entity,
         source_type="decision",
         source_reference=f"Finding {finding.id}",
         title=finding.title,

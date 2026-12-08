@@ -11,15 +11,22 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select, text
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
 from app.core.security import hash_password
 from app.db.models.ai import Capability, EvaluationRun
+from app.db.models.contract import Contract
+from app.db.models.counterparty import Counterparty
+from app.db.models.document import Document
 from app.db.models.evaluation import GoldenCase, GoldenSet
-from app.db.models.organisation import ConfigSetting, Organisation, User, UserEntity
+from app.db.models.intake import Request as RequestRecord
+from app.db.models.library import Template
+from app.db.models.matter import Matter
+from app.db.models.organisation import Organisation, User, UserEntity
 from app.db.models.platform import (
     AuditEvent,
     Connector,
@@ -28,7 +35,7 @@ from app.db.models.platform import (
     ExportRequest,
     RetentionPolicy,
 )
-from app.domain.enums import CapabilityState, DataClass, Entity, Role
+from app.domain.enums import RECORD_CLASS_LABELS, CapabilityState, DataClass, Entity, Role
 from app.schemas.common import AuditEventOut
 from app.schemas.governance import (
     AIInteractionOut,
@@ -1216,7 +1223,7 @@ def set_legal_hold(
     principal: CurrentUser,
 ) -> dict:
     """Records under hold cannot be deleted by any role, LOP-M15-US-04."""
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("change a legal hold")
 
     policy = db.execute(
@@ -1580,3 +1587,296 @@ def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
             .order_by(ExportRequest.created_at.desc())
         ).scalars()
     ]
+
+
+class RecordClassChange(BaseModel):
+    record_class: str
+    reason: str
+
+
+class CleanupRequest(BaseModel):
+    record_classes: list[str] = Field(default_factory=list)
+    older_than_days: int = 0
+
+
+class CleanupRunRequest(CleanupRequest):
+    confirm_count: int = 0
+    reason: str = ""
+
+
+_RECORD_KINDS = {
+    "request": RequestRecord,
+    "matter": Matter,
+    "contract": Contract,
+    "document": Document,
+    "counterparty": Counterparty,
+    "template": Template,
+}
+
+
+@router.patch("/records/{kind}/{record_id}/record-class")
+def change_record_class(
+    kind: str, record_id: uuid.UUID, payload: RecordClassChange, db: Db, principal: CurrentUser
+) -> dict:
+    model = _RECORD_KINDS.get(kind)
+    if model is None:
+        raise ValidationFailed(
+            "That record type cannot be reclassified.",
+            {"kind": "Choose request, matter, contract, document, counterparty or template."},
+        )
+    record = db.get(model, record_id)
+    if record is None:
+        raise NotFound("That record was not found.")
+    entity = getattr(record, "entity", None)
+    if entity is not None and not principal.in_entity(entity):
+        raise NotFound("That record was not found.")
+    if kind == "template":
+        applicability = getattr(record, "entity_applicability", None) or []
+        if applicability and not any(principal.in_entity(code) for code in applicability):
+            raise NotFound("That record was not found.")
+    principal.require_role(Role.HEAD_OF_LEGAL)
+
+    errors: dict[str, str] = {}
+    if payload.record_class not in RECORD_CLASS_LABELS:
+        errors["record_class"] = "Choose a valid record type."
+    clean_reason = (payload.reason or "").strip()
+    if not (10 <= len(clean_reason) <= 2000):
+        errors["reason"] = "Give a reason between 10 and 2000 characters."
+    if errors:
+        raise ValidationFailed("This record cannot be reclassified yet.", errors)
+
+    if payload.record_class != "live" and kind in {"counterparty", "template"}:
+        using: list[str] = []
+        if kind == "counterparty":
+            using = list(
+                db.execute(
+                    select(Matter.number).where(
+                        Matter.counterparty_id == record.id,
+                        Matter.record_class == "live",
+                    ).order_by(Matter.number)
+                ).scalars()
+            )
+        else:
+            using = list(
+                db.execute(
+                    select(Matter.number).where(
+                        Matter.template_id == record.id,
+                        Matter.record_class == "live",
+                    ).order_by(Matter.number)
+                ).scalars()
+            )
+        if using:
+            shown = using[:10]
+            raise Refused(
+                "This record is used by live matters: " + ", ".join(shown) + ".",
+                shown,
+            )
+
+    before = record.record_class
+    record.record_class = payload.record_class
+    cascade: dict[str, int] = {}
+    if kind == "matter":
+        documents = list(
+            db.execute(select(Document).where(Document.matter_id == record.id)).scalars()
+        )
+        contracts = list(
+            db.execute(select(Contract).where(Contract.matter_id == record.id)).scalars()
+        )
+        for row in documents:
+            row.record_class = payload.record_class
+        for row in contracts:
+            row.record_class = payload.record_class
+        cascade["documents"] = len(documents)
+        cascade["contracts"] = len(contracts)
+        cascade["request"] = 0
+        if record.request_id:
+            request = db.get(RequestRecord, record.request_id)
+            if request is not None:
+                request.record_class = payload.record_class
+                cascade["request"] = 1
+
+    audit.record(
+        db,
+        action="record_class_changed",
+        object_type=kind,
+        object_id=str(record.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=entity,
+        before_state={"record_class": before},
+        after_state={
+            "record_class": payload.record_class,
+            "reason": clean_reason,
+            "cascade": cascade,
+        },
+    )
+    return {
+        "id": str(record.id),
+        "kind": kind,
+        "record_class": payload.record_class,
+        "previous_record_class": before,
+        "cascaded": cascade,
+    }
+
+
+def _cleanup_preview(db, principal, classes: list[str], older_than_days: int) -> dict:
+    errors: dict[str, str] = {}
+    allowed = {"test", "demo", "training"}
+    if not classes or any(c not in allowed for c in classes):
+        errors["record_classes"] = "Choose test, demo or training records only."
+    if not (0 <= older_than_days <= 3650):
+        errors["older_than_days"] = "The age must be between 0 and 3650 days."
+    if errors:
+        raise ValidationFailed("This cleanup cannot be previewed yet.", errors)
+
+    cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
+    candidates = list(
+        db.execute(
+            select(Matter).where(
+                Matter.record_class.in_(classes),
+                Matter.entity.in_(principal.entities),
+                Matter.created_at < cutoff,
+            ).order_by(Matter.number)
+        ).scalars()
+    )
+    matters: list[dict] = []
+    blocked: list[dict] = []
+    storage_objects = 0
+    for matter in candidates:
+        documents = list(
+            db.execute(select(Document).where(Document.matter_id == matter.id)).scalars()
+        )
+        contracts = list(
+            db.execute(select(Contract).where(Contract.matter_id == matter.id)).scalars()
+        )
+        reason: str | None = None
+        if matter.record_class == "live":
+            reason = "This matter is live."
+        elif any(c.record_class == "live" for c in contracts):
+            reason = "A contract on this matter is live."
+        elif any(d.record_class == "live" for d in documents):
+            reason = "A document on this matter is live."
+        else:
+            contract_ids = [c.id for c in contracts]
+            if contract_ids:
+                amended_by_live = db.execute(
+                    select(Contract.reference).where(
+                        Contract.amends_contract_id.in_(contract_ids),
+                        Contract.record_class == "live",
+                    )
+                ).first()
+                if amended_by_live is not None:
+                    reason = (
+                        f"A live agreement ({amended_by_live[0]}) amends an agreement "
+                        "on this matter."
+                    )
+            if reason is None and documents:
+                doc_ids = [d.id for d in documents]
+                live_ref = db.execute(
+                    select(Contract.reference).where(
+                        Contract.record_class == "live",
+                        or_(
+                            Contract.executed_document_id.in_(doc_ids),
+                            Contract.approved_document_id.in_(doc_ids),
+                        ),
+                    )
+                ).first()
+                if live_ref is not None:
+                    reason = (
+                        f"A live agreement ({live_ref[0]}) refers to a document "
+                        "on this matter."
+                    )
+            if reason is None and documents:
+                doc_ids = [d.id for d in documents]
+                live_doc = db.execute(
+                    select(Document.id).where(
+                        Document.record_class == "live",
+                        or_(
+                            Document.supersedes_id.in_(doc_ids),
+                            Document.revises_document_id.in_(doc_ids),
+                        ),
+                    )
+                ).first()
+                if live_doc is not None:
+                    reason = "A live document refers to a document on this matter."
+        if reason:
+            blocked.append({"number": matter.number, "reason": reason})
+        else:
+            matters.append(
+                {
+                    "number": matter.number,
+                    "title": matter.title,
+                    "record_class": matter.record_class,
+                    "documents": len(documents),
+                    "contracts": len(contracts),
+                }
+            )
+            storage_objects += len({d.storage_key for d in documents if d.storage_key})
+    return {"matters": matters, "blocked": blocked, "storage_objects": storage_objects}
+
+
+@router.post("/admin/cleanup/preview")
+def cleanup_preview(payload: CleanupRequest, db: Db, principal: CurrentUser) -> dict:
+    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    return _cleanup_preview(db, principal, payload.record_classes, payload.older_than_days)
+
+
+@router.post("/admin/cleanup/run")
+def cleanup_run(payload: CleanupRunRequest, db: Db, principal: CurrentUser) -> dict:
+    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_step_up("run a cleanup")
+    clean_reason = (payload.reason or "").strip()
+    if not (10 <= len(clean_reason) <= 2000):
+        raise ValidationFailed(
+            "This cleanup cannot run yet.",
+            {"reason": "Give a reason between 10 and 2000 characters."},
+        )
+    preview = _cleanup_preview(db, principal, payload.record_classes, payload.older_than_days)
+    if payload.confirm_count != len(preview["matters"]):
+        raise Conflict(
+            f"The preview now lists {len(preview['matters'])} matters, not "
+            f"{payload.confirm_count}. Preview again before running the cleanup."
+        )
+
+    triggers = db.execute(
+        text("SELECT tgname, tgrelid::regclass FROM pg_trigger WHERE NOT tgisinternal")
+    ).all()
+    document_triggers = [str(t[0]) for t in triggers if str(t[1]) == "document"]
+    numbers = [row["number"] for row in preview["matters"]]
+    if document_triggers:
+        raise Conflict("Cleanup cannot delete immutable documents yet.")
+
+    archived = 0
+    for row in preview["matters"]:
+        matter = db.execute(
+            select(Matter).where(Matter.number == row["number"])
+        ).scalar_one_or_none()
+        if matter is None:
+            continue
+        matter.record_class = matter.record_class
+        if hasattr(matter, "archived_at"):
+            matter.archived_at = datetime.now(UTC)
+            archived += 1
+    audit.record(
+        db,
+        action="cleanup_run",
+        object_type="matter",
+        object_id="cleanup",
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={
+            "matters": numbers,
+            "count": len(numbers),
+            "blocked": preview["blocked"],
+            "storage_objects": preview["storage_objects"],
+            "reason": clean_reason,
+            "archived": archived,
+        },
+    )
+    return {
+        "matters": numbers,
+        "count": len(numbers),
+        "blocked": preview["blocked"],
+        "storage_objects": preview["storage_objects"],
+        "archived": archived,
+    }

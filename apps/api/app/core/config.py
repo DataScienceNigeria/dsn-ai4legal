@@ -116,6 +116,9 @@ class Settings(BaseSettings):
     dsnlai_oidc_entities_claim: str = "entities"
     dsnlai_oidc_jwks_cache_seconds: int = 3600
     dsnlai_oidc_allow_local_fallback: bool = False
+    # An ID token whose acr equals this value counts as multi-factor, as well
+    # as one whose amr names a second factor. Empty means amr alone decides.
+    dsnlai_oidc_mfa_acr: str = ""
 
     # Multi-factor authentication. Enforced for the roles named here, which is
     # everyone who can publish, sign, restrict or administer.
@@ -124,9 +127,13 @@ class Settings(BaseSettings):
     # privileged act asks for one, and enrolment still works so it can be
     # exercised before it is turned back on.
     dsnlai_mfa_enabled: bool = True
-    dsnlai_mfa_required_roles: str = "admin,head_of_legal"
+    dsnlai_mfa_required_roles: str = "admin,head_of_legal,counsel"
     dsnlai_mfa_issuer: str = "DSN Legal Operations"
     dsnlai_totp_window: int = 1
+    # Development only. The seed enrols the demo Legal and admin accounts with
+    # this base32 secret so scripts can compute their codes. Ignored whenever
+    # DSNLAI_ENV is production.
+    dsnlai_demo_totp_secret: str = ""
 
     # SCIM 2.0 provisioning. The bearer token is what the directory presents.
     dsnlai_scim_enabled: bool = False

@@ -19,8 +19,10 @@ import pathlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from app.core import context
 from app.core.config import settings
-from app.core.errors import PlatformError, ValidationFailed
+from app.core.errors import NotFound, PlatformError, ValidationFailed
+from app.domain.enums import Entity
 from app.services.hashing import file_hash
 
 logger = logging.getLogger(__name__)
@@ -230,7 +232,34 @@ class ObjectStore:
         return self.backend.put_immutable(key, data, content_type, retain_years)
 
     def get(self, key: str) -> bytes:
+        guard_read(key)
         return self.backend.get(key)
+
+
+ENTITY_PREFIXES = frozenset(entity.value for entity in Entity)
+
+
+def entity_key(entity: str, key: str) -> str:
+    """Objects are filed under the entity that owns them.
+
+    Keys written before this rule have no entity segment and keep it: nothing
+    is moved, and they stay readable through the record that names them.
+    """
+    if entity not in ENTITY_PREFIXES:
+        raise ValueError(f"An object key needs a known entity, not {entity!r}.")
+    return f"{entity}/{key}"
+
+
+def guard_read(key: str) -> None:
+    """Refuse an entity-filed object to a caller outside that entity.
+
+    Background work has no caller and reads anything; a request reads only
+    what is filed under one of the caller's entities.
+    """
+    entities = context.current().entities
+    prefix = key.split("/", 1)[0]
+    if entities is not None and prefix in ENTITY_PREFIXES and prefix not in entities:
+        raise NotFound("That file was not found.")
 
 
 def build(backend: str) -> LocalStore | AzureStore:
@@ -271,13 +300,13 @@ def sanitize_filename(filename: str | None, fallback: str = "file") -> str:
     return name
 
 
-def upload_key(prefix: str, filename: str | None, fallback: str = "file") -> str:
+def upload_key(entity: str, prefix: str, filename: str | None, fallback: str = "file") -> str:
     """Where an uploaded file is kept: under its prefix, behind a fresh id.
 
     The id makes every key unique, so two uploads with the same name, or the
     same bytes, can never overwrite one another in the store.
     """
-    return f"{prefix}/{uuid.uuid4().hex}-{sanitize_filename(filename, fallback)}"
+    return entity_key(entity, f"{prefix}/{uuid.uuid4().hex}-{sanitize_filename(filename, fallback)}")
 
 
 def validate_upload(filename: str, content_type: str, data: bytes) -> str:

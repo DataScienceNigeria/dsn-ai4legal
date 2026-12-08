@@ -466,7 +466,7 @@ export function Issues({ entity }: Readonly<{ entity: string }>) {
   // An auditor reads the queue and acts on nothing, which is what an auditor
   // does everywhere else. The buttons are absent rather than disabled, because
   // a control that refuses is worse than one that is not offered.
-  const canAct = has("counsel", "head_of_legal", "admin");
+  const canAct = has("counsel", "head_of_legal");
   const [scope, setScope] = React.useState("");
   const issues = useApi<ContractIssue[]>(`/issues?status=${scope}`, [entity, scope]);
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
@@ -493,7 +493,7 @@ export function Issues({ entity }: Readonly<{ entity: string }>) {
             </Select>
           }
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[62rem]">
             <Row cols={ISSUE_COLS} head>
               <div>Issue</div>
@@ -712,7 +712,7 @@ export function Changes({ entity }: Readonly<{ entity: string }>) {
   const { has } = useRoles();
   // Determining a change is the lead's: it opens a matter and commits the
   // organisation to producing paper.
-  const canDecide = has("head_of_legal", "admin");
+  const canDecide = has("head_of_legal");
   const changes = useApi<ChangeRequest[]>("/change-requests", [entity]);
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
   const rows = changes.data ?? [];
@@ -729,7 +729,7 @@ export function Changes({ entity }: Readonly<{ entity: string }>) {
           title={`${rows.length} ${rows.length === 1 ? "request" : "requests"}`}
           subtitle={pending ? `${pending} waiting on Legal` : "Nothing waiting"}
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[58rem]">
             <Row cols={CHANGE_COLS} head>
               <div>What they want</div>

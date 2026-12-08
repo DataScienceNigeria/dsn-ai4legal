@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 import difflib
 import hashlib
 import logging
@@ -23,6 +22,7 @@ from app.db.models.library import (
     ClauseVariant,
     ClauseVersion,
     Playbook,
+    PlaybookVersion,
     Template,
     TemplateImport,
     TemplateVersion,
@@ -154,7 +154,7 @@ def create_clause(payload: ClauseCreate, db: Db, principal: CurrentUser) -> Clau
     is a draft like any other and still has to be published by someone with
     the authority to do it.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     category = payload.category.strip().upper()
     existing = db.execute(select(Clause).where(Clause.category == category)).scalar_one_or_none()
@@ -211,7 +211,7 @@ def propose_clause_version(
     category: str, payload: VersionProposal, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> ClauseVersion:
     """Proposals create a draft version rather than editing in place."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     clause = db.execute(
         select(Clause).where(Clause.category == category.upper())
     ).scalar_one_or_none()
@@ -300,7 +300,7 @@ def propose_variant_version(
     code: str, payload: VersionProposal, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> ClauseVersion:
     """A change to one variant, as a draft that supersedes only that variant."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     _checked_proposal(payload)
     variant = db.execute(
         select(ClauseVariant).where(ClauseVariant.code == code.upper())
@@ -401,10 +401,11 @@ def clause_diff(
 def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
     """Publication is a controlled act.
 
-    It requires the clause-owner role and a fresh authentication, and it
-    supersedes the previous version atomically. Counsel cannot publish alone.
+    It requires the Head of Legal, a reviewed version, an owner, a review
+    date and a source, and a fresh authentication, and it supersedes the
+    previous version atomically.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("publish a library version")
 
     clause_version = db.execute(
@@ -423,15 +424,37 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
         else db.get(Template, template_version.template_id)
     )
     _refuse_retired(owner, reference)
-    if version.status != VersionStatus.DRAFT.value:
+    if version.status == VersionStatus.UNDER_REVIEW.value:
+        raise Conflict("This version is still under review.")
+    if version.status == VersionStatus.DRAFT.value:
+        raise Conflict("Submit this version for review first.")
+    if version.status != VersionStatus.REVIEWED.value:
         raise Conflict(f"{reference} is {version.status} and cannot be published again.")
 
-    if clause_version is not None and clause_version.variant_id is not None:
-        _require_sources([clause_version])
+    errors: dict[str, str] = {}
+    if owner is None or not owner.owner_id:
+        errors["owner_id"] = "Name the owner of this clause or template before publishing."
+    today = date.today()
+    if version.review_date is None:
+        errors["review_date"] = "Set the review date before publishing."
+    elif not (today < version.review_date <= _months_later(today, 36)):
+        errors["review_date"] = "The review date must be between tomorrow and three years ahead."
+    if template_version is not None:
+        if not template_version.source_key:
+            errors["source"] = "Upload the Word source file before publishing."
+    elif clause_version is not None and clause_version.variant_id is not None:
+        variant = clause_version.variant
+        if variant is None or not variant.source_url:
+            errors["source"] = "Add the source link for this wording before publishing."
+    elif clause_version is not None:
+        if not (clause_version.provenance or "").strip():
+            errors["source"] = "Record where this wording came from before publishing."
+    if errors:
+        raise ValidationFailed("This version cannot be published yet.", errors)
+
     flags: list[str] = []
     if template_version is not None:
         _require_clean_placeholders(template_version)
-        flags = _flag_missing_word_source(template_version)
     model = ClauseVersion if clause_version else TemplateVersion
     _approve(db, model, version, uuid.UUID(principal.user_id))
 
@@ -458,14 +481,258 @@ def publish_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
         after_state={"status": VersionStatus.APPROVED.value, "flags": flags},
     )
     return Ack(
-        message=" ".join(
-            [
-                f"{reference} published. The previous version is superseded and remains "
-                "readable.",
-                *flags,
-            ]
-        )
+        message=f"{reference} published. The previous version is superseded and remains readable."
     )
+
+
+class ReviewDecision(BaseModel):
+    decision: str
+    note: str | None = None
+
+
+class ReasonIn(BaseModel):
+    reason: str = ""
+
+
+def _version_by_reference(db, reference: str):
+    clause_version = db.execute(
+        select(ClauseVersion).where(ClauseVersion.reference == reference)
+    ).scalar_one_or_none()
+    if clause_version is not None:
+        return clause_version, "clause_version"
+    template_version = db.execute(
+        select(TemplateVersion).where(TemplateVersion.reference == reference)
+    ).scalar_one_or_none()
+    if template_version is not None:
+        return template_version, "template_version"
+    if "-v" in reference:
+        playbook_id, _, number = reference.rpartition("-v")
+        try:
+            playbook_uuid = uuid.UUID(playbook_id)
+            version_number = int(number)
+        except ValueError:
+            return None, ""
+        playbook_version = db.execute(
+            select(PlaybookVersion).where(
+                PlaybookVersion.playbook_id == playbook_uuid,
+                PlaybookVersion.version == version_number,
+            )
+        ).scalar_one_or_none()
+        if playbook_version is not None:
+            return playbook_version, "playbook_version"
+    return None, ""
+
+
+def _submit(db, version, kind: str, principal) -> Ack:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    if version.status != VersionStatus.DRAFT.value:
+        raise Conflict(
+            f"Only a draft can be submitted for review. This version is {version.status}."
+        )
+    version.status = VersionStatus.UNDER_REVIEW.value
+    version.submitted_by_id = uuid.UUID(principal.user_id)
+    version.submitted_at = datetime.now(UTC)
+    label = getattr(version, "reference", str(version.id))
+    audit.record(
+        db,
+        action="version_submitted",
+        object_type=kind,
+        object_id=label,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={"status": version.status},
+    )
+    return Ack(message=f"{label} submitted for review.")
+
+
+def _review(db, version, kind: str, payload: ReviewDecision, principal) -> Ack:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    label = getattr(version, "reference", str(version.id))
+    if version.status != VersionStatus.UNDER_REVIEW.value:
+        raise Conflict("Only a version under review can be reviewed.")
+    me = uuid.UUID(principal.user_id)
+    preparers = {
+        getattr(version, "submitted_by_id", None),
+        getattr(version, "proposed_by_id", None),
+    }
+    if me in preparers:
+        raise Refused(
+            "This version cannot be reviewed yet.",
+            ["The person who prepared this version cannot review it."],
+        )
+    errors: dict[str, str] = {}
+    note = (payload.note or "").strip()
+    if payload.decision not in {"approve", "return"}:
+        errors["decision"] = "Choose approve or return."
+    if payload.decision == "return" and not (10 <= len(note) <= 2000):
+        errors["note"] = "Give a note between 10 and 2000 characters when returning a version."
+    if errors:
+        raise ValidationFailed("This version cannot be reviewed yet.", errors)
+    version.reviewed_by_id = me
+    version.reviewed_at = datetime.now(UTC)
+    version.review_note = note or None
+    version.status = (
+        VersionStatus.REVIEWED.value if payload.decision == "approve" else VersionStatus.DRAFT.value
+    )
+    audit.record(
+        db,
+        action="version_reviewed",
+        object_type=kind,
+        object_id=label,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={"status": version.status, "decision": payload.decision},
+    )
+    outcome = "approved for publication" if payload.decision == "approve" else "returned"
+    return Ack(message=f"{label} {outcome}.")
+
+
+def _suspend(db, version, kind: str, payload: ReasonIn, principal) -> Ack:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    label = getattr(version, "reference", str(version.id))
+    reason = (payload.reason or "").strip()
+    if not (10 <= len(reason) <= 2000):
+        raise ValidationFailed(
+            "This version cannot be suspended yet.",
+            {"reason": "Give a reason between 10 and 2000 characters."},
+        )
+    if version.status != VersionStatus.APPROVED.value:
+        raise Conflict("Only a published version can be suspended.")
+    version.status = VersionStatus.SUSPENDED.value
+    version.suspended_by_id = uuid.UUID(principal.user_id)
+    version.suspended_at = datetime.now(UTC)
+    version.suspension_reason = reason
+    audit.record(
+        db,
+        action="version_suspended",
+        object_type=kind,
+        object_id=label,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={"status": version.status, "reason": reason},
+    )
+    return Ack(message=f"{label} suspended.")
+
+
+def _reinstate(db, version, kind: str, payload: ReasonIn, principal) -> Ack:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    label = getattr(version, "reference", str(version.id))
+    reason = (payload.reason or "").strip()
+    if not (1 <= len(reason) <= 2000):
+        raise ValidationFailed(
+            "This version cannot be reinstated yet.",
+            {"reason": "Give a reason."},
+        )
+    if version.status != VersionStatus.SUSPENDED.value:
+        raise Conflict("Only a suspended version can be reinstated.")
+    version.status = VersionStatus.APPROVED.value
+    audit.record(
+        db,
+        action="version_reinstated",
+        object_type=kind,
+        object_id=label,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        after_state={"status": version.status, "reason": reason},
+    )
+    return Ack(message=f"{label} reinstated.")
+
+
+def _by_reference(db, reference: str):
+    version, kind = _version_by_reference(db, reference)
+    if version is None:
+        raise NotFound("That version was not found.")
+    return version, kind
+
+
+@router.post("/versions/{reference}/submit")
+def submit_version(reference: str, db: Db, principal: CurrentUser) -> Ack:
+    version, kind = _by_reference(db, reference)
+    return _submit(db, version, kind, principal)
+
+
+@router.post("/versions/{reference}/review")
+def review_version(reference: str, payload: ReviewDecision, db: Db, principal: CurrentUser) -> Ack:
+    version, kind = _by_reference(db, reference)
+    return _review(db, version, kind, payload, principal)
+
+
+@router.post("/versions/{reference}/suspend")
+def suspend_version(reference: str, payload: ReasonIn, db: Db, principal: CurrentUser) -> Ack:
+    version, kind = _by_reference(db, reference)
+    return _suspend(db, version, kind, payload, principal)
+
+
+@router.post("/versions/{reference}/reinstate")
+def reinstate_version(reference: str, payload: ReasonIn, db: Db, principal: CurrentUser) -> Ack:
+    version, kind = _by_reference(db, reference)
+    return _reinstate(db, version, kind, payload, principal)
+
+
+def _playbook_version(db, playbook_id: uuid.UUID, version_number: int) -> PlaybookVersion:
+    found = db.execute(
+        select(PlaybookVersion).where(
+            PlaybookVersion.playbook_id == playbook_id,
+            PlaybookVersion.version == version_number,
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise NotFound("That playbook version was not found.")
+    return found
+
+
+@router.post("/playbooks/{playbook_id}/versions/{version}/submit")
+def submit_playbook_version(
+    playbook_id: uuid.UUID, version: int, db: Db, principal: CurrentUser
+) -> Ack:
+    return _submit(db, _playbook_version(db, playbook_id, version), "playbook_version", principal)
+
+
+@router.post("/playbooks/{playbook_id}/versions/{version}/review")
+def review_playbook_version(
+    playbook_id: uuid.UUID,
+    version: int,
+    payload: ReviewDecision,
+    db: Db,
+    principal: CurrentUser,
+) -> Ack:
+    return _review(
+        db, _playbook_version(db, playbook_id, version), "playbook_version", payload, principal
+    )
+
+
+@router.post("/playbooks/{playbook_id}/versions/{version}/suspend")
+def suspend_playbook_version(
+    playbook_id: uuid.UUID,
+    version: int,
+    payload: ReasonIn,
+    db: Db,
+    principal: CurrentUser,
+) -> Ack:
+    found = _playbook_version(db, playbook_id, version)
+    ack = _suspend(db, found, "playbook_version", payload, principal)
+    playbook = db.get(Playbook, playbook_id)
+    if playbook is not None and playbook.current_version_id == found.id:
+        playbook.active = False
+        playbook.status = VersionStatus.SUSPENDED.value
+    return ack
+
+
+@router.post("/playbooks/{playbook_id}/versions/{version}/reinstate")
+def reinstate_playbook_version(
+    playbook_id: uuid.UUID,
+    version: int,
+    payload: ReasonIn,
+    db: Db,
+    principal: CurrentUser,
+) -> Ack:
+    found = _playbook_version(db, playbook_id, version)
+    ack = _reinstate(db, found, "playbook_version", payload, principal)
+    playbook = db.get(Playbook, playbook_id)
+    if playbook is not None and playbook.current_version_id == found.id:
+        playbook.active = True
+        playbook.status = VersionStatus.APPROVED.value
+    return ack
 
 
 def _require_clean_placeholders(version: TemplateVersion) -> None:
@@ -543,6 +810,8 @@ def _approve(db, model, version, approver: uuid.UUID) -> None:
             memory.supersede(db, "clause", previous.reference, version.reference)
 
     version.status = VersionStatus.APPROVED.value
+    version.published_by_id = approver
+    version.published_at = datetime.now(UTC)
     version.approved_by_id = approver
     version.approval_date = today
     version.effective_date = version.effective_date or today
@@ -550,12 +819,7 @@ def _approve(db, model, version, approver: uuid.UUID) -> None:
         version.review_date = _months_later(today, library_mapping.REVIEW_MONTHS)
 
 
-def _months_later(start: date, months: int) -> date:
-    month = start.month - 1 + months
-    year = start.year + month // 12
-    month = month % 12 + 1
-    day = min(start.day, calendar.monthrange(year, month)[1])
-    return date(year, month, day)
+_months_later = library_mapping.months_later
 
 
 @router.post("/versions/{reference}/reject")
@@ -568,7 +832,7 @@ def reject_version(
 ) -> Ack:
     """Withdraw an open proposal.
 
-    The proposer may withdraw their own. Head of Legal or an admin may withdraw
+    The proposer may withdraw their own. Head of Legal may withdraw
     someone else's, with a reason the proposer is told.
     """
     principal.require_role(*proposals.PROPOSAL_ROLES)
@@ -631,7 +895,7 @@ def get_open_draft(
     Shown before a new proposal is written, so nobody starts one only to have
     it refused.
     """
-    principal.require_role(*proposals.PROPOSAL_ROLES)
+    principal.require_role(*proposals.PROPOSAL_ROLES, Role.ADMIN)
     if kind == "clause":
         clause = db.execute(
             select(Clause).where(Clause.category == code.upper())
@@ -714,12 +978,24 @@ def add_to_clause_draft(
 
 
 @router.get("/templates")
-def list_templates(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[TemplateOut]:
+def list_templates(
+    db: Db,
+    principal: CurrentUser,
+    entity: WorkingEntity,
+    include_non_live: bool = Query(default=False),
+    record_class: str | None = Query(default=None),
+) -> list[TemplateOut]:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
     out = []
+    classes = [c.strip() for c in record_class.split(",") if c.strip()] if record_class else []
     for template in db.execute(
         select(Template).where(Template.retired_at.is_(None)).order_by(Template.name)
     ).scalars():
+        if classes:
+            if template.record_class not in classes:
+                continue
+        elif not include_non_live and template.record_class != "live":
+            continue
         if entity not in (template.entity_applicability or []):
             continue
         model = TemplateOut.model_validate(template)
@@ -791,7 +1067,7 @@ def import_agreement_template(
     It lands as a draft. Publishing it is the existing, separately authorised
     step, so importing a file still cannot put anything into production.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL)
     entities, place, sub, source = _template_metadata(
         name,
         agreement_type,
@@ -1250,7 +1526,7 @@ def rebuild_template_source(code: str, db: Db, principal: CurrentUser) -> dict:
     paper, so it only ever replaces the original when somebody chooses to, and
     only when the original is actually gone.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
@@ -1292,7 +1568,7 @@ def rebuild_template_source(code: str, db: Db, principal: CurrentUser) -> dict:
 def propose_template_version(
     code: str, payload: VersionProposal, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> TemplateVersion:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
@@ -1387,6 +1663,26 @@ def review_due(db: Db, principal: CurrentUser, within_days: int = 30) -> list[di
     return sorted(due, key=lambda row: row["review_date"])
 
 
+def playbook_version_out(version: PlaybookVersion) -> dict:
+    return {
+        "id": str(version.id),
+        "version": version.version,
+        "reference": version.reference,
+        "status": version.status,
+        "owner_id": str(version.owner_id) if version.owner_id else None,
+        "source": version.source,
+        "review_date": str(version.review_date) if version.review_date else None,
+        "submitted_by_id": str(version.submitted_by_id) if version.submitted_by_id else None,
+        "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
+        "reviewed_by_id": str(version.reviewed_by_id) if version.reviewed_by_id else None,
+        "reviewed_at": version.reviewed_at.isoformat() if version.reviewed_at else None,
+        "review_note": version.review_note,
+        "published_by_id": str(version.published_by_id) if version.published_by_id else None,
+        "published_at": version.published_at.isoformat() if version.published_at else None,
+        "snapshot": version.snapshot,
+    }
+
+
 def playbook_out(playbook: Playbook, db=None) -> dict:
     out = {
         "id": str(playbook.id),
@@ -1397,9 +1693,26 @@ def playbook_out(playbook: Playbook, db=None) -> dict:
         "version": playbook.version,
         "active": playbook.active,
         "required_clauses": playbook.required_clauses,
+        "owner_id": str(playbook.owner_id) if playbook.owner_id else None,
+        "source": playbook.source,
+        "review_date": str(playbook.review_date) if playbook.review_date else None,
+        "status": playbook.status,
+        "current_version_id": (
+            str(playbook.current_version_id) if playbook.current_version_id else None
+        ),
     }
     if db is not None:
         out["drafts"] = len(_playbook_drafts(db, playbook))
+        versions = list(
+            db.execute(
+                select(PlaybookVersion)
+                .where(PlaybookVersion.playbook_id == playbook.id)
+                .order_by(PlaybookVersion.version)
+            ).scalars()
+        )
+        out["versions"] = [playbook_version_out(v) for v in versions]
+        current = next((v for v in versions if v.id == playbook.current_version_id), None)
+        out["current_version"] = playbook_version_out(current) if current else None
     return out
 
 
@@ -1461,26 +1774,48 @@ def get_playbook(
         raise NotFound("No playbook is published for that agreement type.")
     return {
         "agreement_type": agreement_type,
-        "playbooks": [playbook_out(playbook) for playbook in found],
+        "playbooks": [playbook_out(playbook, db) for playbook in found],
     }
 
 
 @router.post("/playbooks/{playbook_id}/publish")
 def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> Ack:
-    """Publish every draft the playbook relies on, then put it into use.
-
-    The same authority and fresh authentication as publishing one version,
-    because this is publishing many. Each version is approved and recorded on
-    its own, so the audit trail reads the same as if each had been done by
-    hand.
-    """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    """Publish the reviewed current version and the clause versions it relies on."""
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("publish a playbook")
 
     playbook = db.get(Playbook, playbook_id, with_for_update=True)
     if playbook is None:
         raise NotFound("That playbook was not found.")
     _refuse_retired(playbook, playbook.name)
+
+    current = (
+        db.get(PlaybookVersion, playbook.current_version_id)
+        if playbook.current_version_id
+        else None
+    )
+    if current is None:
+        raise Conflict("Submit this version for review first.")
+    if current.status == VersionStatus.UNDER_REVIEW.value:
+        raise Conflict("This version is still under review.")
+    if current.status == VersionStatus.DRAFT.value:
+        raise Conflict("Submit this version for review first.")
+    if current.status != VersionStatus.REVIEWED.value:
+        raise Conflict(f"This playbook version is {current.status} and cannot be published again.")
+
+    errors: dict[str, str] = {}
+    if not (current.owner_id or playbook.owner_id):
+        errors["owner_id"] = "Name the owner of this playbook before publishing."
+    today = date.today()
+    review_date = current.review_date or playbook.review_date
+    if review_date is None:
+        errors["review_date"] = "Set the review date before publishing."
+    elif not (today < review_date <= _months_later(today, 36)):
+        errors["review_date"] = "The review date must be between tomorrow and three years ahead."
+    if not ((current.source or "").strip() or (playbook.source or "").strip()):
+        errors["source"] = "Record where this playbook came from before publishing."
+    if errors:
+        raise ValidationFailed("This playbook cannot be published yet.", errors)
 
     variants = _playbook_variants(db, playbook)
     codes = {r.get("variant") for r in playbook.required_clauses or [] if r.get("variant")}
@@ -1493,12 +1828,23 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
                 "the workbook again."
             ],
         )
+    unreviewed = sorted(
+        version.reference
+        for variant in variants
+        for version in variant.versions
+        if version.status in (VersionStatus.DRAFT.value, VersionStatus.UNDER_REVIEW.value)
+    )
+    if unreviewed:
+        raise Refused(
+            "This playbook cannot be published until its clause versions are reviewed.",
+            [f"{reference} has not been reviewed." for reference in unreviewed],
+        )
     missing = sorted(codes - {v.code for v in variants})
     unusable = sorted(
         v.code
         for v in variants
         if not any(
-            x.status in (VersionStatus.DRAFT.value, VersionStatus.APPROVED.value)
+            x.status in (VersionStatus.REVIEWED.value, VersionStatus.APPROVED.value)
             for x in v.versions
         )
     )
@@ -1508,7 +1854,12 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
             [f"{code} has no version to publish." for code in [*missing, *unusable]],
         )
 
-    drafts = _playbook_drafts(db, playbook)
+    drafts = [
+        version
+        for variant in variants
+        for version in variant.versions
+        if version.status == VersionStatus.REVIEWED.value
+    ]
     _require_sources(drafts)
     approver = uuid.UUID(principal.user_id)
     for version in drafts:
@@ -1526,6 +1877,10 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
     memory.index_variant_versions(db, drafts)
 
     was_active = playbook.active
+    current.status = VersionStatus.APPROVED.value
+    current.published_by_id = approver
+    current.published_at = datetime.now(UTC)
+    playbook.status = VersionStatus.APPROVED.value
     playbook.active = True
     audit.record(
         db,
@@ -1536,7 +1891,11 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
         actor_label=principal.name,
         entity=playbook.entity,
         before_state={"active": was_active},
-        after_state={"active": True, "versions_published": [v.reference for v in drafts]},
+        after_state={
+            "active": True,
+            "version": current.version,
+            "versions_published": [v.reference for v in drafts],
+        },
     )
     db.commit()
     return Ack(
@@ -1631,7 +1990,7 @@ def accept_import_candidates(
     principal: CurrentUser,
 ) -> dict:
     """Turn accepted candidates into draft clause versions, never approved ones."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     record = db.get(TemplateImport, import_id)
     if record is None:
@@ -1689,13 +2048,13 @@ def retire_item(
     kind: str, item_id: uuid.UUID, payload: RetireIn, db: Db, principal: CurrentUser
 ) -> Ack:
     """Delete in the library. The item is retired, never erased."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     return Ack(message=retirement.retire(db, kind, item_id, payload.reason, principal))
 
 
 @router.post("/library/{kind}/{item_id}/restore")
 def restore_item(kind: str, item_id: uuid.UUID, db: Db, principal: CurrentUser) -> Ack:
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     return Ack(message=retirement.restore(db, kind, item_id, principal))
 
 

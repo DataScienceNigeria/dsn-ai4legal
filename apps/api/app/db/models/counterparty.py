@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamped, UUIDPrimaryKey
+from app.domain.enums import RecordClass
 
 
 class Counterparty(UUIDPrimaryKey, Timestamped, Base):
@@ -35,6 +36,9 @@ class Counterparty(UUIDPrimaryKey, Timestamped, Base):
     negotiation_notes: Mapped[str | None] = mapped_column(Text)
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("counterparty.id", ondelete="SET NULL")
+    )
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
     )
 
     vendor: Mapped["Vendor | None"] = relationship(

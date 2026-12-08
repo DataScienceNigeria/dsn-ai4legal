@@ -264,6 +264,58 @@
   .table-scroll {
     @apply -mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0;
     scrollbar-width: thin;
+    /* Covers scroll with the content (local) and are revealed as shadows
+       (scroll) only on a side that still has hidden content. */
+    background-image:
+      linear-gradient(to right, hsl(var(--card)), hsl(var(--card) / 0)),
+      linear-gradient(to left, hsl(var(--card)), hsl(var(--card) / 0)),
+      linear-gradient(to right, hsl(var(--foreground) / 0.14), hsl(var(--foreground) / 0)),
+      linear-gradient(to left, hsl(var(--foreground) / 0.14), hsl(var(--foreground) / 0));
+    background-position: 0 0, 100% 0, 0 0, 100% 0;
+    background-repeat: no-repeat;
+    background-size: 2.5rem 100%, 2.5rem 100%, 1rem 100%, 1rem 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+
+  .table-scroll [role="row"] > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background-color: hsl(var(--card));
+    border-right: 1px solid hsl(var(--border));
+    padding-left: 1rem;
+  }
+
+  .table-scroll [role="row"] > :first-child[role="columnheader"] {
+    background-color: hsl(var(--muted));
+  }
+
+  .table-scroll .row-sticky-last > :last-child {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    background-color: hsl(var(--card));
+    border-left: 1px solid hsl(var(--border));
+    padding-right: 1rem;
+  }
+
+  .table-scroll .row-sticky-last > :last-child[role="columnheader"] {
+    background-color: hsl(var(--muted));
+  }
+
+  @media (min-width: 640px) {
+    .table-scroll [role="row"] > :first-child {
+      padding-left: 1.25rem;
+    }
+
+    .table-scroll .row-sticky-last > :last-child {
+      padding-right: 1.25rem;
+    }
+  }
+
+  .table-scroll--no-sticky [role="row"] > :first-child,
+  .table-scroll--no-sticky .row-sticky-last > :last-child {
+    position: static;
   }
 }
 

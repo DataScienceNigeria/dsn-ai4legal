@@ -39,7 +39,7 @@ const DECISION_TONE: Record<string, "good" | "warn" | "bad" | "neutral"> = {
 export default function AgreementChanges() {
   const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
-  const canDecide = has("head_of_legal", "admin");
+  const canDecide = has("head_of_legal");
 
   const changes = useApi<ChangeRequest[]>(`/contracts/${contractId}/change-requests`, [
     contractId,

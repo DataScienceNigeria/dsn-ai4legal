@@ -123,7 +123,7 @@ export function PortalSideNav() {
   return (
     <nav
       aria-label="Portal sections"
-      className="w-full shrink-0 lg:w-60"
+      className="w-full min-w-0 max-w-full shrink-0 lg:w-60"
     >
       <ul className="flex gap-1.5 overflow-x-auto pb-1 lg:sticky lg:top-6 lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
         {links.map((link) => {
@@ -131,14 +131,14 @@ export function PortalSideNav() {
             pathname === link.href ||
             (link.href !== "/portal" && pathname.startsWith(`${link.href}/`));
           return (
-            <li key={link.href} className="min-w-0">
+            <li key={link.href} className="shrink-0 lg:min-w-0 lg:shrink">
               <Link
                 href={link.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex items-start gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 no-underline transition-colors lg:whitespace-normal",
+                  "flex min-h-11 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background lg:items-start lg:whitespace-normal",
                   active
-                    ? "bg-heading/10 text-heading"
+                    ? "bg-heading/10 font-medium text-heading underline decoration-2 underline-offset-4"
                     : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
                 )}
               >

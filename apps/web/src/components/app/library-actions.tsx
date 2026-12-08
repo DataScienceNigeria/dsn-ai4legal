@@ -26,8 +26,8 @@ import {
 } from "@/components/ui";
 import { api, ApiError, download, postForm, type TemplateProblem } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
-import type { Clause, Fallback, OpenDraft, Playbook } from "@/lib/types";
-import { cn, titleCase } from "@/lib/utils";
+import type { Clause, Fallback, OpenDraft, Playbook, RequiredClause } from "@/lib/types";
+import { cn, formatDate, titleCase } from "@/lib/utils";
 
 const AUTHORITIES = ["house", "fallback_1", "fallback_2", "fallback_3", "outside"];
 
@@ -364,39 +364,164 @@ export function ProposeVersion({
   );
 }
 
+export const VERSION_STATUS_LABELS: Record<string, string> = {
+  draft: "Draft",
+  under_review: "Under review",
+  reviewed: "Approved, awaiting publication",
+  approved: "Published",
+  suspended: "Suspended",
+  superseded: "Superseded",
+  withdrawn: "Archived",
+};
+
+export function VersionStatusPill({ status }: Readonly<{ status: string }>) {
+  const tone =
+    status === "approved"
+      ? "good"
+      : status === "under_review" || status === "reviewed"
+        ? "warn"
+        : status === "suspended"
+          ? "bad"
+          : "neutral";
+  return <Pill tone={tone}>{VERSION_STATUS_LABELS[status] ?? titleCase(status)}</Pill>;
+}
+
+export function VersionMeta({
+  version,
+}: Readonly<{
+  version: {
+    submitted_by_id?: string | null;
+    submitted_at?: string | null;
+    reviewed_by_id?: string | null;
+    reviewed_at?: string | null;
+    published_by_id?: string | null;
+    published_at?: string | null;
+  };
+}>) {
+  const who = (id: string | null | undefined) => (id ? ` ${id.slice(0, 8)}` : "");
+  const lines = [
+    version.submitted_at
+      ? `Prepared by${who(version.submitted_by_id)} on ${formatDate(version.submitted_at)}`
+      : null,
+    version.reviewed_at
+      ? `Reviewed by${who(version.reviewed_by_id)} on ${formatDate(version.reviewed_at)}`
+      : null,
+    version.published_at
+      ? `Published by${who(version.published_by_id)} on ${formatDate(version.published_at)}`
+      : null,
+  ].filter(Boolean);
+  if (lines.length === 0) return null;
+  return <span className="text-xs text-muted-foreground">{lines.join(" \u00b7 ")}</span>;
+}
+
 export function VersionDecision({
   reference,
   status,
   proposedById,
+  submittedById,
+  ownerId,
+  reviewDate,
+  source,
   onDone,
 }: Readonly<{
   reference: string;
   status: string;
   proposedById?: string | null;
+  submittedById?: string | null;
+  ownerId?: string | null;
+  reviewDate?: string | null;
+  source?: string | null;
   onDone: () => void;
 }>) {
   const { has } = useRoles();
   const { me } = useSession();
-  const [confirming, setConfirming] = React.useState<"publish" | "reject" | null>(null);
+  const [confirming, setConfirming] = React.useState<
+    "publish" | "reject" | "review" | "suspend" | "reinstate" | null
+  >(null);
+  const [note, setNote] = React.useState("");
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
 
-  const act = useAction(async (action: string) => {
-    await api(`/versions/${reference}/${action}`, { method: "POST" });
+  const act = useAction(async (action: string, body?: Record<string, unknown>) => {
+    await api(`/versions/${reference}/${action}`, { method: "POST", ...(body ? { body } : {}) });
     onDone();
     setConfirming(null);
+    setNote("");
   });
 
-  if (status !== "draft" || !has("head_of_legal", "admin")) return null;
+  const canReview = has("counsel", "head_of_legal");
+  const isOwn = [proposedById, submittedById].some((id) => id && id === me?.id);
+  const missing = [
+    !ownerId ? "owner" : null,
+    !reviewDate ? "review date" : null,
+    !source ? "source" : null,
+  ].filter(Boolean) as string[];
+  const serverErrors = act.error?.problem.field_errors ?? {};
+  const errorFor = (name: string) => errors[name] ?? serverErrors[name];
+
+  const buttons: React.ReactNode[] = [];
+  if (status === "draft" && canReview) {
+    buttons.push(
+      <Button key="submit" size="sm" onClick={() => void act.run("submit")} disabled={act.busy}>
+        Submit for review
+      </Button>,
+    );
+  }
+  if (status === "draft" && has("head_of_legal")) {
+    buttons.push(
+      <Button
+        key="withdraw"
+        size="sm"
+        variant="destructive"
+        onClick={() => setConfirming("reject")}
+      >
+        Withdraw
+      </Button>,
+    );
+  }
+  if (status === "under_review" && canReview && !isOwn) {
+    buttons.push(
+      <Button key="review" size="sm" variant="primary" onClick={() => setConfirming("review")}>
+        Review
+      </Button>,
+    );
+  }
+  if (status === "reviewed" && has("head_of_legal")) {
+    buttons.push(
+      <Button
+        key="publish"
+        size="sm"
+        variant="primary"
+        disabled={missing.length > 0}
+        title={missing.length ? `Needs ${missing.join(", ")}` : undefined}
+        onClick={() => setConfirming("publish")}
+      >
+        Publish
+      </Button>,
+    );
+  }
+  if (status === "approved" && has("head_of_legal")) {
+    buttons.push(
+      <Button key="suspend" size="sm" variant="destructive" onClick={() => setConfirming("suspend")}>
+        Suspend
+      </Button>,
+    );
+  }
+  if (status === "suspended" && has("head_of_legal")) {
+    buttons.push(
+      <Button key="reinstate" size="sm" onClick={() => setConfirming("reinstate")}>
+        Reinstate
+      </Button>,
+    );
+  }
+
+  if (buttons.length === 0 && status !== "reviewed") return null;
 
   return (
     <>
-      <Button size="sm" variant="primary" onClick={() => setConfirming("publish")}>
-        <Icon name="review" className="h-4 w-4" />
-        Publish
-      </Button>
-      <Button size="sm" variant="destructive" onClick={() => setConfirming("reject")}>
-        <Icon name="trash" className="h-4 w-4" />
-        Withdraw
-      </Button>
+      {buttons}
+      {status === "reviewed" && missing.length > 0 ? (
+        <span className="text-xs text-muted-foreground">Needs {missing.join(", ")}.</span>
+      ) : null}
       <Confirm
         open={confirming === "publish"}
         title={`Publish ${reference}`}
@@ -407,6 +532,88 @@ export function VersionDecision({
         onCancel={() => setConfirming(null)}
         onConfirm={() => void act.run("publish")}
       />
+      <Modal
+        open={confirming === "review"}
+        title={`Review ${reference}`}
+        subtitle="Approving moves it to publication. Returning it sends it back to draft with your note."
+        onClose={() => setConfirming(null)}
+        footer={
+          <>
+            <Button onClick={() => setConfirming(null)}>Cancel</Button>
+            <Button
+              disabled={act.busy}
+              onClick={() => {
+                if (note.trim().length < 3) {
+                  setErrors({ note: "Give a note of at least 3 characters." });
+                  return;
+                }
+                void act.run("review", { decision: "return", note });
+              }}
+            >
+              Return to draft
+            </Button>
+            <Button
+              variant="primary"
+              disabled={act.busy}
+              onClick={() => void act.run("review", { decision: "approve", note: note || null })}
+            >
+              Approve
+            </Button>
+          </>
+        }
+      >
+        <Field label="Note" hint="Required when returning, optional when approving." error={errorFor("note")}>
+          <Textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        </Field>
+        {act.error ? (
+          <Refusal
+            title="That review was refused"
+            reason={act.error.message}
+            reasons={act.error.reasons}
+          />
+        ) : null}
+      </Modal>
+      <Modal
+        open={confirming === "suspend" || confirming === "reinstate"}
+        title={confirming === "suspend" ? `Suspend ${reference}` : `Reinstate ${reference}`}
+        subtitle={
+          confirming === "suspend"
+            ? "A suspended version cannot be used until it is reinstated."
+            : "Reinstating makes the version published again."
+        }
+        onClose={() => setConfirming(null)}
+        footer={
+          <>
+            <Button onClick={() => setConfirming(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              disabled={act.busy}
+              onClick={() => {
+                if (note.trim().length < 10) {
+                  setErrors({ reason: "Give a reason of at least 10 characters." });
+                  return;
+                }
+                void act.run(confirming === "suspend" ? "suspend" : "reinstate", {
+                  reason: note,
+                });
+              }}
+            >
+              {confirming === "suspend" ? "Suspend it" : "Reinstate it"}
+            </Button>
+          </>
+        }
+      >
+        <Field label="Reason" required error={errorFor("reason")}>
+          <Textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        </Field>
+        {act.error ? (
+          <Refusal
+            title="That change was refused"
+            reason={act.error.message}
+            reasons={act.error.reasons}
+          />
+        ) : null}
+      </Modal>
       <WithdrawDialog
         open={confirming === "reject"}
         reference={reference}
@@ -420,6 +627,63 @@ export function VersionDecision({
       />
       <StepUpGate action="Publishing a library version" state={act} />
     </>
+  );
+}
+
+export function TemplateVersionList({
+  template,
+  onChanged,
+}: Readonly<{
+  template: { code: string; owner_id: string | null; versions: import("@/lib/types").TemplateVersion[] };
+  onChanged: () => void;
+}>) {
+  const [status, setStatus] = React.useState("all");
+  const versions = template.versions.filter(
+    (version) => status === "all" || version.status === status,
+  );
+  return (
+    <Card>
+      <CardHeader
+        title="Version history"
+        subtitle="A version is kept forever. Only one is in force, and only the Head of Legal publishes."
+      />
+      <CardBody className="space-y-3">
+        <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="all">All statuses</option>
+          {Object.entries(VERSION_STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
+        {versions.length === 0 ? (
+          <Empty title="No version matches that status" />
+        ) : (
+          <div className="space-y-2">
+            {versions.map((version) => (
+              <div key={version.id} className="flex flex-wrap items-center gap-2 rounded-md border p-3">
+                <Mono>{version.reference}</Mono>
+                <VersionStatusPill status={version.status} />
+                <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+                  {version.change_summary ?? "No change note"}
+                </span>
+                <VersionMeta version={version} />
+                <VersionDecision
+                  reference={version.reference}
+                  status={version.status}
+                  proposedById={version.proposed_by_id}
+                  submittedById={version.submitted_by_id}
+                  ownerId={template.owner_id}
+                  reviewDate={version.review_date}
+                  source={version.import_id ? `Library import ${version.import_id}` : null}
+                  onDone={onChanged}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 
@@ -493,7 +757,10 @@ export function PlaybookView({ agreementType }: Readonly<{ agreementType: string
   );
   const playbooks = found.data?.playbooks ?? [];
   const [chosen, setChosen] = React.useState<string>("");
+  const [viewing, setViewing] = React.useState<string | null>(null);
   const playbook = playbooks.find((item) => item.id === chosen) ?? playbooks[0];
+  const shownVersion =
+    playbook?.versions?.find((version) => version.id === viewing) ?? playbook?.current_version;
 
   return (
     <>
@@ -545,6 +812,37 @@ export function PlaybookView({ agreementType }: Readonly<{ agreementType: string
               {playbook.active ? "" : ", not published yet"}. A clause marked critical stops issue outright;
               major and minor are reported and can be accepted with a reason.
             </p>
+          ) : null}
+          {playbook?.versions?.length ? (
+            <div className="mt-4 space-y-2 border-t pt-3">
+              <p className="text-sm font-medium">Versions</p>
+              {playbook.versions.map((version) => (
+                <div key={version.id} className="flex flex-wrap items-center gap-2 text-sm">
+                  <Mono>v{version.version}</Mono>
+                  <VersionStatusPill status={version.status} />
+                  <VersionMeta version={version} />
+                  <Button size="sm" onClick={() => setViewing(version.id)}>
+                    View
+                  </Button>
+                </div>
+              ))}
+              {shownVersion ? (
+                <div className="rounded-md border bg-muted/30 p-3 text-sm">
+                  <p className="mb-2 text-xs text-muted-foreground">
+                    Snapshot of v{shownVersion.version}, read-only.
+                  </p>
+                  <ul className="space-y-1">
+                    {((shownVersion.snapshot.required_clauses as RequiredClause[] | undefined) ?? []).map(
+                      (clause) => (
+                        <li key={`${clause.category}-${clause.variant ?? clause.name}`}>
+                          <Mono>{clause.variant ?? clause.category}</Mono> {clause.name}
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </DataState>
       </Modal>
@@ -1126,6 +1424,10 @@ export function ClauseVersionList({
   clause,
   onChanged,
 }: Readonly<{ clause: Clause; onChanged: () => void }>) {
+  const [status, setStatus] = React.useState("all");
+  const versions = clause.versions.filter(
+    (version) => status === "all" || version.status === status,
+  );
   return (
     <Card>
       <CardHeader
@@ -1133,24 +1435,35 @@ export function ClauseVersionList({
         subtitle="Superseded versions are never deleted, and a draft is not house position."
         actions={<ClauseDiff category={clause.category} />}
       />
-      <CardBody>
-        {clause.versions.length === 0 ? (
+      <CardBody className="space-y-3">
+        <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="all">All statuses</option>
+          {Object.entries(VERSION_STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
+        {versions.length === 0 ? (
           <Empty title="This clause has no versions" />
         ) : (
           <div className="space-y-2">
-            {clause.versions.map((version) => (
+            {versions.map((version) => (
               <div key={version.id} className="flex flex-wrap items-center gap-2 rounded-md border p-3">
                 <Mono>{version.reference}</Mono>
-                <Pill tone={version.status === "approved" ? "good" : "neutral"}>
-                  {titleCase(version.status)}
-                </Pill>
+                <VersionStatusPill status={version.status} />
                 <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
                   {version.house_position}
                 </span>
+                <VersionMeta version={version} />
                 <VersionDecision
                   reference={version.reference}
                   status={version.status}
                   proposedById={version.proposed_by_id}
+                  submittedById={version.submitted_by_id}
+                  ownerId={clause.owner_id}
+                  reviewDate={version.review_date}
+                  source={version.provenance}
                   onDone={onChanged}
                 />
               </div>

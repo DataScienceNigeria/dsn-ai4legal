@@ -81,7 +81,7 @@ def check_workbook(
     file: Annotated[UploadFile, File()],
 ) -> dict:
     """Check the workbook and record what it would do. Nothing else is written."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     data = file.file.read()
     filename = storage.sanitize_filename(file.filename, "library.xlsx")
@@ -181,7 +181,7 @@ def apply_workbook(
     since the check: a draft somebody opened in the meantime is theirs, and
     the workbook does not write over it.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     payload = payload or ApplyRequest()
 
     record = db.get(LibraryImport, import_id, with_for_update=True)

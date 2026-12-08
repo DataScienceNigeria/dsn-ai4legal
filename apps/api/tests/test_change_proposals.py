@@ -90,30 +90,37 @@ def test_withdraw_and_replace_need_the_right_person_and_a_reason():
     client = TestClient(app)
     lead, counsel = _headers(client, LEAD), _headers(client, COUNSEL)
     admin = _headers(client, "emeka.obi@dsn.example")
-    category, clause_id = _clause(client, lead)
+    other = _headers(client, "amaka.eze@dsn.example")
+    category, clause_id = _clause(client, counsel)
     first = f"CLS-{category}-v1.0"
     try:
-        assert client.post(f"/api/v1/versions/{first}/reject", headers=counsel).status_code == 403
-        missing = client.post(f"/api/v1/versions/{first}/reject", headers=admin, json={})
+        assert client.post(f"/api/v1/versions/{first}/reject", headers=other).status_code == 403
+        assert (
+            client.post(
+                f"/api/v1/versions/{first}/reject", headers=admin, json={"reason": "Admin tidy"}
+            ).status_code
+            == 403
+        )
+        missing = client.post(f"/api/v1/versions/{first}/reject", headers=lead, json={})
         assert missing.status_code == 422
         assert "reason" in missing.json()["field_errors"]
 
         proposal = {"change_summary": "A fresh approach", "house_position": "New."}
         not_lead = client.post(
             f"/api/v1/clauses/{category}/versions",
-            headers=counsel,
+            headers=other,
             json={**proposal, "replaces": first, "replace_reason": "Better"},
         )
         assert not_lead.status_code == 403
         no_reason = client.post(
             f"/api/v1/clauses/{category}/versions",
-            headers=admin,
+            headers=lead,
             json={**proposal, "replaces": first},
         )
         assert no_reason.status_code == 422
         replaced = client.post(
             f"/api/v1/clauses/{category}/versions",
-            headers=admin,
+            headers=lead,
             json={**proposal, "replaces": first, "replace_reason": "Board asked for a rewrite"},
         )
         assert replaced.status_code == 201, replaced.text

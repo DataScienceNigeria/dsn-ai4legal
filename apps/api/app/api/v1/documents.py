@@ -256,6 +256,9 @@ def _store_counterparty_paper(
         open_items=[COUNTERPARTY_DISCLAIMER],
         consistency_checks=[],
     )
+    from app.services.record_class import inherit_record_class
+
+    inherit_record_class(document, matter)
     db.add(document)
     db.flush()
     if matter.next_action == counterparty_route.DRAFT_NEEDED:
@@ -293,7 +296,7 @@ def add_counterparty_paper(
     scan is quarantined and the refusal is recorded, because a document that
     arrived from outside is exactly where a hostile payload would be.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     if matter is None:
@@ -345,7 +348,7 @@ def adopt_attachment_as_paper(
     so the reviewer is looking at the bytes the requester actually sent. The
     attachment stays where it is: it is the record of what arrived.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     if matter is None:
@@ -410,6 +413,15 @@ def template_values(
     if not principal.in_entity(matter.entity):
         raise NotFound("That matter was not found.")
     version = review_routes.template_for(db, matter, template_reference)
+    from app.services.record_class import guard_usable_on_matter
+
+    _template = db.get(Template, version.template_id)
+    guard_usable_on_matter(
+        matter,
+        _template,
+        field="template_reference",
+        name=_template.name if _template else template_reference,
+    )
     organisation = db.execute(
         select(Organisation).where(Organisation.entity_code == matter.entity)
     ).scalar_one_or_none()
@@ -433,7 +445,7 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
     Nothing generative happens here, which is what makes tier 1 auto-issue
     defensible.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, payload.matter_id)
     if matter is None or not principal.in_entity(matter.entity):
@@ -455,7 +467,9 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
         raise NotFound("That template version was not found.")
 
     refusals: list[str] = []
-    if version.status != VersionStatus.APPROVED.value:
+    if version.status == VersionStatus.SUSPENDED.value:
+        pass
+    elif version.status != VersionStatus.APPROVED.value:
         refusals.append(
             f"{version.reference} is {version.status}. Only an approved version may generate."
         )
@@ -463,6 +477,19 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
         refusals.append(f"{version.reference} does not take effect until {version.effective_date}.")
 
     template = db.get(Template, version.template_id)
+    from app.services.record_class import guard_usable_on_matter
+
+    guard_usable_on_matter(
+        matter,
+        template,
+        field="template_reference",
+        name=template.name if template else version.reference,
+    )
+    if version.status == VersionStatus.SUSPENDED.value:
+        refusals.append(
+            f"{template.name if template else version.reference} is suspended: "
+            f"{version.suspension_reason or 'no reason recorded.'}"
+        )
     if template and template.retired_at is not None:
         refusals.append(f"{template.code} is retired and can no longer generate.")
     retired_clauses = sorted(
@@ -614,6 +641,9 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
         open_items=result.open_items,
         consistency_checks=[c.as_dict() for c in result.checks],
     )
+    from app.services.record_class import inherit_record_class
+
+    inherit_record_class(document, matter)
     if result.file is not None:
         document.storage_key = (
             f"matters/{matter.number}{GENERATED_FILE}{version.reference}-"
@@ -734,7 +764,7 @@ def confirm_party_details(
 ) -> DocumentOut:
     """Legal records that the draft still names the party correctly after a
     register change, so it may go forward without regeneration."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     document = db.get(Document, document_id)
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
@@ -907,7 +937,7 @@ def list_documents(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list
 @router.put("/documents/{document_id}/source")
 def save_document_source(document_id: uuid.UUID, principal: CurrentUser) -> None:
     """Refused. Edits are made in Google Drive and brought in with a pull."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     raise Conflict(SOURCE_SAVE_CLOSED)
 
 
@@ -1471,7 +1501,7 @@ def decide_finding(
     # A concession, indexed at the moment it is made. Only accepted findings:
     # a rejection is the house holding a position memory already knows from the
     # playbook, and indexing every complaint would bury the concessions.
-    memory.index_finding(db, finding, matter=matter)
+    memory.index_finding(db, finding, entity=matter.entity, matter=matter)
 
     if finding.interaction_id:
         from app.ai.gateway import record_human_decision
@@ -1516,7 +1546,7 @@ def recheck_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
     approved or signed against that hash changes, and an executed copy is
     refused outright rather than touched at all.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     document = db.get(Document, document_id)
     if document is None:
@@ -1580,7 +1610,7 @@ def auto_issue(
     Every reason it might not be safe is checked first, and the issued document
     joins the monthly quality sample so automation stays under review.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     if matter is None:
@@ -1730,7 +1760,7 @@ def review_sample(
     principal: CurrentUser,
     notes: str | None = None,
 ) -> Ack:
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL)
 
     sample = db.get(QualitySample, sample_id)
     if sample is None:

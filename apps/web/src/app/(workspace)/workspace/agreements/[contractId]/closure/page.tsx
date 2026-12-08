@@ -233,7 +233,7 @@ export default function ContractClosure() {
   const params = useRouteParams<{ contractId: string }>();
   const id = params.contractId;
   const { has } = useRoles();
-  const canAct = has("counsel", "head_of_legal", "admin");
+  const canAct = has("counsel", "head_of_legal");
 
   const closure = useApi<Closure>(`/contracts/${id}/closure`, [id]);
   const [data, setData] = React.useState<Closure | null>(null);

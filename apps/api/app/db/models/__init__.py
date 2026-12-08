@@ -31,6 +31,7 @@ from app.db.models.library import (
     ClauseVersion,
     LibraryImport,
     Playbook,
+    PlaybookVersion,
     Template,
     TemplateVersion,
 )
@@ -52,6 +53,7 @@ from app.db.models.platform import (
     OutboxEvent,
     RetentionPolicy,
 )
+from app.db.models.request_draft import RequestDraft
 from app.db.models.review_check import DocumentChange, GenerationFinding, GenerationReview
 
 __all__ = [
@@ -102,8 +104,10 @@ __all__ = [
     "Organisation",
     "OutboxEvent",
     "Playbook",
+    "PlaybookVersion",
     "Product",
     "Request",
+    "RequestDraft",
     "RequestType",
     "RetentionPolicy",
     "ReviewFinding",

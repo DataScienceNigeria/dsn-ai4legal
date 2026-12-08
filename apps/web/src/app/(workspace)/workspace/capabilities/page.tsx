@@ -689,7 +689,7 @@ export default function Capabilities() {
           title="Capability register"
           subtitle="See whether each capability is available, when it was last measured and whether it meets its threshold."
         />
-        <div className="table-scroll">
+        <div role="table" className="table-scroll">
           <div className="min-w-[68rem]">
             <Row cols="minmax(0,1.9fr) 9rem 6.5rem 8.125rem 6.5rem minmax(0,15rem)" head>
               <div>Capability</div>

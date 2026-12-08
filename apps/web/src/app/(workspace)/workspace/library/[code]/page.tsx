@@ -9,9 +9,11 @@ import {
   CandidateReview,
   PlaybookView,
   ProposeVersion,
+  TemplateVersionList,
   VersionDecision,
 } from "@/components/app/library-actions";
 import { OpenProposalCard, useOpenDraft } from "@/components/app/open-proposal";
+import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { RetireItem } from "@/components/app/retire-item";
 import { useRoles } from "@/components/app/session";
 import { WordViewer } from "@/components/app/word-viewer";
@@ -81,6 +83,7 @@ function TemplateHeader({
           )}
           <span>{titleCase(template.agreement_type)}</span>
           <span>{template.jurisdiction}</span>
+          <RecordClassBadge value={template.record_class} />
           {template.current?.effective_date ? (
             <span>Effective {formatDate(template.current.effective_date)}</span>
           ) : null}
@@ -144,7 +147,7 @@ export default function TemplatePage() {
   const template = useApi<Template>(`/templates/${code}`, [code]);
   const data = template.data;
   const draft = (data?.versions ?? []).find((version) => version.status === "draft");
-  const mayEdit = has("counsel", "head_of_legal", "admin");
+  const mayEdit = has("counsel", "head_of_legal");
 
   const viewingDraft =
     Boolean(draft) && (params.get("mode") === "draft" || (Boolean(data) && !data?.current));
@@ -178,13 +181,15 @@ export default function TemplatePage() {
         draft={draft}
         onToggleMode={() => setMode(viewingDraft ? "current" : "draft")}
         canPropose={mayEdit}
-        canExtract={Boolean(draft?.import_id) && has("head_of_legal", "admin")}
+        canExtract={Boolean(draft?.import_id) && has("head_of_legal")}
         onExtract={() => setExtracting(true)}
         onChanged={() => template.reload()}
         onRetired={(message) =>
           router.push(`/workspace/library?tab=templates&retired=${encodeURIComponent(message)}`)
         }
       />
+
+      <TemplateVersionList template={data} onChanged={() => template.reload()} />
 
       {extracting && draft?.import_id ? (
         <CandidateReview

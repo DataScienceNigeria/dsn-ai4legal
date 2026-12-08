@@ -33,6 +33,11 @@ const STATUS_TONE: Record<string, Tone> = {
   archived: "neutral",
   on_hold: "warn",
   closed_without_matter: "neutral",
+  verification_required: "warn",
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  verification_required: "Execution verification required",
 };
 
 const SEVERITY_TONE: Record<string, Tone> = {
@@ -63,7 +68,9 @@ export function TierPill({ tier }: Readonly<{ tier: string }>) {
 }
 
 export function StatusPill({ status }: Readonly<{ status: string }>) {
-  return <Pill tone={STATUS_TONE[status] ?? "neutral"}>{titleCase(status)}</Pill>;
+  return (
+    <Pill tone={STATUS_TONE[status] ?? "neutral"}>{STATUS_LABEL[status] ?? titleCase(status)}</Pill>
+  );
 }
 
 export function SeverityPill({ severity }: Readonly<{ severity: string }>) {

@@ -252,6 +252,15 @@ def generation_check(
     """Every field grouped by state, the hard blocks and the last review, without running it."""
     matter = _matter(db, principal, matter_id)
     version = template_for(db, matter, payload.template_reference)
+    from app.services.record_class import guard_usable_on_matter
+
+    _template = db.get(Template, version.template_id)
+    guard_usable_on_matter(
+        matter,
+        _template,
+        field="template_reference",
+        name=_template.name if _template else payload.template_reference,
+    )
     return _pre_payload(generation_state(db, matter, version, payload.facts))
 
 

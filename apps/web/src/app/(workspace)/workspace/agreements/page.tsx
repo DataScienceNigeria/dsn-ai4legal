@@ -6,12 +6,17 @@ import * as React from "react";
 
 import { HistoricalImport } from "@/components/app/historical-import";
 import { Changes, Issues } from "@/components/app/lifecycle-queues";
+import {
+  RECORD_CLASS_OPTIONS,
+  RecordClassBadge,
+} from "@/components/app/record-class-badge";
 import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
   Card,
   CardBody,
   CardHeader,
+  Chips,
   DataState,
   Empty,
   Field,
@@ -309,7 +314,7 @@ export default function Agreements() {
   const [renewing, setRenewing] = React.useState<Contract | null>(null);
   const [note, setNote] = React.useState<string | null>(null);
   const { has } = useRoles();
-  const canAct = has("counsel", "head_of_legal", "admin");
+  const canAct = has("counsel", "head_of_legal");
   const canFile = has("counsel", "head_of_legal");
   const router = useRouter();
 
@@ -321,6 +326,7 @@ export default function Agreements() {
 
   const [sort, setSort] = React.useState<Sortable>("executed_at");
   const [descending, setDescending] = React.useState(true);
+  const [recordClass, setRecordClass] = React.useState("all");
 
   function onSort(column: Sortable) {
     if (column === sort) {
@@ -334,7 +340,9 @@ export default function Agreements() {
   }
 
   const rows = React.useMemo(() => {
-    const all = [...(data ?? [])];
+    const all = [...(data ?? [])].filter(
+      (contract) => recordClass === "all" || (contract.record_class ?? "live") === recordClass,
+    );
     all.sort((left, right) => {
       const a = sortValue(left, sort);
       const b = sortValue(right, sort);
@@ -346,7 +354,7 @@ export default function Agreements() {
       return (a < b ? -1 : 1) * (descending ? -1 : 1);
     });
     return all;
-  }, [data, sort, descending]);
+  }, [data, sort, descending, recordClass]);
 
 
   /*
@@ -412,9 +420,19 @@ export default function Agreements() {
         </Notice>
       ) : null}
 
+      <Chips
+        options={[
+          { id: "all", label: "All records" },
+          ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
+        ]}
+        active={recordClass}
+        onChange={setRecordClass}
+        label="Show only one record type"
+      />
+
       <Card>
-        <CardHeader title={`${data?.length ?? 0} agreements`} subtitle={`Entity ${entity}`} />
-        <div className="table-scroll">
+        <CardHeader title={`${rows.length} agreements`} subtitle={`Entity ${entity}`} />
+        <div role="table" className="table-scroll">
           <div className="min-w-[70rem]">
             <Row cols={COLS} head>
               <SortHead column="reference" active={sort === "reference"} descending={descending} onSort={onSort} />
@@ -459,6 +477,7 @@ export default function Agreements() {
                         {contract.matter_number}
                       </div>
                     ) : null}
+                    <RecordClassBadge value={contract.record_class} />
                   </button>
                   {/*
                     Plain text, not a link back to the matter. The matter's own

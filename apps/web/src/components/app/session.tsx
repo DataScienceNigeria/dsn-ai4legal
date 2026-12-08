@@ -51,12 +51,19 @@ export function useRoles() {
       isHeadOfLegal: roles.includes("head_of_legal"),
       isLegal: roles.includes("counsel"),
       isAdmin: roles.includes("admin"),
+      technicalOnly:
+        roles.includes("admin") && !roles.includes("counsel") && !roles.includes("head_of_legal"),
       isAuditor: roles.includes("auditor"),
-      readOnly: roles.length > 0 && roles.every((role) => role === "auditor" || role === "management"),
+      readOnly:
+        (roles.length > 0 && roles.every((role) => role === "auditor" || role === "management")) ||
+        (roles.includes("admin") && !roles.includes("counsel") && !roles.includes("head_of_legal")),
     }),
     [roles],
   );
 }
+
+export const ADMIN_NOT_LEGAL =
+  "Administrators run the platform and have read access here. Legal actions are taken by counsel and the Head of Legal.";
 
 export function SessionProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const router = useRouter();

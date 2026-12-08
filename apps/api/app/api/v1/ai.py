@@ -29,7 +29,7 @@ from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document, ReviewFinding
 from app.db.models.governance import Communication, ExtractedValue
 from app.db.models.intake import Attachment
-from app.db.models.library import Clause, Playbook
+from app.db.models.library import Clause, Playbook, PlaybookVersion
 from app.db.models.matter import DecisionRecord, Matter
 from app.domain.enums import (
     CommunicationClass,
@@ -159,6 +159,8 @@ def _prose(output: dict) -> str:
 
 ASK_RECORDS = 40
 ASK_POOL = 80
+
+DRAFTING_SOURCE_TYPES = ["clause", "template", "decision", "playbook"]
 
 ASK_ROLES = (
     Role.COUNSEL,
@@ -697,7 +699,9 @@ def inbox(
         stmt = stmt.where(Communication.mailbox_labels.contains([state.upper()]))
 
     out = []
-    for record in db.execute(stmt.order_by(Communication.received_at.desc()).limit(limit)).scalars():
+    for record in db.execute(
+        stmt.order_by(Communication.received_at.desc()).limit(limit)
+    ).scalars():
         model = CommunicationOut.model_validate(record)
         model.age_days = (datetime.now(UTC) - record.received_at).days
         out.append(model)
@@ -759,7 +763,7 @@ def classify(communication_id: uuid.UUID, db: Db, principal: CurrentUser) -> Com
 
     Nothing is sent and no matter is created until Legal confirms.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(Communication, communication_id)
     if record is None:
@@ -833,7 +837,7 @@ def classify(communication_id: uuid.UUID, db: Db, principal: CurrentUser) -> Com
 @router.post("/extract/{communication_id}")
 def extract(communication_id: uuid.UUID, db: Db, principal: CurrentUser) -> list[dict]:
     """Pull the facts out, each with the sentence it came from."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(Communication, communication_id)
     if record is None:
@@ -903,7 +907,7 @@ def extract(communication_id: uuid.UUID, db: Db, principal: CurrentUser) -> list
 def decide_extracted(
     value_id: uuid.UUID, payload: ExtractionDecision, db: Db, principal: CurrentUser
 ) -> Ack:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     # The fact is reached through its message, the same way the attachment is.
     # extracted_value is readable across entities, so its own identifier alone
@@ -931,7 +935,7 @@ def correct_classification(
     """Corrections feed the evaluation set (LOP-M09-US-02)."""
     # Classification is legal's call, and only on mail in an entity the caller
     # belongs to: a correction changes what the evaluation set learns from.
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(Communication, communication_id)
     if record is None or not principal.in_entity(record.entity):
         raise NotFound(MESSAGE_NOT_FOUND)
@@ -957,7 +961,7 @@ def confirm_from_inbox(
     principal: CurrentUser,
 ) -> dict:
     """Create a matter from correspondence, once a person confirms it."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(Communication, communication_id)
     if record is None:
@@ -965,7 +969,7 @@ def confirm_from_inbox(
     if record.matter_id:
         raise Conflict("This message is already linked to a matter.")
 
-    from app.db.models.intake import Attachment, RequestType
+    from app.db.models.intake import RequestType
 
     request_type = db.execute(
         select(RequestType).where(RequestType.code == payload.request_type_code)
@@ -1057,7 +1061,7 @@ def confirm_from_inbox(
 @router.post("/draft/{matter_id}", status_code=201)
 def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser) -> dict:
     """A grounded first draft for a bespoke agreement, M05."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     if matter is None:
@@ -1086,7 +1090,7 @@ def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser
         db,
         f"{matter.title} {brief}",
         matter.entity,
-        source_types=["clause", "template", "contract", "decision", "playbook"],
+        source_types=DRAFTING_SOURCE_TYPES,
         limit=12,
     )
 
@@ -1299,7 +1303,7 @@ def review_counterparty_paper(
     playbook_id: uuid.UUID | None = None,
 ) -> list[ReviewFinding]:
     """Compare counterparty paper to the playbook and rank the difference, M06."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     document = db.get(Document, document_id)
@@ -1345,6 +1349,16 @@ def review_counterparty_paper(
                 "meaningless without house positions and fallbacks."
             ],
         )
+    current_version = (
+        db.get(PlaybookVersion, playbook.current_version_id)
+        if playbook.current_version_id
+        else None
+    )
+    document.playbook_version_ref = (
+        current_version.reference
+        if current_version is not None
+        else f"{playbook.id}-v{playbook.version}"
+    )
     positions = _playbook_positions(db, playbook, matter.entity)
 
     chunks = retrieval.retrieve(
@@ -1523,7 +1537,7 @@ def extract_obligations(
     One act, repeatable. Running it again replaces the list, keeping anything
     a person opened by hand and anything already completed.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     contract = db.get(Contract, contract_id)
     if contract is None:
@@ -1624,12 +1638,7 @@ def extract_obligations(
             source_quote=without_citations(item.get("source_quote")),
             due_date=due,
             recurrence=fit(item.get("recurrence"), 24) or "none",
-            # Recorded, not proposed. These are a reading of what the
-            # agreement says, kept so both sides can look at the same list
-            # when they disagree. There is no task waiting on a confirmation,
-            # so a state meaning "not yet a task" described nothing and left
-            # every entry stuck in it once obligations stopped being tasks.
-            status=ObligationStatus.OPEN.value,
+            status=ObligationStatus.PROPOSED.value,
             interaction_id=envelope.interaction_id,
             decision_options=["renew", "renegotiate", "terminate", "allow_to_lapse"]
             if item.get("obligation_type") == "renewal"
@@ -1656,7 +1665,7 @@ def decide_interaction(
     record, and only on an interaction in an entity the caller belongs to and,
     where it was about a matter, on a matter they can see.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     interaction = db.execute(
         select(AIInteraction).where(AIInteraction.interaction_id == interaction_id)
     ).scalar_one_or_none()

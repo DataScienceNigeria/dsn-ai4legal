@@ -45,9 +45,9 @@ export default function PortalLayout({ children }: Readonly<{ children: React.Re
           </div>
         </header>
 
-        <div className="mx-auto flex w-full max-w-6xl gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:gap-8">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:flex-row lg:gap-8">
           <PortalSideNav />
-          <main className="min-w-0 flex-1">
+          <main className="w-full min-w-0 flex-1">
             <Suspense fallback={null}>
               <NotificationLanding />
             </Suspense>

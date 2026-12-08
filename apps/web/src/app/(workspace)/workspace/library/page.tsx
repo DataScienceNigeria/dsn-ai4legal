@@ -9,6 +9,7 @@ import {
   NewClause,
   ProposeVersion,
 } from "@/components/app/library-actions";
+import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { useRoles, useSession } from "@/components/app/session";
 import { RetireItem } from "@/components/app/retire-item";
 import { ClauseVariants, ExportWorkbook, PlaybookList } from "@/components/app/workbook-import";
@@ -265,7 +266,7 @@ function ClauseTab({
 export default function Library() {
   const { entity } = useSession();
   const { has } = useRoles();
-  const canPropose = has("counsel", "head_of_legal", "admin");
+  const canPropose = has("counsel", "head_of_legal");
   const params = useQueryParams();
   const [tab, setTab] = React.useState("clauses");
   React.useEffect(() => {
@@ -384,6 +385,7 @@ export default function Library() {
                     >
                       {template.name}
                     </Link>
+                    <RecordClassBadge value={template.record_class} />
                     <div className="text-xs text-muted-foreground">
                       {titleCase(template.agreement_type)}
                       {template.subtype ? `, ${template.subtype}` : ""}, {template.jurisdiction},{" "}

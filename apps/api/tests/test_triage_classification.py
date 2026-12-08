@@ -44,9 +44,10 @@ def _request(session, type_code: str, route: dict | None) -> uuid.UUID:
         text(
             "INSERT INTO request (id, reference, entity, request_type_id, requester_id, subject, "
             "value_currency, personal_data, special_category_data, third_party_confidential, "
-            "leaves_nigeria, privacy_flag, answers, status, tier_rationale, proposed_route) "
+            "leaves_nigeria, privacy_flag, answers, status, tier_rationale, proposed_route, "
+            "record_class) "
             "VALUES (:id, :ref, 'DSN', :type, :requester, :subject, 'NGN', false, false, "
-            "false, false, false, '{}', 'submitted', '[]', CAST(:route AS jsonb))"
+            "false, false, false, '{}', 'submitted', '[]', CAST(:route AS jsonb), 'test')"
         ),
         {
             "id": record,

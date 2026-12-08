@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamped, UUIDPrimaryKey
-from app.domain.enums import VersionStatus
+from app.domain.enums import RecordClass, VersionStatus
 
 
 class Retirable:
@@ -169,6 +169,25 @@ class ClauseVersion(Proposed, UUIDPrimaryKey, Timestamped, Base):
         PgUUID(as_uuid=True), ForeignKey("clause_version.id", ondelete="SET NULL")
     )
 
+    submitted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    published_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspension_reason: Mapped[str | None] = mapped_column(Text)
+
     clause: Mapped[Clause] = relationship(back_populates="versions")
     variant: Mapped[ClauseVariant | None] = relationship(back_populates="versions")
 
@@ -189,6 +208,9 @@ class Template(Retirable, UUIDPrimaryKey, Timestamped, Base):
     )
     jurisdiction: Mapped[str] = mapped_column(String(64), default="Nigeria")
     language: Mapped[str] = mapped_column(String(8), default="en")
+    record_class: Mapped[str] = mapped_column(
+        String(16), default=RecordClass.LIVE.value, nullable=False, index=True
+    )
 
     versions: Mapped[list["TemplateVersion"]] = relationship(
         back_populates="template", cascade="all, delete-orphan"
@@ -243,6 +265,25 @@ class TemplateVersion(Proposed, UUIDPrimaryKey, Timestamped, Base):
         PgUUID(as_uuid=True), ForeignKey("template_version.id", ondelete="SET NULL")
     )
 
+    submitted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    published_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspension_reason: Mapped[str | None] = mapped_column(Text)
+
     template: Mapped[Template] = relationship(back_populates="versions")
 
 class Playbook(Retirable, UUIDPrimaryKey, Timestamped, Base):
@@ -274,6 +315,76 @@ class Playbook(Retirable, UUIDPrimaryKey, Timestamped, Base):
     library_import_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("library_import.id", ondelete="SET NULL")
     )
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    source: Mapped[str | None] = mapped_column(Text)
+    review_date: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="approved", nullable=False)
+    current_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("playbook_version.id", ondelete="SET NULL", use_alter=True),
+    )
+
+    versions: Mapped[list["PlaybookVersion"]] = relationship(
+        back_populates="playbook",
+        cascade="all, delete-orphan",
+        order_by="PlaybookVersion.version",
+        foreign_keys="PlaybookVersion.playbook_id",
+    )
+    current_version: Mapped["PlaybookVersion | None"] = relationship(
+        "PlaybookVersion", foreign_keys=[current_version_id], viewonly=True
+    )
+
+
+class PlaybookVersion(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "playbook_version"
+    __table_args__ = (
+        UniqueConstraint("playbook_id", "version", name="uq_playbook_version_number"),
+    )
+
+    playbook_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("playbook.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    source: Mapped[str | None] = mapped_column(Text)
+    review_date: Mapped[date | None] = mapped_column(Date)
+    entity: Mapped[str | None] = mapped_column(String(3), index=True)
+
+    submitted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    published_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspension_reason: Mapped[str | None] = mapped_column(Text)
+
+    playbook: Mapped[Playbook] = relationship(
+        back_populates="versions", foreign_keys=[playbook_id]
+    )
+
+    @property
+    def reference(self) -> str:
+        return f"{self.playbook_id}-v{self.version}"
 
 
 class ClausePrecedent(UUIDPrimaryKey, Timestamped, Base):

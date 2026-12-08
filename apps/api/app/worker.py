@@ -52,6 +52,10 @@ celery_app.conf.update(
             "task": "dsn_lai.renewal_watch",
             "schedule": crontab(hour="6", minute="30"),
         },
+        "expire-agreements": {
+            "task": "dsn_lai.expire_agreements",
+            "schedule": crontab(hour="6", minute="45"),
+        },
         # A score nobody has taken this month is not evidence a capability is
         # still safe, so the schedule takes one whether or not anyone asks.
         "evaluation-sweep": {
@@ -414,12 +418,23 @@ def renewal_watch() -> int:
                     due_date=due,
                     lead_time_days=default_lead,
                     decision_options=["renew", "renegotiate", "terminate", "lapse"],
-                    status=ObligationStatus.OPEN.value,
+                    status=ObligationStatus.PROPOSED.value,
                 )
             )
             created += 1
 
     return created
+
+
+@celery_app.task(name="dsn_lai.expire_agreements")
+def expire_agreements() -> list[str]:
+    from zoneinfo import ZoneInfo
+
+    from app.services import execution
+
+    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+    with owner_session() as session:
+        return execution.expire_due(session, today)
 
 
 def _watch_reasons(session, message, horizon, silence_days: int, now, waiting_since) -> list[str]:
@@ -571,7 +586,10 @@ def rebuild_memory() -> dict:
         for finding in session.execute(
             select(ReviewFinding).where(ReviewFinding.decision.in_(["accepted", "edited"]))
         ).scalars():
-            memory.index_finding(session, finding, matter=session.get(Matter, finding.matter_id))
+            matter = session.get(Matter, finding.matter_id)
+            if matter is None:
+                continue
+            memory.index_finding(session, finding, entity=matter.entity, matter=matter)
             written["findings"] += 1
 
         for version in session.execute(

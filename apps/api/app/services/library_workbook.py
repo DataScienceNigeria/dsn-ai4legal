@@ -36,6 +36,7 @@ from app.db.models.library import (
     ClauseVersion,
     LibraryImport,
     Playbook,
+    PlaybookVersion,
 )
 from app.domain import library_mapping as mapping
 from app.domain.enums import VersionStatus
@@ -1059,6 +1060,43 @@ def _find_playbook(db: Session, planned: dict) -> Playbook | None:
     ).scalar_one_or_none()
 
 
+def _record_playbook_version(
+    db: Session, playbook: Playbook, user_id: uuid.UUID, record: LibraryImport
+) -> PlaybookVersion:
+    """Keep the content of the version just written, so an older one stays readable."""
+    now = datetime.now(UTC)
+    if playbook.review_date is None:
+        playbook.review_date = mapping.months_later(now.date(), 12)
+    if not playbook.owner_id:
+        playbook.owner_id = user_id
+    if not playbook.source:
+        playbook.source = f"Library import {record.filename}"
+    version = PlaybookVersion(
+        playbook_id=playbook.id,
+        version=playbook.version,
+        snapshot={
+            "agreement_type": playbook.agreement_type,
+            "entity": playbook.entity,
+            "subtype": playbook.subtype,
+            "name": playbook.name,
+            "required_clauses": playbook.required_clauses,
+            "active": playbook.active,
+            "owner_id": str(playbook.owner_id) if playbook.owner_id else None,
+            "source": playbook.source,
+            "review_date": playbook.review_date.isoformat() if playbook.review_date else None,
+            "library_import_id": str(record.id),
+        },
+        status=VersionStatus.DRAFT.value,
+        owner_id=playbook.owner_id,
+        source=playbook.source,
+        review_date=playbook.review_date,
+    )
+    db.add(version)
+    db.flush()
+    playbook.current_version_id = version.id
+    return version
+
+
 def apply(
     db: Session, record: LibraryImport, plan: dict, outcomes: dict, user_id: uuid.UUID
 ) -> dict:
@@ -1206,18 +1244,21 @@ def apply(
     for planned in plan["playbooks"]:
         playbook = _find_playbook(db, planned)
         if playbook is None:
-            db.add(
-                Playbook(
-                    agreement_type=planned["agreement_type"],
-                    entity=planned["entity"],
-                    subtype=planned["subtype"],
-                    name=planned["name"],
-                    version=1,
-                    required_clauses=planned["required_clauses"],
-                    active=False,
-                    library_import_id=record.id,
-                )
+            playbook = Playbook(
+                agreement_type=planned["agreement_type"],
+                entity=planned["entity"],
+                subtype=planned["subtype"],
+                name=planned["name"],
+                version=1,
+                required_clauses=planned["required_clauses"],
+                active=False,
+                status=VersionStatus.DRAFT.value,
+                owner_id=user_id,
+                library_import_id=record.id,
             )
+            db.add(playbook)
+            db.flush()
+            _record_playbook_version(db, playbook, user_id, record)
             written["playbooks_created"] += 1
         elif _required_codes(playbook.required_clauses) != _required_codes(
             _merged(playbook, planned, plan)
@@ -1225,6 +1266,7 @@ def apply(
             playbook.required_clauses = _merged(playbook, planned, plan)
             playbook.version += 1
             playbook.library_import_id = record.id
+            _record_playbook_version(db, playbook, user_id, record)
             written["playbooks_changed"] += 1
     db.flush()
 
