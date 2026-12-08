@@ -70,3 +70,88 @@ def test_the_application_role_cannot_alter_or_delete_an_audit_event():
     finally:
         session.rollback()
         session.close()
+
+
+@needs_database
+def test_a_dsn_only_caller_reads_no_eai_row_and_emergency_access_ends_with_its_grant():
+    from app.db.session import owner_session
+
+    tables = {
+        "ai_interaction": "SELECT entity FROM ai_interaction",
+        "audit_event": "SELECT entity FROM audit_event WHERE entity IS NOT NULL",
+        "attachment": ("SELECT r.entity FROM attachment a JOIN request r ON r.id = a.request_id"),
+        "extracted_value": (
+            "SELECT d.entity FROM extracted_value e JOIN document d ON d.id = e.document_id"
+        ),
+        "clause_precedent": (
+            "SELECT entity_scope FROM clause_precedent WHERE entity_scope <> 'BOTH'"
+        ),
+    }
+    with owner_session() as owner:
+        present = {table: owner.execute(text(sql)).scalars().all() for table, sql in tables.items()}
+        restricted = owner.execute(
+            text(
+                "SELECT m.id, m.entity, m.number FROM matter m WHERE m.restricted "
+                "AND NOT EXISTS (SELECT 1 FROM matter_access ma WHERE ma.matter_id = m.id "
+                "AND ma.user_id = (SELECT id FROM app_user "
+                "WHERE work_email = 'adaeze.okafor@dsn.example')) LIMIT 1"
+            )
+        ).first()
+        head = owner.execute(
+            text("SELECT id FROM app_user WHERE work_email = 'adaeze.okafor@dsn.example'")
+        ).scalar_one()
+
+    assert any("EAI" in values for values in present.values())
+
+    session = AppSession()
+    try:
+        apply_security_context(
+            session, user_id=str(uuid.uuid4()), entities=["DSN"], roles=["counsel"]
+        )
+        for table, sql in tables.items():
+            seen = set(session.execute(text(sql)).scalars().all())
+            assert "EAI" not in seen, table
+    finally:
+        session.rollback()
+        session.close()
+
+    if restricted is None:
+        pytest.skip("The seed data holds no restricted matter the Head of Legal is not named on.")
+    matter_id, entity, number = restricted
+    grant_id = uuid.uuid4()
+
+    def sees() -> bool:
+        session = AppSession()
+        try:
+            apply_security_context(
+                session, user_id=str(head), entities=[entity], roles=["head_of_legal"]
+            )
+            return number in session.execute(text("SELECT number FROM matter")).scalars().all()
+        finally:
+            session.rollback()
+            session.close()
+
+    assert not sees()
+    try:
+        with owner_session() as owner:
+            owner.execute(
+                text(
+                    "INSERT INTO emergency_access (id, entity, matter_id, user_id, granted_by_id, "
+                    "reason, expires_at) VALUES (:id, :entity, :matter, :user, :user, "
+                    "'Urgent regulator request needs the file now', now() + interval '1 hour')"
+                ),
+                {"id": grant_id, "entity": entity, "matter": matter_id, "user": head},
+            )
+        assert sees()
+        with owner_session() as owner:
+            owner.execute(
+                text(
+                    "UPDATE emergency_access SET created_at = now() - interval '2 hours', "
+                    "expires_at = now() - interval '1 minute' WHERE id = :id"
+                ),
+                {"id": grant_id},
+            )
+        assert not sees()
+    finally:
+        with owner_session() as owner:
+            owner.execute(text("DELETE FROM emergency_access WHERE id = :id"), {"id": grant_id})

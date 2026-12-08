@@ -52,7 +52,7 @@ const EXPORT_COLS = "9.375rem minmax(0,1.4fr) 7.5rem 10rem 11rem";
 const DELETION_COLS = "8.75rem minmax(0,1.2fr) 7.5rem 11.25rem 10rem";
 const PEOPLE_COLS = "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem";
 const PEOPLE_COLS_WRITE =
-  "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem 9.375rem";
+  "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem 14rem";
 const SAMPLE_COLS = "7.5rem 9.375rem minmax(0,1fr) 8.125rem 9.375rem";
 
 

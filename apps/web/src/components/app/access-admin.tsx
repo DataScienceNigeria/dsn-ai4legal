@@ -350,7 +350,7 @@ export function EmergencyAccessSection() {
             </Row>
             <DataState
               loading={grants.loading}
-              errorMessage={grants.error}
+              errorMessage={grants.error?.message}
               isEmpty={(grants.data ?? []).length === 0}
               emptyTitle="No emergency access has been granted"
             >
