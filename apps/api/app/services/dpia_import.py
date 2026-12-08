@@ -187,7 +187,12 @@ INTERROGATIVE = re.compile(
 )
 
 YES = ("yes", "y", "true", "done", "completed", "complete", "affirmative")
-NO = ("no", "n", "false", "not applicable", "n/a", "none", "not required")
+NO = ("no", "n", "false")
+NOT_APPLICABLE = ("not applicable", "n/a", "not required")
+UNKNOWN = (
+    "not sure", "unknown", "do not know", "don't know", "dont know", "unsure",
+    "tbc", "tbd", "to be confirmed", "to be determined",
+)
 
 
 @dataclass
@@ -316,6 +321,16 @@ def _looks_like_a_question(text: str) -> bool:
     return bool(INTERROGATIVE.match(stripped)) and len(stripped) < 140
 
 
+def _not_applicable_reason(text: str) -> str:
+    """Whatever the document wrote after its "Not applicable", if anything."""
+    head = text.strip()
+    for phrase in NOT_APPLICABLE:
+        if head.lower().startswith(phrase):
+            head = head[len(phrase):]
+            break
+    return head.strip(" .,:;-\n")[: dpia.REASON_LIMIT]
+
+
 def _coerce(key: str, text: str) -> object | None:
     """Fit the answer to the shape the question expects.
 
@@ -333,9 +348,15 @@ def _coerce(key: str, text: str) -> object | None:
 
     if question.kind == "boolean":
         head = text.lower().strip().rstrip(".")[:40]
-        if any(head.startswith(word) for word in YES):
+        words = re.findall(r"[a-z/']+", head)
+        first = words[0] if words else ""
+        if head.startswith(NOT_APPLICABLE):
+            return dpia.NOT_APPLICABLE
+        if head.startswith(UNKNOWN):
+            return dpia.UNKNOWN
+        if first in YES:
             return True
-        if any(head.startswith(word) for word in NO):
+        if first in NO:
             return False
         return None
 
@@ -400,6 +421,9 @@ def read(data: bytes) -> Imported:
                 continue
             result.answers[question.key] = value
             result.imported_keys.append(question.key)
+            reason = _not_applicable_reason(joined) if value == dpia.NOT_APPLICABLE else ""
+            if reason:
+                result.answers.setdefault(dpia.REASONS_KEY, {})[question.key] = reason
 
     if not result.imported_keys:
         raise NotATemplate(

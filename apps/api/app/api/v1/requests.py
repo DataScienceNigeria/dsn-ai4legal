@@ -14,6 +14,7 @@ from sqlalchemy import select, union
 from app.core import audit
 from app.core.deps import CurrentUser, Db, client_ip
 from app.core.errors import NotFound, ValidationFailed
+from app.core.portal import is_legal, shaped
 from app.db.models.contract import Approval, Contract
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
@@ -21,20 +22,23 @@ from app.db.models.intake import Attachment, RequestType
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
-from app.domain import brief, intake_form
+from app.domain import brief, intake_form, requester_status
 from app.domain.enums import ApprovalDecision, MatterState, Role
 from app.schemas.intake import (
     AttachmentOut,
     AwaitingConfirmation,
     DraftBlock,
     DraftForConfirmation,
+    ExecutedAgreement,
+    PendingConfirmation,
     RequestCreate,
     RequestOut,
     RequestStatusOut,
     RequestTypeOut,
     TimelineEntry,
 )
-from app.services import notifications, sequences, storage
+from app.schemas.portal import PortalLegacyRequest, PortalRequest
+from app.services import executed_agreements, notifications, sequences, storage
 from app.services.hashing import file_hash
 
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -43,34 +47,10 @@ REQUEST_NOT_FOUND = "That request was not found."
 
 router = APIRouter(prefix="/requests", tags=["requests"])
 
-STAGE_LABELS: dict[str, str] = {
-    MatterState.SUBMITTED.value: "Received",
-    MatterState.IN_TRIAGE.value: "Being assessed by Legal",
-    MatterState.RETURNED_FOR_INFORMATION.value: "Waiting for your information",
-    MatterState.ACCEPTED.value: "Accepted, work has started",
-    MatterState.DRAFTING.value: "Drafting",
-    MatterState.IN_REVIEW.value: "In legal review",
-    MatterState.IN_APPROVAL.value: "In approval",
-    MatterState.AWAITING_SIGNATURE.value: "Awaiting signature",
-    MatterState.EXECUTED.value: "Signed",
-    MatterState.ACTIVE.value: "Live",
-    MatterState.CLOSED_WITHOUT_MATTER.value: "Answered and closed",
-}
-
 NOTE_STATES = {
     MatterState.RETURNED_FOR_INFORMATION.value,
     MatterState.CLOSED_WITHOUT_MATTER.value,
 }
-
-TIMELINE_ORDER = [
-    (MatterState.SUBMITTED.value, "Received"),
-    (MatterState.IN_TRIAGE.value, "Triage"),
-    (MatterState.ACCEPTED.value, "Accepted"),
-    (MatterState.DRAFTING.value, "Drafting"),
-    (MatterState.IN_APPROVAL.value, "Approval"),
-    (MatterState.AWAITING_SIGNATURE.value, "Signature"),
-    (MatterState.EXECUTED.value, "Signed"),
-]
 
 
 @router.get("/brief-sections")
@@ -124,6 +104,19 @@ def counterparty_names(
         stmt = stmt.where(Counterparty.legal_name.ilike(f"%{search.strip()}%"))
     rows = db.execute(stmt.order_by(Counterparty.legal_name).limit(50)).all()
     return [{"id": str(row.id), "legal_name": row.legal_name} for row in rows]
+
+
+@router.get("/agreement-names", response_model=list[ExecutedAgreement])
+def agreement_names(
+    db: Db,
+    principal: CurrentUser,
+    entity: str,
+    search: Annotated[str, Query(max_length=100)] = "",
+) -> list[dict]:
+    """The organisation's signed agreements, by name, reference and date only."""
+    if not principal.in_entity(entity):
+        raise NotFound("That entity is not available to you.")
+    return executed_agreements.search(db, entity, search)
 
 
 @router.get("/types", response_model=list[RequestTypeOut])
@@ -296,21 +289,25 @@ def _store_files(db, record: RequestRecord, accepted: dict, principal) -> None:
     db.flush()
 
 
-def _counterparty_problem(db, entity: str, value: str | None) -> str | None:
+def _picked_counterparty(db, entity: str, value: str | None) -> tuple[str | None, str | None]:
+    """The picked register name, or the problem with the pick. Only a counterparty
+    the requester's own organisation has worked with can be picked."""
     if not value or value == intake_form.NOT_LISTED["value"]:
-        return None
+        return None, None
     try:
         chosen = uuid.UUID(value)
     except ValueError:
-        return "Choose a counterparty from the list."
+        return None, "Choose a counterparty from the list."
     known = db.execute(
-        select(Counterparty.id).where(
+        select(Counterparty.legal_name).where(
             Counterparty.id == chosen,
             Counterparty.merged_into_id.is_(None),
             Counterparty.id.in_(_known_counterparty_ids(entity)),
         )
     ).first()
-    return None if known else "Choose a counterparty from the list."
+    if known is None:
+        return None, "Choose a counterparty from the list."
+    return known.legal_name, None
 
 
 def _validated_intake(
@@ -323,9 +320,18 @@ def _validated_intake(
     counts.update({name: n for name, n in held.items() if name not in counts})
     clean, answer_errors = intake_form.validate(request_type.code, answers, counts, date.today())
     errors = {**answer_errors, **errors}
-    problem = _counterparty_problem(db, entity, clean.get("existing_counterparty"))
+    picked, problem = _picked_counterparty(db, entity, clean.get("existing_counterparty"))
     if problem:
         errors["existing_counterparty"] = problem
+    if picked:
+        clean["counterparty_legal_name"] = picked
+    chosen = clean.get("existing_contract")
+    if (
+        chosen
+        and chosen != intake_form.CANNOT_FIND_AGREEMENT["value"]
+        and executed_agreements.find(db, entity, chosen) is None
+    ):
+        errors["existing_contract"] = "Choose an agreement from the list."
     if errors:
         raise ValidationFailed(
             "This request cannot be submitted until the highlighted answers are fixed.", errors
@@ -359,7 +365,8 @@ def _apply_answers(record: RequestRecord, request_type: RequestType, clean: dict
     )
     record.third_party_confidential = yes("confidential_info")
     record.leaves_nigeria = yes("outside_nigeria")
-    record.privacy_flag = any(
+    record.privacy_reasons = intake_form.privacy_reasons(clean, request_type.code)
+    record.privacy_flag = bool(record.privacy_reasons) or any(
         [
             record.personal_data,
             record.special_category_data,
@@ -371,6 +378,12 @@ def _apply_answers(record: RequestRecord, request_type: RequestType, clean: dict
     record.urgent = yes("urgent")
     record.urgency_reason = clean.get("urgency_reason")
     record.counterparty_deadline = as_date("counterparty_deadline")
+    contract = clean.get("existing_contract")
+    record.existing_contract_id = (
+        uuid.UUID(contract)
+        if contract and contract != intake_form.CANNOT_FIND_AGREEMENT["value"]
+        else None
+    )
     record.answers = clean
     record.proposed_route = intake_form.propose_route(
         request_type.code, request_type.agreement_type, clean, record.entity
@@ -434,7 +447,7 @@ def submit_intake(
             kind="urgent_request",
             title=f"Urgent request {record.reference}",
             body=f"{principal.name} marked {record.subject} as urgent: {record.urgency_reason}",
-            href="/workspace/triage",
+            target=notifications.Target("request", record.id),
             reference=record.reference,
         )
 
@@ -450,6 +463,7 @@ def submit_intake(
             "This message is administrative. It contains no legal position or advice."
         ),
         record_reference=record.reference,
+        target=notifications.Target("portal_request", record.id),
     )
 
     if privacy_flag:
@@ -464,7 +478,7 @@ def submit_intake(
                 "data, third-party confidential information, or a transfer out of "
                 "Nigeria. A privacy review is required."
             ),
-            href="/workspace/triage",
+            target=notifications.Target("request", record.id, section="privacy"),
             reference=record.reference,
         )
 
@@ -480,7 +494,7 @@ def submit_intake(
         ip_address=client_ip(http_request),
         session_id=principal.session_id,
     )
-    return record
+    return for_caller(db, record, principal)
 
 
 @router.put("/{request_id}", response_model=RequestOut)
@@ -550,6 +564,16 @@ def resubmit_request(
             payload.leaves_nigeria,
         ]
     )
+    record.privacy_reasons = [
+        label
+        for flagged, label in (
+            (payload.personal_data, "Personal information involved"),
+            (payload.special_category_data, "Sensitive personal information"),
+            (payload.third_party_confidential, "Confidential information shared"),
+            (payload.leaves_nigeria, "Leaves Nigeria"),
+        )
+        if flagged
+    ]
     record.answers = payload.answers
     record.status = MatterState.IN_TRIAGE.value
 
@@ -560,7 +584,7 @@ def resubmit_request(
         kind="request_resubmitted",
         title=f"{record.reference} resubmitted",
         body=f"{principal.name} answered the request for information on {record.subject}.",
-        href="/workspace/triage",
+        target=notifications.Target("request", record.id),
         reference=record.reference,
     )
     audit.record(
@@ -582,7 +606,7 @@ def resubmit_request(
         session_id=principal.session_id,
     )
     db.flush()
-    return record
+    return for_caller(db, record, principal)
 
 
 @router.put("/{request_id}/intake", response_model=RequestOut)
@@ -640,7 +664,7 @@ def resubmit_intake(
         kind="request_resubmitted",
         title=f"{record.reference} resubmitted",
         body=f"{principal.name} answered the request for information on {record.subject}.",
-        href="/workspace/triage",
+        target=notifications.Target("request", record.id),
         reference=record.reference,
     )
     audit.record(
@@ -662,7 +686,7 @@ def resubmit_intake(
         session_id=principal.session_id,
     )
     db.flush()
-    return record
+    return for_caller(db, record, principal)
 
 
 @router.post("/{request_id}/attachments", response_model=AttachmentOut, status_code=201)
@@ -786,7 +810,6 @@ def my_requests(db: Db, principal: CurrentUser) -> list[RequestStatusOut]:
     return [_status_for(db, record) for record in records]
 
 
-@router.get("/{request_id}", response_model=RequestOut)
 def get_request(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> RequestRecord:
     record = db.get(RequestRecord, request_id)
     if record is None:
@@ -795,6 +818,29 @@ def get_request(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Reques
     if not owns_it and not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN):
         raise NotFound(REQUEST_NOT_FOUND)
     return record
+
+
+@router.get("/{request_id}", response_model=RequestOut)
+def read_request(request_id: uuid.UUID, db: Db, principal: CurrentUser):
+    """Legal reads the full record. The requester reads what they wrote."""
+    return for_caller(db, get_request(request_id, db, principal), principal)
+
+
+def for_caller(db, record: RequestRecord, principal):
+    """The request in the shape this caller may see."""
+    if is_legal(principal):
+        return record
+    view = requester_status.resolve(record.status, _matter_status(db, record))
+    data = RequestOut.model_validate(record).model_dump()
+    data["status"] = view.status
+    data["editable"] = view.status == requester_status.INFORMATION_REQUIRED
+    return shaped(PortalRequest if data["guided"] else PortalLegacyRequest, data)
+
+
+def _matter_status(db, record: RequestRecord) -> str | None:
+    return db.execute(
+        select(Matter.status).where(Matter.request_id == record.id)
+    ).scalar_one_or_none()
 
 
 @router.get("/{request_id}/status")
@@ -976,7 +1022,6 @@ def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respons
         media_type=DOCX_MEDIA_TYPE,
         headers={
             "Content-Disposition": f'inline; filename="{document.name}.docx"',
-            "X-Content-Hash": document.content_hash,
         },
     )
 
@@ -984,51 +1029,68 @@ def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respons
 def _status_for(db, record: RequestRecord) -> RequestStatusOut:
     matter = db.execute(select(Matter).where(Matter.request_id == record.id)).scalar_one_or_none()
 
-    current_status = matter.status if matter else record.status
     request_type = db.get(RequestType, record.request_type_id)
     owner_first_name = None
     if matter and matter.responsible_lawyer_id:
         owner = db.get(User, matter.responsible_lawyer_id)
         owner_first_name = owner.name.split()[0] if owner else None
 
-    reached = False
-    timeline: list[TimelineEntry] = []
-    for state, label in TIMELINE_ORDER:
-        is_current = state == current_status
-        timeline.append(
-            TimelineEntry(
-                stage=state,
-                label=label,
-                occurred_at=record.created_at if state == MatterState.SUBMITTED.value else None,
-                current=is_current,
-                owner_first_name=owner_first_name if is_current else None,
-            )
-        )
-        if is_current:
-            reached = True
-    if not reached and current_status in STAGE_LABELS:
-        timeline.append(
-            TimelineEntry(
-                stage=current_status,
-                label=STAGE_LABELS[current_status],
-                occurred_at=None,
-                current=True,
-            )
-        )
-
+    pending = _pending_confirmation(db, record, matter)
+    view = requester_status.resolve(
+        record.status,
+        matter.status if matter else None,
+        waiting_on_requester=pending is not None,
+    )
     return RequestStatusOut(
         id=record.id,
         reference=record.reference,
         subject=record.subject,
-        status=current_status,
-        stage_label=STAGE_LABELS.get(current_status, current_status.replace("_", " ")),
+        status=view.status,
+        next_action_by=view.next_action_by,
         owner_first_name=owner_first_name,
         expected_date=matter.due_date if matter else record.required_date,
         last_update=matter.updated_at if matter else record.updated_at,
         matter_number=matter.number if matter else None,
-        awaiting_confirmation=_pending_confirmation(db, record, matter),
-        timeline=timeline,
+        awaiting_confirmation=(
+            PendingConfirmation(
+                approval_id=pending.approval_id,
+                document_name=pending.document_name,
+                due_at=pending.due_at,
+                changes_requested=pending.changes_requested,
+            )
+            if pending
+            else None
+        ),
+        timeline=_timeline(view.status, record, owner_first_name, closed_early=matter is None),
         request_type_code=request_type.code if request_type else None,
-        legal_note=record.triage_notes if current_status in NOTE_STATES else None,
-        editable=current_status == MatterState.RETURNED_FOR_INFORMATION.value,
+        legal_note=record.triage_notes if record.status in NOTE_STATES else None,
+        editable=view.status == requester_status.INFORMATION_REQUIRED,
     )
+
+
+def _timeline(
+    status: str, record: RequestRecord, owner_first_name: str | None, *, closed_early: bool
+) -> list[TimelineEntry]:
+    """The requester's path, with the current status marked.
+
+    A return for information sits after Received, and a request Legal answered
+    without opening a matter closes after Under review, so neither shows steps
+    that were never going to happen.
+    """
+    path = list(requester_status.PATH)
+    if status == requester_status.INFORMATION_REQUIRED:
+        path.insert(1, status)
+    elif status == requester_status.CLOSED:
+        path = path[:2] + [status] if closed_early else path + [status]
+    current = path.index(status)
+    return [
+        TimelineEntry(
+            stage=label.lower().replace(" ", "_"),
+            label=label,
+            occurred_at=record.created_at if index == 0 else None,
+            current=index == current,
+            done=index < current,
+            owner_first_name=owner_first_name if index == current else None,
+        )
+        for index, label in enumerate(path)
+    ]

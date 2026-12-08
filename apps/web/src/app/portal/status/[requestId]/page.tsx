@@ -105,14 +105,12 @@ export default function ReadDraft() {
       />
 
       {data.changes_requested ? (
-        <Notice tone="info" title="You already asked for a change">
-          Legal is working on it. What you asked for:{" "}
+        <Notice tone="info" title="You asked for a change">
           <span className="italic">{data.changes_requested}</span>
         </Notice>
       ) : (
-        <Notice tone="warn" title="You are confirming the terms, not the drafting">
-          Legal has separately checked that this is safe to sign. What only you can say is
-          whether it is the arrangement you agreed. If anything is not, ask for a change and
+        <Notice tone="warn" title="What you need to do">
+          Read the draft. If it matches what you agreed, confirm it. If not, ask for a change and
           say what it should be.
         </Notice>
       )}
@@ -125,7 +123,7 @@ export default function ReadDraft() {
         />
       ) : null}
 
-      <Card>
+      <Card id={`approval-${data.approval_id}`} className="scroll-mt-24">
         <CardBody className="p-0 sm:p-0">
           <WordViewer
             source={`/requests/${requestId}/draft/file`}
@@ -139,7 +137,7 @@ export default function ReadDraft() {
       <Modal
         open={asking}
         title="Ask Legal for a change"
-        subtitle="This goes to the person drafting, and the matter goes back to drafting until they have a new version for you."
+        subtitle="Legal will send you a new version."
         width="sm"
         onClose={() => setAsking(false)}
         footer={
@@ -158,7 +156,7 @@ export default function ReadDraft() {
         <Field
           label="What should change"
           required
-          hint="Name the term and what it should say. The drafter works from this."
+          hint="Name the term and what it should say."
         >
           <Textarea
             value={comment}

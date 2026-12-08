@@ -13,6 +13,7 @@ from app.api.v1.counterparties import find_duplicates
 from app.core import access, audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Forbidden, NotFound
+from app.core.portal import is_legal, shaped
 from app.db.models.contract import Contract, Obligation
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
@@ -22,6 +23,7 @@ from app.domain.enums import Role
 from app.schemas.common import CounterpartyBrief
 from app.schemas.governance import CounterpartyCreate
 from app.schemas.matters import ContractOut
+from app.schemas.portal import PortalContract
 from app.services import historical, storage
 
 router = APIRouter(tags=["contracts"])
@@ -64,7 +66,10 @@ def my_contracts(
         )
         .order_by(Contract.effective_date.desc().nulls_last())
     )
-    return [_decorate(db, contract) for contract in db.execute(stmt).scalars()]
+    rows = [_decorate(db, contract) for contract in db.execute(stmt).scalars()]
+    if is_legal(principal):
+        return rows
+    return shaped(PortalContract, rows)
 
 
 @router.get("/contracts")

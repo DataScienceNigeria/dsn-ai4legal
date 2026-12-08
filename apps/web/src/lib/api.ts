@@ -12,6 +12,7 @@ export type ProblemDetail = {
   reasons?: string[];
   problems?: TemplateProblem[];
   open_draft?: unknown;
+  warnings?: string[];
 };
 
 export type TemplateProblem = {

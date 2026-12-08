@@ -5,6 +5,11 @@ import * as React from "react";
 
 import { ConfirmDraft } from "@/components/app/confirm-draft";
 import {
+  NextAction,
+  RequesterStatusPill,
+  RequestTimeline,
+} from "@/components/app/requester-status";
+import {
   Button,
   Card,
   CardBody,
@@ -17,7 +22,7 @@ import {
 } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { RequestStatus } from "@/lib/types";
-import { cn, formatDate, formatDateTime } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 
 /*
   Sorting matters here more than on a list Legal reads, because a requester
@@ -104,39 +109,24 @@ export default function MyRequests() {
       ) : (
         <div className="space-y-4">
           {rows.map((request) => (
-            <Card key={request.reference}>
+            <Card key={request.reference} id={`request-${request.id}`} className="scroll-mt-24">
               <CardBody className="space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
                     <div className="text-sm font-semibold">{request.subject}</div>
                     <Mono>{request.reference}</Mono>
                   </div>
-                  <div className="text-right">
-                    <div className="text-sm font-medium">{request.stage_label}</div>
+                  <div className="flex flex-col items-end gap-1 text-right">
+                    <RequesterStatusPill status={request.status} />
+                    <NextAction request={request} />
                     <div className="text-xs text-muted-foreground">
-                      {request.owner_first_name
-                        ? `With ${request.owner_first_name}`
-                        : "Not yet assigned"}
-                      , updated {formatDateTime(request.last_update)}
+                      {request.owner_first_name ? `With ${request.owner_first_name}, ` : ""}
+                      updated {formatDateTime(request.last_update)}
                     </div>
                   </div>
                 </div>
 
-                <ol className="flex flex-wrap items-center gap-1.5">
-                  {request.timeline.map((entry) => (
-                    <li
-                      key={entry.stage}
-                      className={cn(
-                        "rounded-md border px-2.5 py-1 text-xs",
-                        entry.current
-                          ? "border-brand bg-brand/10 font-medium text-brand"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      {entry.label}
-                    </li>
-                  ))}
-                </ol>
+                <RequestTimeline request={request} />
 
                 {request.expected_date ? (
                   <div className="text-xs text-muted-foreground">

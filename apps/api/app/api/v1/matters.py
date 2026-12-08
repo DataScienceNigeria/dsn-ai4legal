@@ -22,7 +22,7 @@ from app.db.models.matter import (
     MatterTransition,
 )
 from app.db.models.organisation import User
-from app.domain import intake_form, tiering
+from app.domain import intake_form, terms, tiering
 from app.domain.enums import AUTHORITY_MATRIX, AuthorityLevel, MatterState, RiskTier, Role
 from app.domain.sla import ClockSegment, evaluate
 from app.domain.state_machine import (
@@ -53,7 +53,8 @@ from app.schemas.matters import (
     SlaOut,
     TierOverride,
 )
-from app.services import memory, notifications, sequences
+from app.services import executed_agreements, memory, notifications, sequences
+from app.services import triage_classification as classifying
 
 MATTER_NOT_FOUND = "That matter was not found."
 REQUEST_NOT_FOUND = "That request was not found."
@@ -247,6 +248,9 @@ def triage_detail(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Tria
         proposed_owner=owner.id if owner else None,
         owner_rationale=owner_reason,
         request=_request_detail(db, record),
+        classification=classifying.options(db, record)
+        if record.status in {MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value}
+        else None,
     )
 
 
@@ -299,10 +303,15 @@ def _guided_sections(db, record: RequestRecord, answers: dict | None) -> list[di
     counterparty = None
     if chosen and chosen != intake_form.NOT_LISTED["value"]:
         counterparty = db.get(Counterparty, uuid.UUID(chosen))
+    agreement = executed_agreements.find(db, record.entity, answers.get("existing_contract"))
     for section in sections:
         for answer in section["answers"]:
             if answer["name"] == "existing_counterparty" and counterparty:
                 answer["value"] = counterparty.legal_name
+            if answer["name"] == "existing_contract" and agreement:
+                answer["value"] = (
+                    f"{executed_agreements.name_of(db, agreement)}, {agreement.reference}"
+                )
     return sections
 
 
@@ -331,6 +340,7 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
         special_category_data=record.special_category_data,
         third_party_confidential=record.third_party_confidential,
         leaves_nigeria=record.leaves_nigeria,
+        privacy_reasons=list(record.privacy_reasons or []),
         status=record.status,
         submitted_at=record.created_at,
         answers=[] if record.guided else _answer_labels(record),
@@ -351,10 +361,15 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
     )
 
 
+REQUEST_ACTION_KINDS = ["urgent_request", "privacy_flag", "request_resubmitted"]
+
+
 def _transition_request(
     db, record: RequestRecord, target: MatterState, principal, reason: str | None
 ) -> None:
     record.status = target.value
+    if target not in (MatterState.SUBMITTED, MatterState.IN_TRIAGE):
+        notifications.resolve(db, kinds=REQUEST_ACTION_KINDS, target_id=record.id)
     audit.record(
         db,
         action="request_transition",
@@ -413,6 +428,10 @@ def accept_request(
     if payload.restricted:
         principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
 
+    proposal, confirmed, link, problems = classifying.confirm(db, record, payload)
+    if problems:
+        raise ValidationFailed("Check the classification before accepting.", problems)
+
     practice = (payload.practice_code or record.request_type.practice_code).upper()
     owner_id = payload.owner_id or record.suggested_owner_id
 
@@ -439,9 +458,18 @@ def accept_request(
         sla_target_hours=record.request_type.sla_hours,
         sla_started_at=now,
         privacy_flag=record.privacy_flag,
+        privacy_reasons=list(record.privacy_reasons or []),
         value_amount=record.value_amount,
         value_currency=record.value_currency,
+        **terms.for_request(record.answers, record.terms_overrides),
         restricted=payload.restricted,
+        agreement_type=confirmed["agreement_type"],
+        agreement_subtype=confirmed["agreement_subtype"],
+        template_id=uuid.UUID(confirmed["template_id"]) if confirmed["template_id"] else None,
+        proposed_classification=proposal,
+        classification_change_reason=confirmed["reason"],
+        related_contract_id=link["related_contract_id"],
+        contract_unlisted_reason=link["contract_unlisted_reason"],
     )
     db.add(matter)
     db.flush()
@@ -475,6 +503,7 @@ def accept_request(
             )
 
     record.status = MatterState.ACCEPTED.value
+    notifications.resolve(db, kinds=REQUEST_ACTION_KINDS, target_id=record.id)
     if owner_id:
         owner = db.get(User, owner_id)
         if owner:
@@ -486,7 +515,7 @@ def accept_request(
             kind="matter_assigned",
             title=f"{matter.number} assigned to you",
             body=f"{matter.title}. {matter.next_action}.",
-            href=f"/workspace/matters/{matter.id}",
+            target=notifications.Target("matter", matter.id),
             reference=matter.number,
             matter_id=matter.id,
         )
@@ -503,6 +532,22 @@ def accept_request(
         ip_address=client_ip(http_request),
         session_id=principal.session_id,
     )
+    if classifying.changed(proposal, confirmed):
+        audit.record(
+            db,
+            action="classification_changed",
+            object_type="matter",
+            object_id=matter.number,
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=matter.entity,
+            before_state={key: proposal[key] for key in classifying.KEYS},
+            after_state={key: confirmed[key] for key in classifying.KEYS}
+            | {"reason": confirmed["reason"]},
+            detail=confirmed["reason"],
+            ip_address=client_ip(http_request),
+            session_id=principal.session_id,
+        )
     return matter
 
 
@@ -537,6 +582,7 @@ def return_for_information(
                 "No matter number has been issued yet. This message is administrative."
             ),
             record_reference=record.reference,
+            target=notifications.Target("portal_request", record.id),
         )
     return Ack(
         message="Returned for information. The requester has been notified and no "
@@ -588,6 +634,7 @@ def close_without_matter(
                 "Raise a new request if the position changes."
             ),
             record_reference=record.reference,
+            target=notifications.Target("portal_request", record.id),
         )
     return Ack(
         message="Answered and closed without a matter. The reason is on the request "
@@ -792,6 +839,10 @@ def transition_matter(
     current = MatterState(matter.status)
     target = MatterState(payload.to_state)
     previous = MatterState(matter.state_before_hold) if matter.state_before_hold else None
+    if target is MatterState.DRAFTING:
+        from app.services.party_details import require_linked_counterparty
+
+        require_linked_counterparty(matter)
 
     try:
         rules = assert_transition(current, target, previous, payload.reason)
@@ -1019,6 +1070,7 @@ def reassign(
             ),
             record_reference=matter.number,
             matter_id=matter.id,
+            target=notifications.Target("matter", matter.id),
         )
         # In-app as well as out. Work landing on somebody's desk should be
         # visible when they open the platform, not only if the mail connector
@@ -1034,7 +1086,7 @@ def reassign(
                 else f"{matter.number} moved to {incoming.name}"
             ),
             body=payload.reason,
-            href=f"/workspace/matters/{matter.id}",
+            target=notifications.Target("matter", matter.id),
             reference=matter.number,
             matter_id=matter.id,
         )
@@ -1065,9 +1117,6 @@ def set_restricted(
     if matter is None:
         raise NotFound(MATTER_NOT_FOUND)
 
-    matter.restricted = payload.restricted
-    matter.classification = "restricted" if payload.restricted else "confidential"
-
     if payload.restricted:
         named = set(payload.named_users) | {uuid.UUID(principal.user_id)}
         if matter.responsible_lawyer_id:
@@ -1086,6 +1135,9 @@ def set_restricted(
                     granted_by_id=uuid.UUID(principal.user_id),
                 )
             )
+        db.flush()
+    matter.restricted = payload.restricted
+    matter.classification = "restricted" if payload.restricted else "confidential"
 
     audit.record(
         db,

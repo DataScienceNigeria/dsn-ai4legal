@@ -23,7 +23,8 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api, download } from "@/lib/api";
-import { useAction, useApi } from "@/lib/hooks";
+import { UUID_PATTERN } from "@/components/app/notifications";
+import { useAction, useApi, useQueryParams } from "@/lib/hooks";
 import type { DocumentRecord, Finding, Matter, RoundSummary } from "@/lib/types";
 import { cn, titleCase } from "@/lib/utils";
 
@@ -61,6 +62,10 @@ export default function Review() {
   const { has } = useRoles();
   const matters = useApi<Matter[]>("/matters", [entity]);
   const [matterId, setMatterId] = React.useState<string>("");
+  const wantedMatter = useQueryParams().get("matter");
+  React.useEffect(() => {
+    if (wantedMatter && UUID_PATTERN.test(wantedMatter)) setMatterId(wantedMatter);
+  }, [wantedMatter]);
   const [mode, setMode] = React.useState<"list" | "editor">("list");
 
   const inReview = React.useMemo(
@@ -254,8 +259,9 @@ export default function Review() {
         />
       ) : (
         <div
+          id="findings"
           className={cn(
-            "grid gap-4 lg:gap-5",
+            "grid scroll-mt-24 gap-4 lg:gap-5",
             mode === "editor"
               ? "lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]"
               : "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]",

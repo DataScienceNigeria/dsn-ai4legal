@@ -353,7 +353,7 @@ function History({ contractId }: Readonly<{ contractId: string }>) {
   return (
     <div className="space-y-2">
       {rows.map((issue) => (
-        <div key={issue.id} className="rounded-md border p-3">
+        <div key={issue.id} id={`issue-${issue.id}`} className="scroll-mt-24 rounded-md border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <Mono>{issue.reference}</Mono>
             <Pill tone={issue.settled ? "good" : "warn"}>
@@ -370,7 +370,11 @@ function History({ contractId }: Readonly<{ contractId: string }>) {
         </div>
       ))}
       {asks.map((change) => (
-        <div key={change.id} className="rounded-md border p-3">
+        <div
+          key={change.id}
+          id={`change-${change.id}`}
+          className="scroll-mt-24 rounded-md border p-3"
+        >
           <div className="flex flex-wrap items-center gap-2">
             <Mono>{change.reference}</Mono>
             <Pill tone={change.decision === "pending" ? "warn" : "good"}>

@@ -12,7 +12,7 @@ from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
-from app.core import context
+from app.core import context, portal
 from app.core.config import settings
 from app.core.errors import Forbidden, PasswordChangeRequired, Unauthenticated
 from app.core.security import Principal, decode_token
@@ -105,20 +105,25 @@ def get_principal(
         # every endpoint that reads only claims kept working, and the first one
         # to look the account up answered with a refusal that named the wrong
         # cause.
-        return _password_changed(
-            _remembered(_local_account(decode_token(credentials.credentials))), request
+        return portal.guard(
+            _password_changed(
+                _remembered(_local_account(decode_token(credentials.credentials))), request
+            ),
+            request,
         )
 
     from app.core import oidc
 
     try:
-        return _remembered(_local_account(oidc.verify(credentials.credentials)))
+        return portal.guard(
+            _remembered(_local_account(oidc.verify(credentials.credentials))), request
+        )
     except Unauthenticated:
         # A deployment mid-migration can accept both, but only when it has been
         # told to. Off by default, because two accepted issuers is two ways in.
         if not settings.dsnlai_oidc_allow_local_fallback:
             raise
-        return _remembered(decode_token(credentials.credentials))
+        return portal.guard(_remembered(decode_token(credentials.credentials)), request)
 
 def get_session(
     principal: Annotated[Principal, Depends(get_principal)],

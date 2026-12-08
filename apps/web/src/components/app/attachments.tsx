@@ -86,16 +86,13 @@ export function Attachments({ requestId }: Readonly<{ requestId: string }>) {
 
         {justStored ? (
           <Notice tone="good" title={`${justStored.name} is attached`}>
-            {kilobytes(justStored.size)}, scanned and stored under object lock.
-            Legal can see it now. Attach another if you have one, or you are
-            done here.
+            {kilobytes(justStored.size)}. Legal can see it now.
           </Notice>
         ) : null}
 
         {attached.length === 0 ? (
           <Notice tone="info" title="Nothing attached yet">
-            Files are scanned and stored under object lock. Once attached, a
-            file cannot be quietly replaced, only superseded.
+            Add any documents Legal should see.
           </Notice>
         ) : (
           <ul className="space-y-1.5">

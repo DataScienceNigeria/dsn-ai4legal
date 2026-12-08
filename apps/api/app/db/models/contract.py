@@ -107,6 +107,9 @@ class Contract(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     closure_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closure_note: Mapped[str | None] = mapped_column(Text)
+    party_snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    """The counterparty's details fixed at execution, so a later register edit
+    never changes who the signed agreement says the other party was."""
 
     obligations: Mapped[list["Obligation"]] = relationship(
         back_populates="contract", cascade="all, delete-orphan"
@@ -116,7 +119,9 @@ class Contract(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     # matter and its counterparty, and neither is edited from this side. The
     # renewal task already assumed contract.matter existed and raised an
     # AttributeError on every contract instead.
-    matter: Mapped["Matter | None"] = relationship("Matter", viewonly=True)
+    matter: Mapped["Matter | None"] = relationship(
+        "Matter", viewonly=True, foreign_keys=[matter_id]
+    )
     counterparty: Mapped["Counterparty | None"] = relationship("Counterparty", viewonly=True)
     contract_owner: Mapped["User | None"] = relationship(  # noqa: F821
         "User", foreign_keys=[contract_owner_id], lazy="joined", viewonly=True

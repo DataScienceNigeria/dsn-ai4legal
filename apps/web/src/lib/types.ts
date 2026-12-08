@@ -1,3 +1,5 @@
+import type { PartySnapshot } from "@/lib/counterparty";
+
 export type Me = {
   id: string;
   name: string;
@@ -47,6 +49,7 @@ export type Matter = {
   due_date: string | null;
   blocker: string | null;
   privacy_flag: boolean;
+  privacy_reasons?: string[];
   restricted: boolean;
   responsible_lawyer_id: string | null;
   counterparty: CounterpartyBrief | null;
@@ -131,6 +134,7 @@ export type RequestDetail = {
   special_category_data: boolean;
   third_party_confidential: boolean;
   leaves_nigeria: boolean;
+  privacy_reasons?: string[];
   status: string;
   submitted_at: string;
   answers: RequestAnswer[];
@@ -148,6 +152,28 @@ export type TriageProposal = {
   proposed_owner: string | null;
   owner_rationale: string | null;
   request: RequestDetail | null;
+  classification: TriageClassification | null;
+};
+
+export type ExecutedAgreement = {
+  id: string;
+  name: string;
+  reference: string;
+  effective_date: string | null;
+};
+
+export type TriageClassification = {
+  proposed: {
+    agreement_type: string;
+    agreement_subtype: string | null;
+    template_id: string | null;
+    template_name: string | null;
+  };
+  agreement_types: { code: string; label: string; subtypes: string[] }[];
+  templates: { id: string; name: string; agreement_type: string; subtype: string }[];
+  needs_contract: boolean;
+  existing_contract: ExecutedAgreement | null;
+  reason_limit: number;
 };
 
 export type RequestType = {
@@ -189,14 +215,13 @@ export type TimelineEntry = {
   label: string;
   occurred_at: string | null;
   current: boolean;
+  done: boolean;
   owner_first_name: string | null;
 };
 
 export type AwaitingConfirmation = {
   approval_id: string;
-  document_id: string;
   document_name: string;
-  step_name: string;
   due_at: string | null;
   changes_requested: string | null;
 };
@@ -215,7 +240,6 @@ export type AwaitingDecision = {
   value_currency: string | null;
   document_id: string;
   document_name: string;
-  document_hash: string;
 };
 
 export type DraftBlock = { number: string; heading: string; text: string };
@@ -231,12 +255,22 @@ export type DraftForConfirmation = {
   changes_requested: string | null;
 };
 
+export type RequesterStatus =
+  | "Received"
+  | "Under review"
+  | "More information required"
+  | "In progress"
+  | "Awaiting internal approval"
+  | "Awaiting signature"
+  | "Completed"
+  | "Closed";
+
 export type RequestStatus = {
   id: string;
   reference: string;
   subject: string;
-  status: string;
-  stage_label: string;
+  status: RequesterStatus;
+  next_action_by: string | null;
   owner_first_name: string | null;
   expected_date: string | null;
   last_update: string;
@@ -267,6 +301,21 @@ export type Check = {
   items: string[];
 };
 
+export type PartyDetailsChange = {
+  fields: string[];
+  at: string;
+  by: string;
+  register: Record<string, string | null>;
+};
+
+export type PartyDetailsCleared = {
+  how: "regenerated" | "confirmed";
+  at: string;
+  by: string;
+  reason: string | null;
+  fields: string[];
+};
+
 export type DocumentRecord = {
   id: string;
   matter_id: string | null;
@@ -290,6 +339,8 @@ export type DocumentRecord = {
   drive_modified_by_name: string | null;
   drive_modified_by_email: string | null;
   drive_closed: string | null;
+  party_details_changed: PartyDetailsChange | null;
+  party_details_cleared: PartyDetailsCleared | null;
 };
 
 export type Approval = {
@@ -411,6 +462,7 @@ export type Contract = {
   amends_reference: string | null;
   open_issue_count: number;
   open_change_count: number;
+  party_snapshot: PartySnapshot | null;
 };
 
 export type Fallback = {
@@ -748,6 +800,14 @@ export type Assessment = {
   dpo_review: Record<string, DpoSectionReview>;
   final_decision: string | null;
   final_decision_reason: string | null;
+  answer_summary?: DpiaAnswerSummary | null;
+};
+
+export type DpiaAnswerSummary = {
+  unanswered: string[];
+  uncertain: string[];
+  not_applicable: { label: string; reason: string | null }[];
+  review_flags: string[];
 };
 
 export type OperationalReport = {
@@ -1027,10 +1087,18 @@ export type NotificationItem = {
   reference: string | null;
   created_at: string;
   read_at: string | null;
+  target_type: string | null;
+  tab: string | null;
+  section: string | null;
+  action_required: boolean;
+  resolved_at: string | null;
+  outstanding: boolean;
+  available: boolean;
 };
 
 export type NotificationPage = {
   unread: number;
+  outstanding: number;
   notifications: NotificationItem[];
 };
 
@@ -1066,6 +1134,7 @@ export type DpiaQuestion = {
   options: string[];
   required: boolean;
   depends_on: string | null;
+  material?: boolean;
 };
 
 export type DpiaSection = {

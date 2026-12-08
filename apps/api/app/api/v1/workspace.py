@@ -14,8 +14,9 @@ from datetime import UTC, date, datetime
 from fastapi import APIRouter, Query
 from sqlalchemy import func, or_, select
 
+from app.core import access
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import NotFound
+from app.core.errors import Conflict, NotFound
 from app.db.models.contract import Contract, ContractChangeRequest, ContractIssue, Obligation
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import ReviewFinding
@@ -38,6 +39,7 @@ from app.schemas.workspace import (
     SearchHit,
     SearchResults,
 )
+from app.services import notifications
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -155,6 +157,45 @@ def nav_counts(db: Db, principal: CurrentUser, entity: WorkingEntity) -> NavCoun
     )
 
 
+UNAVAILABLE = "A record is no longer available to you"
+
+
+def _present(db, principal, row: Notification) -> NotificationOut:
+    """One notification as its recipient may see it now.
+
+    Access is checked again on every listing, because it can change after the
+    notification was written. A record the person can no longer open keeps its
+    place in the bell but loses its title, body, reference and link, so the
+    bell never discloses what the record's own page would refuse.
+    """
+    out = NotificationOut.model_validate(row)
+    if not access.can_open_target(db, principal, row.target_type, row.target_id):
+        return out.model_copy(
+            update={
+                "title": UNAVAILABLE,
+                "body": None,
+                "reference": None,
+                "href": None,
+                "tab": None,
+                "section": None,
+                "available": False,
+            }
+        )
+    update: dict = {"outstanding": row.action_required and row.resolved_at is None}
+    target = notifications.current_target(db, row)
+    if target is not None and target.type != row.target_type:
+        update |= {"href": target.href, "target_type": target.type, "tab": None, "section": None}
+    return out.model_copy(update=update)
+
+
+def _mine(principal, entity) -> tuple:
+    return (
+        Notification.recipient_id == uuid.UUID(principal.user_id),
+        Notification.entity == entity,
+        Notification.dismissed_at.is_(None),
+    )
+
+
 @router.get("/notifications")
 def list_notifications(
     db: Db,
@@ -163,68 +204,97 @@ def list_notifications(
     unread_only: bool = Query(default=False),
     limit: int = Query(default=30, le=100),
 ) -> NotificationPage:
-    """This person's notifications in this organisation, newest first.
+    """This person's notifications in this organisation.
 
-    Row-level security narrows the table to the recipient, so the filter here
-    is a convenience rather than the control. Someone else's queue is not
-    readable simply because it sits in the same organisation.
+    Work still waiting on them comes first and stays there, read or not, until
+    the action behind it is done. The rest follows, newest first. Row-level
+    security narrows the table to the recipient, so the filter here is a
+    convenience rather than the control.
     """
-    mine = Notification.recipient_id == uuid.UUID(principal.user_id)
-    scope = (mine, Notification.entity == entity)
+    scope = _mine(principal, entity)
+    waiting = Notification.action_required.is_(True) & Notification.resolved_at.is_(None)
 
-    stmt = select(Notification).where(*scope)
+    pinned = list(
+        db.execute(
+            select(Notification).where(*scope, waiting).order_by(Notification.created_at.desc())
+        ).scalars()
+    )
+    rest_stmt = select(Notification).where(*scope, ~waiting)
     if unread_only:
-        stmt = stmt.where(Notification.read_at.is_(None))
-
-    rows = list(
-        db.execute(stmt.order_by(Notification.created_at.desc()).limit(limit)).scalars()
-    )
-    unread = _count(
-        db, select(Notification.id).where(*scope, Notification.read_at.is_(None))
+        rest_stmt = rest_stmt.where(Notification.read_at.is_(None))
+    rest = list(
+        db.execute(rest_stmt.order_by(Notification.created_at.desc()).limit(limit)).scalars()
     )
 
+    shown = [_present(db, principal, row) for row in pinned + rest]
+    shown.sort(key=lambda item: not item.outstanding)
+    unread = _count(db, select(Notification.id).where(*scope, Notification.read_at.is_(None)))
     return NotificationPage(
         unread=unread,
-        notifications=[NotificationOut.model_validate(row) for row in rows],
+        outstanding=sum(1 for item in shown if item.outstanding),
+        notifications=shown,
     )
+
+
+def _own(db, principal, notification_id: uuid.UUID) -> Notification:
+    record = db.get(Notification, notification_id)
+    if record is None or str(record.recipient_id) != principal.user_id:
+        # Absent rather than forbidden. Confirming that somebody else's
+        # notification exists is itself a disclosure.
+        raise NotFound("That notification was not found.")
+    return record
 
 
 @router.post("/notifications/{notification_id}/read")
 def mark_read(
     notification_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> NotificationOut:
-    record = db.get(Notification, notification_id)
-    if record is None or str(record.recipient_id) != principal.user_id:
-        # Absent rather than forbidden. Confirming that somebody else's
-        # notification exists is itself a disclosure.
-        raise NotFound("That notification was not found.")
+    """Called by the page the notification opened, once that page has loaded.
+
+    The answer says whether the record is still there for this person, so the
+    page can show a plain fallback rather than a bare refusal.
+    """
+    record = _own(db, principal, notification_id)
     if record.read_at is None:
         record.read_at = datetime.now(UTC)
     db.flush()
-    return NotificationOut.model_validate(record)
+    return _present(db, principal, record)
+
+
+@router.post("/notifications/{notification_id}/dismiss")
+def dismiss(notification_id: uuid.UUID, db: Db, principal: CurrentUser) -> NotificationOut:
+    """Put an informational notification away. Work still waiting cannot be."""
+    record = _own(db, principal, notification_id)
+    if record.action_required and record.resolved_at is None:
+        raise Conflict(
+            "This one stays until the work behind it is done. It can be marked read."
+        )
+    now = datetime.now(UTC)
+    record.read_at = record.read_at or now
+    record.dismissed_at = now
+    db.flush()
+    return _present(db, principal, record)
 
 
 @router.post("/notifications/read-all")
 def mark_all_read(db: Db, principal: CurrentUser, entity: WorkingEntity) -> NotificationPage:
-    """Clear the bell for this organisation only.
+    """Mark the bell read for this organisation only.
 
-    Entity-scoped on purpose. Clearing what is in front of you should not also
-    clear a queue you are not currently looking at.
+    Entity-scoped on purpose. Work still waiting stays pinned: reading about it
+    is not doing it.
     """
     now = datetime.now(UTC)
     rows = list(
         db.execute(
             select(Notification).where(
-                Notification.recipient_id == uuid.UUID(principal.user_id),
-                Notification.entity == entity,
-                Notification.read_at.is_(None),
+                *_mine(principal, entity), Notification.read_at.is_(None)
             )
         ).scalars()
     )
     for row in rows:
         row.read_at = now
     db.flush()
-    return NotificationPage(unread=0, notifications=[])
+    return list_notifications(db, principal, entity, False, 30)
 
 
 def _like(term: str) -> str:

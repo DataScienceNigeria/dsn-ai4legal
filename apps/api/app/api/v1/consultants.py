@@ -23,6 +23,7 @@ from sqlalchemy import select
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.core.portal import shaped
 from app.db.models.document import Document
 from app.db.models.matter import ConsultantReview, Matter, MatterAccess
 from app.db.models.organisation import User
@@ -33,6 +34,7 @@ from app.schemas.lifecycle import (
     ConsultantReviewOut,
     ConsultantReviewRequest,
 )
+from app.schemas.portal import PortalConsultantReview
 from app.services import notifications
 
 router = APIRouter(tags=["consultants"])
@@ -125,7 +127,7 @@ def request_review(
         kind="consultant_review",
         title=f"A draft to read on {matter.number}",
         body=payload.brief[:400],
-        href="/consultant",
+        target=notifications.Target("consultant_review", review.id, section=f"review-{review.id}"),
         reference=matter.number,
     )
 
@@ -169,7 +171,14 @@ def my_reviews(db: Db, principal: CurrentUser) -> list[ConsultantReviewOut]:
         .where(ConsultantReview.consultant_id == uuid.UUID(principal.user_id))
         .order_by(ConsultantReview.created_at.desc())
     ).scalars()
-    return [_decorate(db, review) for review in rows]
+    return _for_caller(principal, [_decorate(db, review) for review in rows])
+
+
+def _for_caller(principal, value):
+    """External counsel read their brief and their own answer, not Legal's assessment."""
+    if principal.is_admin:
+        return value
+    return shaped(PortalConsultantReview, value)
 
 
 @router.post("/consultant-reviews/{review_id}/comments", response_model=ConsultantReviewOut)
@@ -194,6 +203,7 @@ def return_comments(
     review.comments = payload.comments
     review.status = "returned"
     review.returned_at = datetime.now(UTC)
+    notifications.resolve(db, kinds=["consultant_review"], target_id=review.id)
 
     if review.requested_by_id:
         matter = db.get(Matter, review.matter_id)
@@ -204,7 +214,9 @@ def return_comments(
             kind="consultant_returned",
             title=f"Counsel has come back on {matter.number if matter else 'a matter'}",
             body=payload.comments[:400],
-            href="/workspace/matters",
+            target=notifications.Target(
+                "matter", review.matter_id, section=f"consultant-{review.id}"
+            ),
             reference=matter.number if matter else None,
         )
 
@@ -218,7 +230,7 @@ def return_comments(
         entity=review.entity,
         after_state={"status": review.status},
     )
-    return _decorate(db, review)
+    return _for_caller(principal, _decorate(db, review))
 
 
 @router.post("/consultant-reviews/{review_id}/assessment", response_model=ConsultantReviewOut)

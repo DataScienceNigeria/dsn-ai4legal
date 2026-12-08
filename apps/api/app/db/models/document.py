@@ -60,6 +60,11 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     drive_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     drive_modified_by_name: Mapped[str | None] = mapped_column(String(256))
     drive_modified_by_email: Mapped[str | None] = mapped_column(String(320))
+    party_details_changed: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    """Set when the counterparty's register record changed under this draft:
+    which fields, when, and by whom. Cleared by regeneration or a recorded
+    Legal confirmation, both kept in party_details_cleared."""
+    party_details_cleared: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-
 from typing import Annotated
 
 from fastapi import APIRouter, File, UploadFile
@@ -25,12 +24,13 @@ from sqlalchemy import select
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
+from app.core.portal import shaped
 from app.db.models.contract import (
-    Obligation,
     Contract,
     ContractChangeRequest,
     ContractClosureItem,
     ContractIssue,
+    Obligation,
 )
 from app.db.models.document import Document
 from app.db.models.matter import Matter
@@ -56,6 +56,7 @@ from app.schemas.lifecycle import (
     RegisterUpdate,
     VocabularyOut,
 )
+from app.schemas.portal import PortalChangeRequest, PortalIssue
 from app.services import lifecycle as service
 from app.services import notifications, sequences, storage
 from app.services.hashing import file_hash
@@ -106,6 +107,13 @@ def _contract(db, contract_id: uuid.UUID) -> Contract:
     if contract is None:
         raise NotFound(CONTRACT_NOT_FOUND)
     return contract
+
+
+def _for_reader(principal, portal_shape, value):
+    """Legal and audit read the full record; the requester reads the portal shape."""
+    if principal.has_role(*READERS):
+        return value
+    return shaped(portal_shape, value)
 
 
 def _mine_or_legal(contract: Contract, principal, *, acting: bool = False) -> None:
@@ -255,6 +263,17 @@ def _led_to(issue: ContractIssue, db) -> IssueOutcomeOut | None:
     return IssueOutcomeOut(kind=kind, label=label)
 
 
+def _party_target(
+    db, person_id: uuid.UUID, contract_id: uuid.UUID, tab: str, record_id: uuid.UUID
+) -> notifications.Target:
+    """Legal reads the agreement's own page; anyone else reads it in the portal."""
+    person = db.get(User, person_id)
+    section = f"{tab[:-1]}-{record_id}"
+    if person and set(person.roles or []) & {role.value for role in LEGAL}:
+        return notifications.Target("contract", contract_id, tab=tab, section=section)
+    return notifications.Target("portal_contract", contract_id, section=section)
+
+
 def _decorate_issue(issue: ContractIssue, db=None) -> IssueOut:
     model = IssueOut.model_validate(issue)
     contract = issue.contract
@@ -340,7 +359,9 @@ def raise_issue(
         kind="contract_issue",
         title=f"{vocab.ISSUE_TYPES[payload.issue_type]} on {contract.reference}",
         body=f"{principal.name} raised {issue.reference}. {payload.title}",
-        href="/workspace/lifecycle",
+        target=notifications.Target(
+            "contract", contract.id, tab="issues", section=f"issue-{issue.id}"
+        ),
         reference=issue.reference,
     )
 
@@ -359,7 +380,7 @@ def raise_issue(
             "title": payload.title,
         },
     )
-    return _decorate_issue(issue, db)
+    return _for_reader(principal, PortalIssue, _decorate_issue(issue, db))
 
 
 @router.get("/issues", response_model=list[IssueOut])
@@ -394,7 +415,7 @@ def contract_issues(
         .where(ContractIssue.contract_id == contract_id)
         .order_by(ContractIssue.created_at.desc())
     ).scalars()
-    return [_decorate_issue(issue, db) for issue in rows]
+    return _for_reader(principal, PortalIssue, [_decorate_issue(issue, db) for issue in rows])
 
 
 @router.post("/issues/{issue_id}/triage", response_model=IssueOut)
@@ -541,6 +562,7 @@ def resolve_issue(
         produced = contract.reference
 
     db.flush()
+    notifications.resolve(db, kinds=["contract_issue"], section=f"issue-{issue.id}")
 
     if issue.raised_by_id and str(issue.raised_by_id) != principal.user_id:
         notifications.raise_in_app(
@@ -550,7 +572,7 @@ def resolve_issue(
             kind="contract_issue_resolved",
             title=f"{issue.reference} has been resolved",
             body=payload.resolution[:400],
-            href="/portal/contracts",
+            target=_party_target(db, issue.raised_by_id, issue.contract_id, "issues", issue.id),
             reference=issue.reference,
         )
 
@@ -634,7 +656,9 @@ def request_change(
             f"{principal.name} asked for "
             f"{vocab.CHANGE_TYPES[payload.change_type].lower()}. {change.reference}."
         ),
-        href="/workspace/lifecycle",
+        target=notifications.Target(
+            "contract", contract.id, tab="changes", section=f"change-{change.id}"
+        ),
         reference=change.reference,
     )
 
@@ -653,7 +677,7 @@ def request_change(
             "timeline_effect": payload.timeline_effect,
         },
     )
-    return _decorate_change(change, db)
+    return _for_reader(principal, PortalChangeRequest, _decorate_change(change, db))
 
 
 @router.get("/change-requests", response_model=list[ChangeRequestOut])
@@ -681,7 +705,9 @@ def contract_change_requests(
         .where(ContractChangeRequest.contract_id == contract_id)
         .order_by(ContractChangeRequest.created_at.desc())
     ).scalars()
-    return [_decorate_change(change, db) for change in rows]
+    return _for_reader(
+        principal, PortalChangeRequest, [_decorate_change(change, db) for change in rows]
+    )
 
 
 @router.post("/change-requests/{change_id}/determination", response_model=ChangeRequestOut)
@@ -719,6 +745,7 @@ def determine_change(
 
     contract = _contract(db, change.contract_id)
     change.decision = payload.decision
+    notifications.resolve(db, kinds=["change_request"], section=f"change-{change.id}")
     change.instrument = payload.instrument or None
     change.decision_reason = payload.reason
     change.decided_by_id = uuid.UUID(principal.user_id)
@@ -780,7 +807,9 @@ def determine_change(
             kind="change_determined",
             title=f"{change.reference}: {vocab.CHANGE_DECISIONS[payload.decision]}",
             body=payload.reason[:400],
-            href="/portal/contracts",
+            target=_party_target(
+                db, change.requested_by_id, change.contract_id, "changes", change.id
+            ),
             reference=change.reference,
         )
 

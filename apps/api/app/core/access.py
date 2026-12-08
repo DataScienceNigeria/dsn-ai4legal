@@ -151,3 +151,108 @@ def ensure_document(
     ):
         return
     raise NotFound(message)
+
+
+LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+
+
+def _matter_open(db: Session, principal: Principal, matter_id: uuid.UUID) -> bool:
+    if db.get(Matter, matter_id) is None:
+        return False
+    return sees_portfolio(principal) or _matter_visible(db, principal, matter_id)
+
+
+def _contract_open(db: Session, principal: Principal, contract_id: uuid.UUID) -> bool:
+    if db.get(Contract, contract_id) is None:
+        return False
+    return sees_portfolio(principal) or _contract_visible(db, principal, contract_id)
+
+
+def _request_open(db: Session, principal: Principal, request_id: uuid.UUID, portal: bool) -> bool:
+    record = db.get(RequestRecord, request_id)
+    if record is None:
+        return False
+    if portal and str(record.requester_id) == principal.user_id:
+        return True
+    return principal.has_role(*LEGAL_ROLES)
+
+
+def _assessment_open(
+    db: Session, principal: Principal, assessment_id: uuid.UUID, portal: bool
+) -> bool:
+    from app.db.models.governance import Assessment
+
+    record = db.get(Assessment, assessment_id)
+    if record is None:
+        return False
+    if portal and str(record.raised_by_id) == principal.user_id:
+        return True
+    return principal.has_role(*LEGAL_ROLES)
+
+
+def _approval_open(db: Session, principal: Principal, approval_id: uuid.UUID) -> bool:
+    approval = db.get(Approval, approval_id)
+    if approval is None:
+        return False
+    if str(approval.approver_id) == principal.user_id:
+        return True
+    return _matter_open(db, principal, approval.matter_id)
+
+
+def _consultant_review_open(db: Session, principal: Principal, review_id: uuid.UUID) -> bool:
+    from app.db.models.matter import ConsultantReview
+
+    review = db.get(ConsultantReview, review_id)
+    if review is None:
+        return False
+    return str(review.consultant_id) == principal.user_id or principal.is_admin
+
+
+def _library_open(db: Session, principal: Principal, model, version_id: uuid.UUID) -> bool:
+    """A retired clause or template is no longer on the library page a link opens."""
+    from app.db.models.library import Clause, Template
+
+    if not principal.has_role(*LEGAL_ROLES):
+        return False
+    version = db.get(model, version_id)
+    if version is None:
+        return False
+    parent = (
+        db.get(Template, version.template_id)
+        if hasattr(version, "template_id")
+        else db.get(Clause, version.clause_id)
+    )
+    return parent is not None and parent.retired_at is None
+
+
+def can_open_target(
+    db: Session, principal: Principal, target_type: str | None, target_id: uuid.UUID | None
+) -> bool:
+    """Whether the person can still open what a notification points at.
+
+    A notification with no stored target predates targets and keeps its link.
+    Every other kind is answered by the same rule the record's own page uses,
+    so a bell never shows what the page would refuse.
+    """
+    if target_type is None or target_id is None:
+        return True
+    from app.db.models.library import ClauseVersion, TemplateVersion
+
+    checks = {
+        "matter": lambda: _matter_open(db, principal, target_id),
+        "matter_review": lambda: principal.has_role(*LEGAL_ROLES)
+        and _matter_open(db, principal, target_id),
+        "request": lambda: _request_open(db, principal, target_id, portal=False),
+        "portal_request": lambda: _request_open(db, principal, target_id, portal=True),
+        "portal_draft": lambda: _request_open(db, principal, target_id, portal=True),
+        "assessment": lambda: _assessment_open(db, principal, target_id, portal=False),
+        "portal_assessment": lambda: _assessment_open(db, principal, target_id, portal=True),
+        "contract": lambda: _contract_open(db, principal, target_id),
+        "portal_contract": lambda: _contract_open(db, principal, target_id),
+        "approval": lambda: _approval_open(db, principal, target_id),
+        "consultant_review": lambda: _consultant_review_open(db, principal, target_id),
+        "clause_version": lambda: _library_open(db, principal, ClauseVersion, target_id),
+        "template_version": lambda: _library_open(db, principal, TemplateVersion, target_id),
+    }
+    check = checks.get(target_type)
+    return bool(check and check())

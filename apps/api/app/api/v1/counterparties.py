@@ -22,15 +22,44 @@ from app.schemas.governance import (
     CounterpartyUpdate,
     DuplicateWarning,
     MergeRequest,
+    PartyChangeImpact,
+    RequestCounterpartyLink,
+    RequestCounterpartyMatch,
     VendorOut,
 )
-from app.services import sequences
+from app.services import party_details, sequences
 
 COUNTERPARTY_NOT_FOUND = "That counterparty was not found."
 
 router = APIRouter(tags=["counterparties"])
 
 DUPLICATE_THRESHOLD = 0.45
+
+
+NAME_LIMIT = 255
+REGISTRATION_LIMIT = 64
+ADDRESS_LIMIT = 500
+COUNTERPARTY_TYPES = ("company", "individual", "government", "ngo", "academic")
+
+
+def identity_problems(payload: CounterpartyCreate) -> dict[str, str]:
+    """The same rules the browser applies in lib/counterparty.ts."""
+    problems: dict[str, str] = {}
+    if len(payload.legal_name) < 2:
+        problems["legal_name"] = "Enter the counterparty's full legal name."
+    elif len(payload.legal_name) > NAME_LIMIT:
+        problems["legal_name"] = f"Keep the legal name to {NAME_LIMIT} characters or fewer."
+    if payload.registration_number and len(payload.registration_number) > REGISTRATION_LIMIT:
+        problems["registration_number"] = (
+            f"Keep the registration number to {REGISTRATION_LIMIT} characters or fewer."
+        )
+    if payload.registered_address and len(payload.registered_address) > ADDRESS_LIMIT:
+        problems["registered_address"] = (
+            f"Keep the address to {ADDRESS_LIMIT} characters or fewer."
+        )
+    if payload.counterparty_type not in COUNTERPARTY_TYPES:
+        problems["counterparty_type"] = "Choose one of the counterparty types given."
+    return problems
 
 
 def find_duplicates(db, payload: CounterpartyCreate) -> list[DuplicateWarning]:
@@ -91,11 +120,12 @@ def find_duplicates(db, payload: CounterpartyCreate) -> list[DuplicateWarning]:
 @router.get("/counterparties", response_model=list[CounterpartyOut])
 def list_counterparties(
     db: Db, principal: CurrentUser, search: str | None = Query(default=None)
-) -> list[Counterparty]:
+) -> list[CounterpartyOut]:
     stmt = select(Counterparty).where(Counterparty.merged_into_id.is_(None))
     if search:
         stmt = stmt.where(Counterparty.legal_name.ilike(f"%{search}%"))
-    return list(db.execute(stmt.order_by(Counterparty.legal_name).limit(200)).scalars())
+    rows = db.execute(stmt.order_by(Counterparty.legal_name).limit(200)).scalars()
+    return [_with_address(row) for row in rows]
 
 
 @router.post("/counterparties", status_code=201)
@@ -104,6 +134,13 @@ def create_counterparty(
 ) -> CounterpartyCreateResult:
     """Creation warns on likely duplicates and offers merge instead."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+
+    payload.legal_name = " ".join(payload.legal_name.split())
+    payload.registration_number = (payload.registration_number or "").strip() or None
+    payload.registered_address = (payload.registered_address or "").strip() or None
+    problems = identity_problems(payload)
+    if problems:
+        raise ValidationFailed("Check the counterparty's details.", problems)
 
     duplicates = find_duplicates(db, payload)
     if duplicates and not payload.confirm_despite_duplicates:
@@ -124,6 +161,9 @@ def create_counterparty(
         jurisdiction=payload.jurisdiction,
         relationship_class=payload.relationship_class,
         contacts=payload.contacts,
+        addresses=[{"type": "registered", "full": payload.registered_address}]
+        if payload.registered_address
+        else [],
     )
     db.add(record)
     db.flush()
@@ -202,6 +242,7 @@ def update_counterparty(
     if record is None:
         raise NotFound(COUNTERPARTY_NOT_FOUND)
 
+    identity_before = party_details.identity(record)
     changes = payload.model_dump(exclude_unset=True)
     address = changes.pop("registered_address", None)
 
@@ -213,6 +254,11 @@ def update_counterparty(
         raise ValidationFailed(
             "A counterparty needs a legal name.",
             {"legal_name": "It is what an agreement names this party by."},
+        )
+    if address is not None and len(address.strip()) > ADDRESS_LIMIT:
+        raise ValidationFailed(
+            "Check the counterparty's details.",
+            {"registered_address": f"Keep the address to {ADDRESS_LIMIT} characters or fewer."},
         )
 
     before = {field: getattr(record, field) for field in cleaned}
@@ -240,8 +286,53 @@ def update_counterparty(
         before_state=before,
         after_state=cleaned,
     )
+    fields = party_details.changed_fields(identity_before, party_details.identity(record))
+    affected = party_details.flag_drafts(db, record, fields, principal.name)
+    if affected["drafts"]:
+        audit.record(
+            db,
+            action="counterparty_change_flagged_drafts",
+            object_type="counterparty",
+            object_id=record.reference,
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            after_state=affected,
+        )
     db.flush()
-    return _with_address(record)
+    out = _with_address(record)
+    out.impact = _visible_impact(dict(affected), principal)
+    return out
+
+
+@router.post("/counterparties/{counterparty_id}/impact", response_model=PartyChangeImpact)
+def preview_change_impact(
+    counterparty_id: uuid.UUID,
+    payload: CounterpartyUpdate,
+    db: Db,
+    principal: CurrentUser,
+) -> PartyChangeImpact:
+    """What saving this change would flag, before anything is saved."""
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    record = db.get(Counterparty, counterparty_id)
+    if record is None:
+        raise NotFound(COUNTERPARTY_NOT_FOUND)
+    proposed = {
+        field: (value.strip() or None) if isinstance(value, str) else value
+        for field, value in payload.model_dump(exclude_unset=True).items()
+        if field in party_details.IDENTITY_FIELDS
+    }
+    fields = party_details.changed_fields(party_details.identity(record), proposed)
+    return _visible_impact(party_details.impact(db, record, fields), principal)
+
+
+def _visible_impact(summary: dict, principal) -> PartyChangeImpact:
+    """Counts cover every entity; matter numbers only those the caller works in."""
+    summary["matter_numbers"] = [
+        number
+        for number in summary["matter_numbers"]
+        if principal.in_entity(number.split("-", 1)[0])
+    ]
+    return PartyChangeImpact(**summary)
 
 
 @router.get("/counterparties/{counterparty_id}/history")
@@ -401,3 +492,88 @@ def renewal_risk(vendor_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
         "clear_to_renew": not blockers,
         "blockers": blockers,
     }
+
+
+TRIAGE_STATES = ("submitted", "in_triage", "returned_for_information")
+
+
+def _triage_request(db, request_id: uuid.UUID, principal):
+    from app.db.models.intake import Request as RequestRecord
+
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    record = db.get(RequestRecord, request_id)
+    if record is None or not principal.in_entity(record.entity):
+        raise NotFound("That request was not found.")
+    return record
+
+
+@router.get("/triage/{request_id}/counterparty", response_model=RequestCounterpartyMatch)
+def request_counterparty(
+    request_id: uuid.UUID, db: Db, principal: CurrentUser
+) -> RequestCounterpartyMatch:
+    """The requester's pick, or their typed name with the register's likely matches."""
+    record = _triage_request(db, request_id, principal)
+    answers = record.answers or {}
+    linked = db.get(Counterparty, record.counterparty_id) if record.counterparty_id else None
+    typed = record.proposed_counterparty
+    matches = []
+    if linked is None and typed:
+        matches = find_duplicates(
+            db,
+            CounterpartyCreate(
+                legal_name=typed,
+                registration_number=answers.get("counterparty_registration") or None,
+            ),
+        )
+    return RequestCounterpartyMatch(
+        linked=_with_address(linked) if linked else None,
+        requester_picked=bool(
+            linked and str(linked.id) == str(answers.get("existing_counterparty"))
+        ),
+        typed_name=typed,
+        suggested_registration=answers.get("counterparty_registration") or None,
+        suggested_address=answers.get("registered_address")
+        or answers.get("contact_address")
+        or None,
+        suggested_type="individual"
+        if answers.get("counterparty_kind") == "individual"
+        else "company",
+        matches=matches,
+        editable=record.status in TRIAGE_STATES,
+    )
+
+
+@router.post("/triage/{request_id}/counterparty", response_model=RequestCounterpartyMatch)
+def link_request_counterparty(
+    request_id: uuid.UUID, payload: RequestCounterpartyLink, db: Db, principal: CurrentUser
+) -> RequestCounterpartyMatch:
+    """Legal settles which register record the request is about, before acceptance."""
+    record = _triage_request(db, request_id, principal)
+    if record.status not in TRIAGE_STATES:
+        raise Conflict(
+            "This request has left triage. Link the counterparty on the matter instead."
+        )
+    counterparty = db.get(Counterparty, payload.counterparty_id)
+    if counterparty is None or counterparty.merged_into_id is not None:
+        raise ValidationFailed(
+            "Choose a counterparty from the register.",
+            {"counterparty_id": "That record was not found or was merged into another."},
+        )
+    before = str(record.counterparty_id) if record.counterparty_id else None
+    record.counterparty_id = counterparty.id
+    audit.record(
+        db,
+        action="request_counterparty_linked",
+        object_type="request",
+        object_id=record.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=record.entity,
+        before_state={"counterparty_id": before, "typed_name": record.proposed_counterparty},
+        after_state={
+            "counterparty_id": str(counterparty.id),
+            "legal_name": counterparty.legal_name,
+        },
+    )
+    db.flush()
+    return request_counterparty(request_id, db, principal)

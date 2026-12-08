@@ -70,10 +70,38 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     sla_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     blocker: Mapped[str | None] = mapped_column(String(255))
     privacy_flag: Mapped[bool] = mapped_column(Boolean, default=False)
+    privacy_reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
     value_amount: Mapped[float | None] = mapped_column(Numeric(18, 2))
     value_currency: Mapped[str] = mapped_column(String(3), default="NGN")
 
+    requested_completion_date: Mapped[date | None] = mapped_column(Date)
+    counterparty_deadline: Mapped[date | None] = mapped_column(Date)
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    tax_treatment: Mapped[str | None] = mapped_column(String(16))
+    payment_structure: Mapped[str | None] = mapped_column(String(24))
+    payment_schedule: Mapped[str | None] = mapped_column(Text)
+    milestones_note: Mapped[str | None] = mapped_column(Text)
+    payment_on_acceptance: Mapped[str | None] = mapped_column(String(8))
+    finance_budget_status: Mapped[str | None] = mapped_column(String(8))
+    purchase_order_required: Mapped[str | None] = mapped_column(String(8))
+    milestones: Mapped[list[dict]] = mapped_column(JSONB, default=list, server_default="[]")
+
     restricted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    agreement_type: Mapped[str | None] = mapped_column(String(64))
+    agreement_subtype: Mapped[str | None] = mapped_column(String(128))
+    template_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("template.id", ondelete="SET NULL")
+    )
+    proposed_classification: Mapped[dict | None] = mapped_column(JSONB)
+    """What the requester's answers proposed, kept beside what Legal confirmed."""
+    classification_change_reason: Mapped[str | None] = mapped_column(String(500))
+    related_contract_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("contract.id", ondelete="SET NULL"), index=True
+    )
+    """The executed agreement this matter amends, renews or terminates."""
+    contract_unlisted_reason: Mapped[str | None] = mapped_column(String(500))
 
     parent_matter_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="SET NULL")

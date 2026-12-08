@@ -38,7 +38,16 @@ class Item:
     kind: str
     code: str
     name: str
-    href: str
+    page_key: str
+
+    @property
+    def href(self) -> str:
+        return self.link_for(None).href
+
+    def link_for(self, draft) -> notifications.Target:
+        route = "template_version" if self.kind == "template" else "clause_version"
+        draft_id = draft.id if draft is not None else uuid.UUID(int=0)
+        return notifications.Target(route, draft_id, key=self.page_key)
 
 
 def open_draft(versions) -> ClauseVersion | TemplateVersion | None:
@@ -143,7 +152,7 @@ def _notify(
     kind: str,
     title: str,
     body: str | None,
-    href: str,
+    item: Item,
 ) -> None:
     if draft.proposed_by_id is None or _yours(draft, principal):
         return
@@ -154,7 +163,7 @@ def _notify(
         kind=kind,
         title=title,
         body=(body or "")[:400] or None,
-        href=href,
+        target=item.link_for(draft),
         reference=draft.reference,
     )
 
@@ -189,7 +198,7 @@ def record_addition(
         "proposal_change_added",
         f"{principal.name} added a change to {draft.reference}",
         summary,
-        item.href,
+        item,
     )
 
 
@@ -242,7 +251,7 @@ def withdraw(
         "proposal_withdrawn",
         f"{principal.name} withdrew your proposal {draft.reference}",
         text,
-        item.href,
+        item,
     )
 
 
@@ -290,7 +299,7 @@ def close_as_replaced(
         "proposal_replaced",
         f"{principal.name} replaced your proposal {draft.reference} with {replacement.reference}",
         reason,
-        item.href,
+        item,
     )
 
 

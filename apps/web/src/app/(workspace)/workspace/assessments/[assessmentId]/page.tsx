@@ -21,26 +21,12 @@ import {
   Spinner,
   Textarea,
 } from "@/components/ui";
+import { AnswerSummary } from "@/components/app/dpia-summary";
 import { api } from "@/lib/api";
+import { display, NOT_APPLICABLE, reasonFor, visible } from "@/lib/dpia";
 import { useAction, useApi } from "@/lib/hooks";
-import type { Assessment, DpiaForm, DpiaQuestion } from "@/lib/types";
+import type { Assessment, DpiaForm } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
-
-function visible(question: DpiaQuestion, answers: Record<string, unknown>): boolean {
-  if (!question.depends_on) return true;
-  const [key, expected] = question.depends_on.split("=");
-  const given = answers[key];
-  if (expected === "true") return given === true || String(given) === "true";
-  return String(given).toLowerCase() === expected.toLowerCase();
-}
-
-function show(value: unknown): string {
-  if (value === true) return "Yes";
-  if (value === false) return "No";
-  if (Array.isArray(value)) return value.join(", ");
-  if (value === undefined || value === null || value === "") return "Not answered";
-  return String(value);
-}
 
 /*
   Assessing a DPIA.
@@ -97,6 +83,8 @@ export default function AssessDpia() {
           {assessable.length - outstanding.length} of {assessable.length} sections assessed
         </span>
       </div>
+
+      {record.data.answer_summary ? <AnswerSummary summary={record.data.answer_summary} /> : null}
 
       {record.data.final_decision ? (
         <Notice
@@ -155,10 +143,14 @@ export default function AssessDpia() {
                     <dd
                       className={cn(
                         "whitespace-pre-wrap text-sm leading-relaxed",
-                        answers[question.key] === undefined && "italic text-muted-foreground",
+                        display(question, answers[question.key]) === null &&
+                          "italic text-muted-foreground",
                       )}
                     >
-                      {show(answers[question.key])}
+                      {display(question, answers[question.key]) ?? "Not answered"}
+                      {answers[question.key] === NOT_APPLICABLE
+                        ? `. Reason: ${reasonFor(answers, question.key) || "none given"}`
+                        : ""}
                     </dd>
                   </div>
                 ))}

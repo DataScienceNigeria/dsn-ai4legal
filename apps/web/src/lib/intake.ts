@@ -18,6 +18,7 @@ export type Question = {
     | "choice"
     | "multi"
     | "counterparty"
+    | "agreement"
     | "file";
   section: string;
   required: boolean;
@@ -25,6 +26,7 @@ export type Question = {
   show_when?: Condition[];
   help_text?: string;
   unavailable?: Option;
+  default?: string;
   min?: "today";
   after?: string;
   required_unless_file?: string;
@@ -65,6 +67,16 @@ export function blank(value: AnswerValue | undefined): boolean {
   return Array.isArray(value) ? value.length === 0 : value.trim() === "";
 }
 
+export function answerOf(
+  question: Question,
+  answers: Answers,
+): AnswerValue | undefined {
+  const value = answers[question.name];
+  return blank(value) && question.default !== undefined
+    ? question.default
+    : value;
+}
+
 export function localToday(): string {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60_000;
@@ -84,8 +96,9 @@ export function visibleAnswers(
     if (!(question.show_when ?? []).every((c) => holds(c, kept, typeCode)))
       continue;
     shown.add(question.name);
-    const value = answers[question.name];
-    if (question.type !== "file" && !blank(value)) kept[question.name] = value;
+    const value = answerOf(question, answers);
+    if (question.type !== "file" && value !== undefined && !blank(value))
+      kept[question.name] = value;
   }
   return { shown, kept };
 }
@@ -159,7 +172,7 @@ export function validateIntake(
         errors[question.name] = "Attach at least one document.";
       continue;
     }
-    const value = answers[question.name];
+    const value = answerOf(question, answers);
     if (blank(value)) {
       if (question.required)
         errors[question.name] = "This question needs an answer.";
@@ -184,7 +197,10 @@ export function readable(
 ): string {
   if (question.unavailable && value === question.unavailable.value)
     return question.unavailable.label;
-  if (question.type === "counterparty" && typeof value === "string")
+  if (
+    (question.type === "counterparty" || question.type === "agreement") &&
+    typeof value === "string"
+  )
     return names[value] ?? value;
   const labels = Object.fromEntries(
     (question.options ?? []).map((o) => [o.value, o.label]),

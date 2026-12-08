@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { LinkCounterparty, MatterActions } from "@/components/app/matter-actions";
 import { Rename } from "@/components/app/rename";
 import { PlaceFields } from "@/components/app/place-fields";
 import { RequestPanel } from "@/components/app/request-panel";
+import { TermsPanel } from "@/components/app/terms-panel";
 import { useRoles } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import { DecisionPill, SlaPill, StatusPill, TierPill } from "@/components/app/status";
@@ -43,6 +44,7 @@ import { useAction, useApi } from "@/lib/hooks";
 import type {
   AiInteraction,
   Approval,
+  ConsultantReview,
   Contract,
   DocumentRecord,
   Obligation,
@@ -651,11 +653,18 @@ function InteractionDecision({
   );
 }
 
+const MATTER_TABS = ["overview", "documents", "approvals", "signature", "decisions", "ai"];
+
 export default function MatterDetail() {
   const { matterId } = useParams<{ matterId: string }>();
+  const wantedTab = useSearchParams().get("tab");
   const [tab, setTab] = React.useState("overview");
   const { has, readOnly } = useRoles();
   const canAct = !readOnly && has("counsel", "head_of_legal", "admin");
+
+  React.useEffect(() => {
+    if (wantedTab && MATTER_TABS.includes(wantedTab)) setTab(wantedTab);
+  }, [wantedTab, matterId]);
 
   const matter = useApi<Matter>(`/matters/${matterId}`);
   const documents = useApi<DocumentRecord[]>(`/matters/${matterId}/documents`);
@@ -677,6 +686,10 @@ export default function MatterDetail() {
   const request = useApi<RequestDetail | null>(`/matters/${matterId}/request`);
   const contracts = useApi<Contract[]>(`/contracts?matter_id=${matterId}`);
   const obligations = useApi<Obligation[]>(`/obligations?matter_id=${matterId}`);
+  const counselReviews = useApi<ConsultantReview[]>(
+    has("counsel", "head_of_legal", "admin") ? `/consultant-reviews?matter_id=${matterId}` : null,
+    [matterId],
+  );
 
   React.useEffect(() => {
     if (act === "open-approvals") {
@@ -762,6 +775,18 @@ export default function MatterDetail() {
           />
         }
       />
+
+      {data.privacy_reasons?.length ? (
+        <Notice tone="warn" title="Privacy and confidentiality review needed because">
+          <div className="flex flex-wrap gap-1.5">
+            {data.privacy_reasons.map((reason) => (
+              <Pill key={reason} tone={reason.startsWith("Uncertain") ? "warn" : "info"}>
+                {reason}
+              </Pill>
+            ))}
+          </div>
+        </Notice>
+      ) : null}
 
       {/*
         Where the matter is, and the moves it can make from here. This was a
@@ -908,6 +933,51 @@ export default function MatterDetail() {
               ) : null}
             </CardBody>
           </Card>
+          <div className="lg:col-span-2">
+            <TermsPanel
+              path={`/matters/${matterId}/terms`}
+              canEdit={canAct}
+              subtitle="What Legal is working to. Started from the request; every change is audited."
+              onSaved={reloadAll}
+            />
+          </div>
+          {counselReviews.data?.length ? (
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="External counsel"
+                subtitle="What was asked of a consultant on this matter, and what came back"
+              />
+              <CardBody className="space-y-3">
+                {counselReviews.data.map((review) => (
+                  <div
+                    key={review.id}
+                    id={`consultant-${review.id}`}
+                    className="scroll-mt-24 rounded-md border p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-medium">{review.consultant_name ?? "Consultant"}</span>
+                      <Pill tone={review.status === "requested" ? "warn" : "neutral"}>
+                        {titleCase(review.status)}
+                      </Pill>
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {review.returned_at
+                          ? `Returned ${formatDate(review.returned_at)}`
+                          : `Asked ${formatDate(review.created_at)}`}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                      {review.brief}
+                    </p>
+                    {review.comments ? (
+                      <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">
+                        {review.comments}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </CardBody>
+            </Card>
+          ) : null}
         </div>
       ) : null}
 
@@ -1045,7 +1115,9 @@ export default function MatterDetail() {
             */}
             <div className="grid gap-4 lg:gap-5 md:grid-cols-2">
               {approvals.data.map((approval) => (
-                <ApprovalCard key={approval.id} approval={approval} onDone={reloadAll} />
+                <div key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
+                  <ApprovalCard approval={approval} onDone={reloadAll} />
+                </div>
               ))}
             </div>
 

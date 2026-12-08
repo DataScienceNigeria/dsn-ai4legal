@@ -3,6 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { PartySnapshotPanel } from "@/components/app/party-snapshot";
 import { Button, Mono, PageTitle, Pill } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { Contract, Vocabulary } from "@/lib/types";
@@ -72,6 +73,12 @@ export function AgreementHeader({
           </Pill>
           {record.end_date ? <span>{`Ends ${formatDate(record.end_date)}`}</span> : null}
         </div>
+      ) : null}
+      {record ? (
+        <PartySnapshotPanel
+          snapshot={record.party_snapshot}
+          current={record.counterparty?.legal_name ?? null}
+        />
       ) : null}
     </>
   );

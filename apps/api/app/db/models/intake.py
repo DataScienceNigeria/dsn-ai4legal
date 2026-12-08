@@ -63,16 +63,25 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     third_party_confidential: Mapped[bool] = mapped_column(Boolean, default=False)
     leaves_nigeria: Mapped[bool] = mapped_column(Boolean, default=False)
     privacy_flag: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    privacy_reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
 
     answers: Mapped[dict] = mapped_column(JSONB, default=dict)
     original_answers: Mapped[dict | None] = mapped_column(JSONB)
     """The answers exactly as first submitted. Never rewritten, so a resubmission
     after a request for information cannot erase what was originally said."""
+    terms_overrides: Mapped[dict | None] = mapped_column(JSONB)
+    """Legal's corrections to the dates and payment terms during triage. Kept
+    apart from the answers, which stay as the requester gave them."""
     requester_department: Mapped[str | None] = mapped_column(String(255))
     urgent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     urgency_reason: Mapped[str | None] = mapped_column(Text)
     counterparty_deadline: Mapped[date | None] = mapped_column(Date)
     proposed_route: Mapped[dict | None] = mapped_column(JSONB)
+    existing_contract_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("contract.id", ondelete="SET NULL")
+    )
+    """The executed agreement a request to amend, renew or terminate is about,
+    as the requester picked it. Empty when they could not find it."""
     status: Mapped[str] = mapped_column(
         String(40), default=MatterState.SUBMITTED.value, nullable=False, index=True
     )

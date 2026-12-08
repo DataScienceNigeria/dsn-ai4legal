@@ -20,7 +20,7 @@ export default function Confirmations() {
     <div className="space-y-6">
       <PageTitle
         title="Confirmations"
-        subtitle="Drafts waiting on your confirmation. Legal checks the wording; you confirm the part that is yours."
+        subtitle="Drafts waiting on your confirmation."
       />
 
       {waiting.loading ? (
@@ -30,7 +30,7 @@ export default function Confirmations() {
       ) : rows.length === 0 ? (
         <Empty
           title="Nothing is waiting on you"
-          detail="When a draft reaches your step, it appears here and you are notified."
+          detail="When a draft needs your confirmation, it appears here and you are notified."
         />
       ) : (
         <div className="space-y-3">

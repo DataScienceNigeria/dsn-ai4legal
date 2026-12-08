@@ -38,7 +38,8 @@ AMOUNT_LIMIT = Decimal("1e13")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 NOT_AVAILABLE = {"value": "not_available", "label": "Not available"}
-NOT_LISTED = {"value": "not_listed", "label": "I cannot find them in the list"}
+NOT_LISTED = {"value": "not_listed", "label": "Not found, enter the counterparty's name"}
+CANNOT_FIND_AGREEMENT = {"value": "not_found", "label": "I can't find it"}
 NOT_YET_KNOWN = {"value": "not_known", "label": "Not yet known"}
 
 COUNTERPARTY_REVIEW = "counterparty_review"
@@ -303,11 +304,21 @@ QUESTIONS: list[dict] = [
         show_when=[_types("change_existing")],
     ),
     _q(
-        "existing_agreement",
+        "existing_contract",
         "Which agreement is it?",
+        "agreement",
+        "about",
+        unavailable=CANNOT_FIND_AGREEMENT,
+        default=CANNOT_FIND_AGREEMENT["value"],
+        show_when=[_types("change_existing")],
+        help_text="Search your organisation's signed agreements by name or reference.",
+    ),
+    _q(
+        "existing_agreement",
+        "Describe the agreement",
         "text",
         "about",
-        show_when=[_types("change_existing")],
+        show_when=[_when("existing_contract", CANNOT_FIND_AGREEMENT["value"])],
         help_text="Its title, reference or date of signature, as far as you know them.",
     ),
     _q(
@@ -358,7 +369,23 @@ QUESTIONS: list[dict] = [
         ],
         show_when=[_types("funding")],
     ),
-    _q("counterparty_legal_name", "Counterparty's full legal name", "text", "counterparty"),
+    _q(
+        "existing_counterparty",
+        "Counterparty",
+        "counterparty",
+        "counterparty",
+        unavailable=NOT_LISTED,
+        default=NOT_LISTED["value"],
+        help_text="Search the organisations your entity has worked with. If they are not "
+        "listed, keep the first option and type their full legal name.",
+    ),
+    _q(
+        "counterparty_legal_name",
+        "Counterparty's full legal name",
+        "text",
+        "counterparty",
+        show_when=[_when("existing_counterparty", NOT_LISTED["value"])],
+    ),
     _q(
         "counterparty_kind",
         "Is the counterparty an individual or an organisation?",
@@ -384,14 +411,7 @@ QUESTIONS: list[dict] = [
         "choice",
         "counterparty",
         options=YES_NO_UNKNOWN,
-    ),
-    _q(
-        "existing_counterparty",
-        "Choose the counterparty",
-        "counterparty",
-        "counterparty",
-        show_when=[_when("worked_before", YES)],
-        unavailable=NOT_LISTED,
+        show_when=[_when("existing_counterparty", NOT_LISTED["value"])],
     ),
     _q(
         "registered_address",
@@ -639,6 +659,18 @@ QUESTIONS: list[dict] = [
         options=YES_NO_UNKNOWN,
     ),
     _q(
+        "confidential_direction",
+        "Who will share confidential information?",
+        "choice",
+        "data",
+        options=[
+            {"value": "us", "label": "We will share ours"},
+            {"value": "them", "label": "They will share theirs"},
+            {"value": "both", "label": "Both sides"},
+        ],
+        show_when=[_when("confidential_info", YES), {"not_types": ["share_confidential"]}],
+    ),
+    _q(
         "personal_data_access",
         "Will the counterparty collect, receive, store, view or otherwise access "
         "information about identifiable people?",
@@ -700,6 +732,23 @@ QUESTIONS: list[dict] = [
         "choice",
         "data",
         options=YES_NO_UNKNOWN,
+        show_when=[_when("personal_data_access", YES)],
+    ),
+    _q(
+        "ai_processing",
+        "Will the information be processed by AI or automated decision tools?",
+        "choice",
+        "data",
+        options=YES_NO_UNKNOWN,
+        show_when=[_when("personal_data_access", YES)],
+    ),
+    _q(
+        "data_hosting",
+        "Where will it be stored or hosted?",
+        "text",
+        "data",
+        required=False,
+        help_text="For example the country, the cloud provider or the system, as far as you know.",
         show_when=[_when("personal_data_access", YES)],
     ),
     _q(
@@ -821,6 +870,41 @@ QUESTIONS: list[dict] = [
 QUESTION_BY_NAME = {question["name"]: question for question in QUESTIONS}
 FILE_FIELDS = frozenset(q["name"] for q in QUESTIONS if q["type"] == "file")
 SPECIAL_CATEGORY_DATA = frozenset({"health", "biometric", "children"})
+
+_YES_OR_UNKNOWN_REASONS = (
+    ("personal_data_access", "Personal information involved", "Uncertain: personal information"),
+    ("confidential_info", "Confidential information shared", "Uncertain: confidential information"),
+    ("outside_nigeria", "Leaves Nigeria", "Uncertain: leaves Nigeria"),
+    (
+        "data_third_parties",
+        "Service provider or subcontractor access",
+        "Uncertain: service provider or subcontractor access",
+    ),
+    ("ai_processing", "AI or automated decision tools", "Uncertain: AI or automated decisions"),
+)
+
+
+def privacy_reasons(answers: dict, type_code: str) -> list[str]:
+    """Plain labels for why a request needs privacy or confidentiality review.
+
+    An answer of "I do not know" counts as a reason, never as a No: the person
+    asking could not rule the risk out, so Legal has to.
+    """
+    reasons: list[str] = []
+    for name, if_yes, if_unknown in _YES_OR_UNKNOWN_REASONS:
+        if not shown(QUESTION_BY_NAME[name], answers, type_code):
+            continue
+        if answers.get(name) == YES:
+            reasons.append(if_yes)
+        elif answers.get(name) == UNKNOWN:
+            reasons.append(if_unknown)
+    if shown(QUESTION_BY_NAME["data_types"], answers, type_code):
+        chosen = answers.get("data_types") or []
+        labels = {o["value"]: o["label"] for o in QUESTION_BY_NAME["data_types"]["options"]}
+        reasons.extend(labels[kind] for kind in sorted(SPECIAL_CATEGORY_DATA) if kind in chosen)
+        if UNKNOWN in chosen:
+            reasons.append("Uncertain: type of information")
+    return reasons
 
 
 def definition() -> dict:
@@ -951,6 +1035,8 @@ def validate(
                 errors[name] = "Attach at least one document."
             continue
         value = answers.get(name)
+        if _blank(value) and "default" in question:
+            value = question["default"]
         if _blank(value):
             if question["required"]:
                 errors[name] = "This question needs an answer."

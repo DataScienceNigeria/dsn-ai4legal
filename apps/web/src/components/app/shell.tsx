@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import * as React from "react";
 
 import { Icon, type IconName } from "@/components/app/icons";
-import { Notifications } from "@/components/app/notifications";
+import { NotificationLanding, Notifications } from "@/components/app/notifications";
 import { Search } from "@/components/app/search";
 import { SignOutButton } from "@/components/app/sign-out";
 import { useSession } from "@/components/app/session";
@@ -782,7 +782,12 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
           </div>
         </header>
         <main id="workspace-content" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto w-full max-w-workspace">{children}</div>
+          <div className="mx-auto w-full max-w-workspace">
+            <React.Suspense fallback={null}>
+              <NotificationLanding />
+            </React.Suspense>
+            {children}
+          </div>
         </main>
       </div>
     </div>

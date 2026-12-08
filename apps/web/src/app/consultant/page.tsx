@@ -121,7 +121,7 @@ export default function ConsultantReviews() {
         />
       ) : (
         rows.map((review) => (
-          <Card key={review.id}>
+          <Card key={review.id} id={`review-${review.id}`} className="scroll-mt-24">
             <CardHeader
               title={review.matter_title ?? "A draft"}
               subtitle={
@@ -150,12 +150,6 @@ export default function ConsultantReviews() {
                   </div>
                   <p className="whitespace-pre-wrap text-sm leading-relaxed">{review.comments}</p>
                 </div>
-              ) : null}
-
-              {review.assessment ? (
-                <Notice tone="good" title="What the legal team did with it">
-                  {review.assessment}
-                </Notice>
               ) : null}
 
               {review.status === "requested" ? (

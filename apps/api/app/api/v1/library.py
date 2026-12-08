@@ -582,7 +582,7 @@ def _clause_item(clause: Clause) -> proposals.Item:
         kind="clause",
         code=clause.category,
         name=clause.name,
-        href=f"/workspace/library?tab=clauses&clause={clause.category}",
+        page_key=clause.category,
     )
 
 
@@ -591,7 +591,7 @@ def _variant_item(variant: ClauseVariant) -> proposals.Item:
         kind="variant",
         code=variant.code,
         name=variant.title,
-        href=f"/workspace/library?tab=clauses&clause={variant.clause.category}",
+        page_key=variant.clause.category,
     )
 
 
@@ -600,7 +600,7 @@ def _template_item(template: Template) -> proposals.Item:
         kind="template",
         code=template.code,
         name=template.name,
-        href=f"/workspace/library/{template.code}",
+        page_key=template.code,
     )
 
 

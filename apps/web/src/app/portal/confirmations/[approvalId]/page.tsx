@@ -52,7 +52,7 @@ export default function ReadForConfirmation() {
           title="This draft is not waiting on you"
           reason={
             waiting.error?.message ??
-            "It may have been decided already, or an earlier step is still open."
+            "It may have been decided already."
           }
         />
         <Link href="/portal/confirmations" className="text-sm">
@@ -109,9 +109,9 @@ export default function ReadForConfirmation() {
         }
       />
 
-      <Notice tone="warn" title="You are confirming your part, not the drafting">
-        Legal has checked the wording separately. Confirm only what is yours to answer, and if
-        anything in it is not right, ask for a change and say what it should be.
+      <Notice tone="warn" title="What you need to do">
+        Read the draft. If it is right, confirm it. If not, ask for a change and say what it
+        should be.
       </Notice>
 
       {decide.error && asking === null ? (
@@ -122,7 +122,7 @@ export default function ReadForConfirmation() {
         />
       ) : null}
 
-      <Card>
+      <Card id={`approval-${approvalId}`} className="scroll-mt-24">
         <CardBody className="p-0 sm:p-0">
           <WordViewer
             source={`/documents/${row.document_id}/download`}
@@ -137,7 +137,7 @@ export default function ReadForConfirmation() {
         open={asking !== null}
         dismissible={!decide.busy}
         title={asking ? ASKS[asking] : ""}
-        subtitle="Legal reads this and works from it, so say what should change."
+        subtitle="Say what should change."
         onClose={() => setAsking(null)}
         footer={
           <>

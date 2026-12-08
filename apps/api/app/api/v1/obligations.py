@@ -288,6 +288,16 @@ def run_reminders(db: Db, principal: CurrentUser, entity: WorkingEntity) -> Ack:
         if not owner:
             continue
 
+        link = (
+            notifications.Target(
+                "contract",
+                obligation.contract_id,
+                tab="obligations",
+                section=f"obligation-{obligation.id}",
+            )
+            if obligation.contract_id
+            else None
+        )
         if window.is_due():
             notifications.notify(
                 db,
@@ -299,6 +309,7 @@ def run_reminders(db: Db, principal: CurrentUser, entity: WorkingEntity) -> Ack:
                     f"{obligation.source_clause or 'not recorded'}."
                 ),
                 record_reference=obligation.reference,
+                target=link,
             )
             sent += 1
 
@@ -311,6 +322,7 @@ def run_reminders(db: Db, principal: CurrentUser, entity: WorkingEntity) -> Ack:
                 subject=f"Overdue obligation {obligation.reference}",
                 body=f"{obligation.name} passed its due date of {obligation.due_date}.",
                 record_reference=obligation.reference,
+                target=link,
             )
             escalated += 1
 

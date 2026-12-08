@@ -69,7 +69,7 @@ export default function AgreementIssues() {
         />
       ) : (
         rows.map((issue) => (
-          <Card key={issue.id}>
+          <Card key={issue.id} id={`issue-${issue.id}`} className="scroll-mt-24">
             <CardHeader
               title={issue.title}
               subtitle={

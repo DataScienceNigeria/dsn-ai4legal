@@ -1,5 +1,8 @@
 import Image from "next/image";
 
+import { Suspense } from "react";
+
+import { NotificationLanding, SessionNotifications } from "@/components/app/notifications";
 import { PortalNav, PortalSideNav } from "@/components/app/portal-nav";
 import { SessionProvider } from "@/components/app/session";
 import { ThemeToggle } from "@/components/app/theme-toggle";
@@ -37,13 +40,19 @@ export default function PortalLayout({ children }: Readonly<{ children: React.Re
               </div>
             </div>
             <PortalNav />
+            <SessionNotifications />
             <ThemeToggle />
           </div>
         </header>
 
         <div className="mx-auto flex w-full max-w-6xl gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:gap-8">
           <PortalSideNav />
-          <main className="min-w-0 flex-1">{children}</main>
+          <main className="min-w-0 flex-1">
+            <Suspense fallback={null}>
+              <NotificationLanding />
+            </Suspense>
+            {children}
+          </main>
         </div>
       </div>
     </SessionProvider>

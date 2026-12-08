@@ -359,6 +359,33 @@ SECTIONS_BY_KEY: dict[str, Section] = {section.key: section for section in SECTI
 ASSESSED_SECTIONS: tuple[str, ...] = tuple(s.key for s in SECTIONS if s.assessed)
 
 
+QUESTIONS_BY_KEY: dict[str, tuple[Section, Question]] = {
+    question.key: (section, question) for section in SECTIONS for question in section.questions
+}
+
+UNKNOWN = "unknown"
+NOT_APPLICABLE = "not_applicable"
+
+#: Where the reasons for "Not applicable" answers are kept inside the answers.
+REASONS_KEY = "not_applicable_reasons"
+REASON_LIMIT = 1000
+TEXT_LIMIT = 255
+LONG_TEXT_LIMIT = 10000
+
+#: The yes or no questions whose answer changes the legal position, not only the
+#: paperwork: data leaving Nigeria, an effect on fundamental rights, whether the
+#: security has been tested, the statutory record of processing, and what data
+#: subjects are told. Calling one of these "Not applicable" needs a reason, and
+#: "I do not know" on one sends the assessment to Privacy or Legal review.
+MATERIAL: dict[str, str] = {
+    "transfers_abroad": "data leaving Nigeria",
+    "rights_impact": "effect on fundamental rights",
+    "cyber_assessment": "security assessment",
+    "ropa_updated": "record of processing",
+    "privacy_notice": "privacy notice",
+}
+
+
 @dataclass
 class Completeness:
     answered: int
@@ -381,12 +408,35 @@ def _visible(question: Question, answers: dict) -> bool:
     return str(given).lower() == expected.lower()
 
 
+def _reason(answers: dict, key: str) -> str:
+    reasons = answers.get(REASONS_KEY)
+    return str(reasons.get(key) or "").strip() if isinstance(reasons, dict) else ""
+
+
+def state(question: Question, answers: dict) -> str:
+    """One of answered, unknown, not_applicable or unanswered.
+
+    A boolean that was never chosen is unanswered. It is never read as No.
+    """
+    value = answers.get(question.key)
+    if question.kind == "boolean":
+        if value is True or value is False:
+            return "answered"
+        if value in (UNKNOWN, NOT_APPLICABLE):
+            return value
+        return "unanswered"
+    if value in (None, "", [], {}):
+        return "unanswered"
+    return "answered"
+
+
 def completeness(answers: dict) -> Completeness:
     """What is still missing, by question label.
 
     Counted by label rather than key because the answer to it is read by a
     person: "Where will the personal data be stored?" tells them what to go
-    and write, and "security.storage_location" does not.
+    and write, and "security.storage_location" does not. A material question
+    marked Not applicable without a reason is still missing.
     """
     answered = 0
     required = 0
@@ -397,10 +447,113 @@ def completeness(answers: dict) -> Completeness:
             if not question.required or not _visible(question, answers):
                 continue
             required += 1
-            value = answers.get(question.key)
-            if value in (None, "", [], {}):
+            current = state(question, answers)
+            unexplained = (
+                current == NOT_APPLICABLE
+                and question.key in MATERIAL
+                and not _reason(answers, question.key)
+            )
+            if current == "unanswered":
                 missing.append(f"{section.title}: {question.label}")
+            elif unexplained:
+                missing.append(f"{section.title}: {question.label} (reason for Not applicable)")
             else:
                 answered += 1
 
     return Completeness(answered=answered, required=required, missing=missing)
+
+
+def summary(answers: dict) -> dict:
+    """The answers that are not a plain Yes, No or written answer, kept apart.
+
+    Unanswered, uncertain and not applicable answers are listed separately so
+    a reader never mistakes a gap for a confirmed low-risk answer.
+    """
+    unanswered: list[str] = []
+    uncertain: list[str] = []
+    not_applicable: list[dict] = []
+    review: list[str] = []
+    for section in SECTIONS:
+        for question in section.questions:
+            if not _visible(question, answers):
+                continue
+            current = state(question, answers)
+            if current == "unanswered" and question.required:
+                unanswered.append(question.label)
+            elif current == UNKNOWN:
+                uncertain.append(question.label)
+                if question.key in MATERIAL:
+                    review.append(f"Uncertain: {MATERIAL[question.key]}")
+            elif current == NOT_APPLICABLE:
+                not_applicable.append(
+                    {"label": question.label, "reason": _reason(answers, question.key) or None}
+                )
+    return {
+        "unanswered": unanswered,
+        "uncertain": uncertain,
+        "not_applicable": not_applicable,
+        "review_flags": review,
+    }
+
+
+def _value_problem(question: Question, value: object) -> str | None:
+    if value is None:
+        return None
+    if question.kind == "boolean":
+        if isinstance(value, bool) or value in (UNKNOWN, NOT_APPLICABLE):
+            return None
+        return "Choose Yes, No, I do not know or Not applicable."
+    if question.kind == "choice":
+        if value != "" and value not in question.options:
+            return "Choose one of the options given."
+        return None
+    if question.kind == "multi_choice":
+        if not isinstance(value, list) or any(item not in question.options for item in value):
+            return "Choose from the options given."
+        if len(set(value)) != len(value):
+            return "Each option can be chosen once."
+        return None
+    if not isinstance(value, str):
+        return "This answer is not in a form the platform can read."
+    limit = LONG_TEXT_LIMIT if question.kind == "long_text" else TEXT_LIMIT
+    if len(value.strip()) > limit:
+        return f"Use at most {limit} characters."
+    return None
+
+
+def validate(changes: dict, merged: dict, require_reasons: bool = True) -> dict[str, str]:
+    """Field errors for a save, keyed by question.
+
+    Checked against the answers as they will stand after the save, so a reason
+    sent with its Not applicable in the same save is seen.
+    """
+    errors: dict[str, str] = {}
+    for key, value in changes.items():
+        if key == REASONS_KEY:
+            if value is None:
+                continue
+            if not isinstance(value, dict):
+                errors[key] = "Reasons are not in a form the platform can read."
+                continue
+            for reason_key, reason in value.items():
+                if reason_key not in QUESTIONS_BY_KEY:
+                    errors[reason_key] = "That is not a question on this form."
+                elif reason is not None and not isinstance(reason, str):
+                    errors[reason_key] = "The reason is not in a form the platform can read."
+                elif reason and len(reason.strip()) > REASON_LIMIT:
+                    errors[reason_key] = f"Keep the reason to {REASON_LIMIT} characters."
+            continue
+        found = QUESTIONS_BY_KEY.get(key)
+        if found is None:
+            errors[key] = "That is not a question on this form."
+            continue
+        problem = _value_problem(found[1], value)
+        if problem:
+            errors[key] = problem
+
+    for key in MATERIAL if require_reasons else ():
+        reasons = changes.get(REASONS_KEY)
+        touched = key in changes or (isinstance(reasons, dict) and key in reasons)
+        if touched and merged.get(key) == NOT_APPLICABLE and not _reason(merged, key):
+            errors.setdefault(key, "Say why this does not apply.")
+    return errors

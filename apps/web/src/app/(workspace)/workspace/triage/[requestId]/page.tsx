@@ -3,8 +3,17 @@
 import { useParams, useRouter } from "next/navigation";
 import * as React from "react";
 
+import { CounterpartyMatch } from "@/components/app/counterparty-match";
 import { Rename } from "@/components/app/rename";
 import { RequestPanel } from "@/components/app/request-panel";
+import { TermsPanel } from "@/components/app/terms-panel";
+import {
+  type ClassificationDraft,
+  classificationPayload,
+  classificationProblems,
+  initialDraft,
+  TriageClassificationCard,
+} from "@/components/app/triage-classification";
 import { TierPill } from "@/components/app/status";
 import {
   Button,
@@ -147,8 +156,10 @@ export default function TriageDetail() {
   const [outcomeNote, setOutcomeNote] = React.useState("");
   const [answer, setAnswer] = React.useState("");
   const [missing, setMissing] = React.useState("");
+  const [draft, setDraft] = React.useState<ClassificationDraft | null>(null);
+  const [problems, setProblems] = React.useState<Record<string, string>>({});
 
-  const accept = useAction(async () => {
+  const accept = useAction(async (classification: Record<string, unknown>) => {
     const created = await api<Matter>(`/triage/${requestId}/accept`, {
       method: "POST",
       body: {
@@ -156,6 +167,7 @@ export default function TriageDetail() {
         tier_change_reason: reason || undefined,
         owner_id: owner ?? undefined,
         restricted,
+        ...classification,
       },
     });
     router.push(`/workspace/matters/${created.id}`);
@@ -197,6 +209,21 @@ export default function TriageDetail() {
   const data = proposal.data!;
   const effectiveTier = tier ?? data.tier;
   const tierChanged = effectiveTier !== data.tier;
+  const options = data.classification;
+  const current = draft ?? (options ? initialDraft(options) : null);
+  const fieldErrors = { ...problems, ...(accept.error?.fieldErrors ?? {}) };
+
+  function submit() {
+    const found = options && current ? classificationProblems(options, current) : {};
+    setProblems(found);
+    if (Object.keys(found).length) {
+      globalThis.setTimeout(() => {
+        document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      }, 0);
+      return;
+    }
+    void accept.run(options && current ? classificationPayload(options, current) : {});
+  }
   const proposedOwner = users.data?.find((user) => user.id === (owner ?? data.proposed_owner));
   const eligibleOwners = (users.data ?? []).filter((user) =>
     user.roles.some((role) => ["counsel", "head_of_legal"].includes(role)),
@@ -226,7 +253,7 @@ export default function TriageDetail() {
           <>
             <Button
               variant="primary"
-              onClick={() => void accept.run()}
+              onClick={submit}
               disabled={accept.busy || (tierChanged && !reason.trim())} loading={accept.busy}
             >
               {accept.busy ? "Creating" : "Accept and create matter"}
@@ -264,6 +291,27 @@ export default function TriageDetail() {
 
       {data.request ? <RequestPanel request={data.request} /> : null}
 
+      <CounterpartyMatch requestId={requestId} />
+
+      <TermsPanel
+        path={`/triage/${requestId}/terms`}
+        canEdit
+        subtitle="Copied onto the matter at acceptance. Corrections here leave the requester's answers as given."
+      />
+
+      {options && current && data.request ? (
+        <TriageClassificationCard
+          entity={data.request.entity}
+          options={options}
+          draft={current}
+          errors={fieldErrors}
+          onChange={(next) => {
+            setDraft(next);
+            setProblems({});
+          }}
+        />
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader
@@ -290,9 +338,28 @@ export default function TriageDetail() {
                 <Pill tone="neutral">Not eligible for auto-issue</Pill>
               )}
               {data.triggers_privacy_assessment ? (
-                <Pill tone="warn">Triggers a privacy assessment</Pill>
+                <Pill tone="warn">
+                  <span id="privacy" className="scroll-mt-24">
+                    Triggers a privacy assessment
+                  </span>
+                </Pill>
               ) : null}
             </div>
+
+            {data.request?.privacy_reasons?.length ? (
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-muted-foreground">
+                  Privacy and confidentiality review needed because
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {data.request.privacy_reasons.map((reason) => (
+                    <Pill key={reason} tone={reason.startsWith("Uncertain") ? "warn" : "info"}>
+                      {reason}
+                    </Pill>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div>
               <div className="mb-1.5 text-xs font-medium text-muted-foreground">
@@ -391,6 +458,25 @@ export default function TriageDetail() {
         A matter number is generated, the service clock starts, the owner is notified, and the
         request record is linked to the matter. Nothing before this point creates a matter.
       </Notice>
+
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {Object.keys(problems).length || accept.error ? (
+          <p role="alert" className="flex items-start gap-1 text-sm text-destructive">
+            <span aria-hidden>&#9888;</span>
+            <span>
+              {accept.error?.message ?? "Fix the highlighted fields before accepting."}
+            </span>
+          </p>
+        ) : null}
+        <Button
+          variant="primary"
+          onClick={submit}
+          disabled={accept.busy || (tierChanged && !reason.trim())}
+          loading={accept.busy}
+        >
+          {accept.busy ? "Creating" : "Accept and create matter"}
+        </Button>
+      </div>
 
       <OutcomeDialog
         outcome={outcome}

@@ -25,11 +25,12 @@ import {
   localToday,
   type Question,
   readable,
+  answerOf,
   validateIntake,
   visibleAnswers,
 } from "@/lib/intake";
 import type { RequestType } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 
 const ENTITY_NAMES: Record<string, string> = {
   DSN: "Data Science Nigeria",
@@ -49,12 +50,25 @@ type ExistingRequest = {
   reference: string;
   entity: string;
   status: string;
+  editable: boolean;
   answers: Answers;
   guided: boolean;
   attachments: HeldAttachment[];
 };
 type Created = { id: string; reference: string };
 type Name = { id: string; legal_name: string };
+type AgreementName = {
+  id: string;
+  name: string;
+  reference: string;
+  effective_date: string | null;
+};
+
+function agreementLabel(row: AgreementName) {
+  const parts = [row.name, row.reference];
+  if (row.effective_date) parts.push(`effective ${formatDate(row.effective_date)}`);
+  return parts.join(", ");
+}
 
 function errorId(name: string) {
   return `intake-${name}-error`;
@@ -128,7 +142,9 @@ function CounterpartyPicker({
   names,
   remember,
   invalid,
+  source = "counterparty",
 }: Readonly<{
+  source?: "counterparty" | "agreement";
   question: Question;
   entity: string;
   value: string;
@@ -144,9 +160,13 @@ function CounterpartyPicker({
   React.useEffect(() => {
     const timer = globalThis.setTimeout(async () => {
       try {
-        const rows = await api<Name[]>(
-          `/requests/counterparty-names?entity=${entity}&search=${encodeURIComponent(search.slice(0, 100))}`,
-        );
+        const query = `entity=${entity}&search=${encodeURIComponent(search.slice(0, 100))}`;
+        const rows =
+          source === "agreement"
+            ? (await api<AgreementName[]>(`/requests/agreement-names?${query}`)).map(
+                (row) => ({ id: row.id, legal_name: agreementLabel(row) }),
+              )
+            : await api<Name[]>(`/requests/counterparty-names?${query}`);
         setFound(rows);
         remember(rows);
         setFailed(null);
@@ -159,7 +179,7 @@ function CounterpartyPicker({
       }
     }, 250);
     return () => globalThis.clearTimeout(timer);
-  }, [entity, search, remember]);
+  }, [entity, search, remember, source]);
 
   const notListed = question.unavailable?.value ?? "not_listed";
   return (
@@ -168,7 +188,9 @@ function CounterpartyPicker({
         id={`intake-${question.name}`}
         data-first={question.name}
         className={cn(inputClass, "h-10 w-full")}
-        placeholder="Search by name"
+        placeholder={
+          source === "agreement" ? "Search by name or reference" : "Search by name"
+        }
         maxLength={100}
         value={search}
         aria-invalid={invalid || undefined}
@@ -177,17 +199,12 @@ function CounterpartyPicker({
       />
       {failed ? <p className="text-xs text-destructive">{failed}</p> : null}
       <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-1">
-        {found.length === 0 ? (
-          <p className="p-2 text-sm text-muted-foreground">
-            No counterparty matches that name.
-          </p>
-        ) : null}
         {[
-          ...found,
           {
             id: notListed,
             legal_name: question.unavailable?.label ?? "Not listed",
           },
+          ...found,
         ].map((row) => (
           <label
             key={row.id}
@@ -208,10 +225,18 @@ function CounterpartyPicker({
             <span>{row.legal_name}</span>
           </label>
         ))}
+        {found.length === 0 ? (
+          <p className="p-2 text-sm text-muted-foreground">
+            {source === "agreement"
+              ? "No signed agreement of your organisation matches that search."
+              : "No counterparty your organisation has worked with matches that name."}
+          </p>
+        ) : null}
       </div>
       {value && value !== notListed ? (
         <p className="text-xs text-muted-foreground">
-          Selected: {names[value] ?? "a counterparty"}
+          Selected:{" "}
+          {names[value] ?? (source === "agreement" ? "an agreement" : "a counterparty")}
         </p>
       ) : null}
     </div>
@@ -313,6 +338,10 @@ export function GuidedRequest({
   }, []);
 
   React.useEffect(() => {
+    if (!editing) setRaisingFor(entity);
+  }, [entity, editing]);
+
+  React.useEffect(() => {
     const held = existing.data;
     if (!held) return;
     setAnswers(held.answers ?? {});
@@ -359,7 +388,7 @@ export function GuidedRequest({
         detail={existing.error.message}
       />
     );
-  if (existing.data && existing.data.status !== "returned_for_information")
+  if (existing.data && !existing.data.editable)
     return (
       <Empty
         title={`${existing.data.reference} is with Legal`}
@@ -483,11 +512,13 @@ export function GuidedRequest({
           />
         );
       case "counterparty":
+      case "agreement":
         return (
           <CounterpartyPicker
+            source={question.type}
             question={question}
             entity={raisingFor}
-            value={text}
+            value={text || question.default || ""}
             onChange={(v) => set(question.name, v)}
             names={names}
             remember={remember}
@@ -662,7 +693,7 @@ export function GuidedRequest({
                   const value =
                     question.type === "file"
                       ? undefined
-                      : answers[question.name];
+                      : answerOf(question, answers);
                   const shownValue =
                     question.type === "file"
                       ? [
@@ -765,6 +796,7 @@ export function GuidedRequest({
                       setRaisingFor(code);
                       setEntity(code);
                       set("existing_counterparty", "");
+                      set("existing_contract", "");
                     }}
                     className="h-4 w-4 accent-[hsl(var(--brand))]"
                   />
@@ -791,6 +823,7 @@ export function GuidedRequest({
                 "choice",
                 "multi",
                 "counterparty",
+                "agreement",
                 "file",
               ].includes(question.type);
               const Wrapper = group ? "fieldset" : "div";

@@ -9,14 +9,124 @@ refused rather than delivered.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.db.models.platform import Connector, EgressLog, Notification, OutboxEvent
 from app.domain.enums import CLASS_RANK, DataClass
+
+ACTION_KINDS = frozenset(
+    {
+        "urgent_request",
+        "privacy_flag",
+        "request_resubmitted",
+        "dpia_submitted",
+        "contract_issue",
+        "change_request",
+        "approval_waiting",
+        "findings_raised",
+        "consultant_review",
+    }
+)
+
+ROUTES = {
+    "matter": "/workspace/matters/{id}",
+    "matter_review": "/workspace/review?matter={id}",
+    "request": "/workspace/triage/{id}",
+    "portal_request": "/portal/status",
+    "portal_draft": "/portal/status/{id}",
+    "assessment": "/workspace/assessments/{id}",
+    "portal_assessment": "/portal/assessments/{id}",
+    "contract": "/workspace/agreements/{id}/{tab}",
+    "portal_contract": "/portal/contracts",
+    "approval": "/portal/confirmations/{id}",
+    "consultant_review": "/consultant",
+    "clause_version": "/workspace/library?tab=clauses&clause={key}",
+    "template_version": "/workspace/library/{key}",
+}
+
+DEFAULT_SECTIONS = {"portal_request": "request-{id}"}
+
+
+@dataclass(frozen=True)
+class Target:
+    """The record a notification opens, and where on its page.
+
+    The link is always built from these parts, so the stored target and the
+    stored link cannot drift apart. ``key`` is for routes that address a record
+    by its code rather than its id, such as a template in the library.
+    """
+
+    type: str
+    id: uuid.UUID
+    tab: str | None = None
+    section: str | None = None
+    key: str | None = None
+
+    @property
+    def href(self) -> str:
+        path = ROUTES[self.type].format(id=self.id, tab=self.tab or "", key=quote(self.key or ""))
+        if self.tab and "{tab}" not in ROUTES[self.type]:
+            path += ("&" if "?" in path else "?") + f"tab={self.tab}"
+        section = self.section or DEFAULT_SECTIONS.get(self.type, "").format(id=self.id)
+        if section:
+            path += f"#{section}"
+        return path
+
+
+def current_target(session: Session, row: Notification) -> Target | None:
+    """The stored target, followed to where the record lives now.
+
+    A request that has since been accepted lives on as a matter, so a legal
+    notification about the request opens the matter rather than a triage page
+    for work that is finished.
+    """
+    if row.target_type is None or row.target_id is None:
+        return None
+    if row.target_type == "request":
+        from app.db.models.matter import Matter
+
+        matter_id = session.execute(
+            select(Matter.id).where(Matter.request_id == row.target_id)
+        ).scalar_one_or_none()
+        if matter_id is not None:
+            return Target("matter", matter_id)
+    return Target(row.target_type, row.target_id, row.tab, row.section)
+
+
+def absolute_link(target: Target | None) -> str | None:
+    if target is None:
+        return None
+    from app.core.config import settings
+
+    return f"{settings.dsnlai_web_base_url.rstrip('/')}{target.href}"
+
+
+def resolve(
+    session: Session,
+    *,
+    kinds: list[str],
+    target_id: uuid.UUID | None = None,
+    section: str | None = None,
+) -> int:
+    """Settle the outstanding notifications for work that is now done.
+
+    Called from the action itself: the approval decided, the request triaged,
+    the issue closed. Every recipient's copy is settled at once, including
+    copies addressed to people other than the one who acted, which is why it
+    goes through a database function rather than the recipient-only policy.
+    """
+    if target_id is None and section is None:
+        return 0
+    return session.execute(
+        text("SELECT dsnlai_resolve_notifications(:target, :kinds, :section)"),
+        {"target": target_id, "kinds": list(kinds), "section": section},
+    ).scalar_one()
 
 
 class ConnectorRefused(PermissionError):
@@ -95,12 +205,17 @@ def notify(
     data_class: DataClass = DataClass.INTERNAL,
     record_reference: str | None = None,
     matter_id: uuid.UUID | None = None,
+    target: Target | None = None,
 ) -> OutboxEvent:
     """Queue an administrative message.
 
     Substantive external communication is never sent by the platform on its own.
-    Everything routed here is administrative and templated.
+    Everything routed here is administrative and templated. A message about a
+    record carries the same exact link the bell opens, made absolute.
     """
+    link = absolute_link(target)
+    if link:
+        body = f"{body}\n\nOpen it here: {link}"
     connector = assert_connector_permitted(session, connector_code, data_class)
     log_egress(
         session, connector.code, subject, data_class, record_reference, "queued"
@@ -115,6 +230,7 @@ def notify(
             "body": body,
             "matter_id": str(matter_id) if matter_id else None,
             "record_reference": record_reference,
+            "link": link,
         },
     )
 
@@ -127,6 +243,7 @@ def raise_for_role(
     kind: str,
     title: str,
     body: str | None = None,
+    target: Target | None = None,
     href: str | None = None,
     reference: str | None = None,
 ) -> int:
@@ -159,6 +276,7 @@ def raise_for_role(
             kind=kind,
             title=title,
             body=body,
+            target=target,
             href=href,
             reference=reference,
         ):
@@ -174,6 +292,7 @@ def raise_in_app(
     kind: str,
     title: str,
     body: str | None = None,
+    target: Target | None = None,
     href: str | None = None,
     reference: str | None = None,
     matter_id: uuid.UUID | None = None,
@@ -187,7 +306,9 @@ def raise_in_app(
     building, so the in-app record survives a connector that is unavailable.
 
     An event with no identified recipient writes nothing. A notification with
-    nobody to read it is a row that accumulates and is never cleared.
+    nobody to read it is a row that accumulates and is never cleared. Its kind
+    decides whether it stays outstanding until the work is done; ``href`` is
+    only for the rare link with no record behind it.
     """
     if recipient_id is None:
         return None
@@ -210,9 +331,14 @@ def raise_in_app(
         kind=kind,
         title=title,
         body=body,
-        href=href,
+        href=target.href if target else href,
         reference=reference,
         matter_id=matter_id,
+        target_type=target.type if target else None,
+        target_id=target.id if target else None,
+        tab=target.tab if target else None,
+        section=target.section if target else None,
+        action_required=kind in ACTION_KINDS,
     )
     session.add(record)
     return record

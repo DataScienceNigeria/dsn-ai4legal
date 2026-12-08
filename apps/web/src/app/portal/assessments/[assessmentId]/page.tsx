@@ -20,27 +20,22 @@ import {
   Spinner,
   Textarea,
 } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import {
+  answerProblem,
+  BOOLEAN_CHOICES,
+  counts,
+  NOT_APPLICABLE,
+  REASON_LIMIT,
+  REASONS_KEY,
+  reasonFor,
+  visible,
+} from "@/lib/dpia";
 import { useAction, useApi } from "@/lib/hooks";
 import type { Assessment, DpiaForm, DpiaQuestion, DpiaSection } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
 
 const SAVE_AFTER_MS = 900;
-
-function visible(question: DpiaQuestion, answers: Record<string, unknown>): boolean {
-  if (!question.depends_on) return true;
-  const [key, expected] = question.depends_on.split("=");
-  const given = answers[key];
-  if (expected === "true") return given === true || String(given) === "true";
-  return String(given).toLowerCase() === expected.toLowerCase();
-}
-
-function answered(question: DpiaQuestion, answers: Record<string, unknown>): boolean {
-  const value = answers[question.key];
-  if (value === undefined || value === null || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  return true;
-}
 
 /*
   Writing the assessment.
@@ -64,7 +59,10 @@ export default function PortalAssessment() {
 
   const [answers, setAnswers] = React.useState<Record<string, unknown>>({});
   const [active, setActive] = React.useState(0);
-  const [saved, setSaved] = React.useState<"idle" | "saving" | "saved" | "failed">("idle");
+  const [saved, setSaved] = React.useState<"idle" | "saving" | "saved" | "failed" | "invalid">(
+    "idle",
+  );
+  const [serverErrors, setServerErrors] = React.useState<Record<string, string>>({});
   const loaded = React.useRef(false);
 
   React.useEffect(() => {
@@ -81,24 +79,46 @@ export default function PortalAssessment() {
   */
   const pending = React.useRef<Record<string, unknown> | null>(null);
   React.useEffect(() => {
-    if (!loaded.current || locked || !pending.current) return;
+    if (!loaded.current || locked || !pending.current || !form.data) return;
     const body = pending.current;
+    const invalid = form.data.sections.some((each) =>
+      each.questions.some((question) => visible(question, body) && answerProblem(question, body)),
+    );
+    if (invalid) {
+      setSaved("invalid");
+      return;
+    }
     const timer = setTimeout(async () => {
       setSaved("saving");
       try {
         await api(`/assessments/${id}/answers`, { method: "PATCH", body: { answers: body } });
         setSaved("saved");
+        setServerErrors({});
         pending.current = null;
-      } catch {
-        setSaved("failed");
+      } catch (error) {
+        if (error instanceof ApiError && Object.keys(error.fieldErrors).length) {
+          setServerErrors(error.fieldErrors);
+          setSaved("invalid");
+        } else {
+          setSaved("failed");
+        }
       }
     }, SAVE_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [answers, id, locked]);
+  }, [answers, id, locked, form.data]);
 
   function set(key: string, value: unknown) {
     setAnswers((was) => {
       const next = { ...was, [key]: value };
+      pending.current = next;
+      return next;
+    });
+  }
+
+  function setReason(key: string, reason: string) {
+    setAnswers((was) => {
+      const reasons = (was[REASONS_KEY] as Record<string, string> | undefined) ?? {};
+      const next = { ...was, [REASONS_KEY]: { ...reasons, [key]: reason } };
       pending.current = next;
       return next;
     });
@@ -120,7 +140,7 @@ export default function PortalAssessment() {
   const outstanding = sections.flatMap((each) =>
     each.questions
       .filter((question) => question.required && visible(question, answers))
-      .filter((question) => !answered(question, answers))
+      .filter((question) => !counts(question, answers))
       .map((question) => `${each.title}: ${question.label}`),
   );
 
@@ -171,7 +191,9 @@ export default function PortalAssessment() {
                 ? "Saved"
                 : saved === "failed"
                   ? "Not saved. Check your connection."
-                  : ""}
+                  : saved === "invalid"
+                    ? "Not saved. Fix the highlighted answer."
+                    : ""}
           </span>
         )}
         {outstanding.length && !locked ? (
@@ -225,7 +247,10 @@ export default function PortalAssessment() {
                   value={answers[question.key]}
                   readOnly={locked}
                   imported={(record.data?.imported_fields ?? []).includes(question.key)}
+                  reason={reasonFor(answers, question.key)}
+                  error={serverErrors[question.key] ?? answerProblem(question, answers)}
                   onChange={(value) => set(question.key, value)}
+                  onReason={(reason) => setReason(question.key, reason)}
                 />
               ))}
             </CardBody>
@@ -276,7 +301,7 @@ function SectionRail({
           const required = section.questions.filter(
             (question) => question.required && visible(question, answers),
           );
-          const done = required.filter((question) => answered(question, answers)).length;
+          const done = required.filter((question) => counts(question, answers)).length;
           const complete = required.length > 0 && done === required.length;
 
           return (
@@ -323,13 +348,19 @@ function QuestionField({
   value,
   readOnly,
   imported,
+  reason,
+  error,
   onChange,
+  onReason,
 }: Readonly<{
   question: DpiaQuestion;
   value: unknown;
   readOnly: boolean;
   imported?: boolean;
+  reason: string;
+  error: string | null;
   onChange: (value: unknown) => void;
+  onReason: (reason: string) => void;
 }>) {
   const chosen = Array.isArray(value) ? (value as string[]) : [];
 
@@ -355,6 +386,7 @@ function QuestionField({
       }
       hint={question.help_text ?? undefined}
       required={question.required}
+      error={error}
     >
       {question.kind === "long_text" ? (
         <Textarea
@@ -364,21 +396,34 @@ function QuestionField({
           className="min-h-[6rem] leading-relaxed"
         />
       ) : question.kind === "boolean" ? (
-        <div className="flex gap-2">
-          {[
-            { label: "Yes", state: true },
-            { label: "No", state: false },
-          ].map((option) => (
-            <Button
-              key={option.label}
-              size="sm"
-              variant={value === option.state ? "primary" : "default"}
-              disabled={readOnly}
-              onClick={() => onChange(option.state)}
-            >
-              {option.label}
-            </Button>
-          ))}
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={question.label}>
+            {BOOLEAN_CHOICES.map((option) => (
+              <Button
+                key={option.label}
+                size="sm"
+                role="radio"
+                aria-checked={value === option.value}
+                variant={value === option.value ? "primary" : "default"}
+                disabled={readOnly}
+                onClick={() => onChange(option.value)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+          {value === NOT_APPLICABLE ? (
+            <Input
+              value={reason}
+              readOnly={readOnly}
+              maxLength={REASON_LIMIT + 1}
+              aria-label={`Why ${question.label} does not apply`}
+              placeholder={
+                question.material ? "Why does this not apply? (required)" : "Why does this not apply?"
+              }
+              onChange={(event) => onReason(event.target.value)}
+            />
+          ) : null}
         </div>
       ) : question.kind === "choice" ? (
         <Select
@@ -430,7 +475,6 @@ function Review({
   review: {
     adequate: boolean;
     reasons: string;
-    score: number;
     recommendations: string | null;
     responsibility: string | null;
     due_date: string | null;
@@ -443,14 +487,9 @@ function Review({
         title="Legal's assessment"
         subtitle={`Assessed by ${review.assessed_by}`}
         actions={
-          <div className="flex items-center gap-2">
-            <Pill tone={review.adequate ? "good" : "warn"}>
-              {review.adequate ? "Adequate" : "Not adequate"}
-            </Pill>
-            <Pill tone={review.score >= 7 ? "good" : review.score >= 4 ? "warn" : "bad"}>
-              {review.score} of 10
-            </Pill>
-          </div>
+          <Pill tone={review.adequate ? "good" : "warn"}>
+            {review.adequate ? "Adequate" : "Not adequate"}
+          </Pill>
         }
       />
       <CardBody className="space-y-3 text-sm leading-relaxed">

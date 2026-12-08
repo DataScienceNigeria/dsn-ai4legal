@@ -96,6 +96,24 @@ class Conflict(PlatformError):
         super().__init__(detail, status.HTTP_409_CONFLICT)
 
 
+class WarningsNotAcknowledged(Conflict):
+    """The change is allowed, but something about it deserves a second look.
+
+    Sent again with the warnings acknowledged, the same change is saved.
+    """
+
+    code = "warnings_not_acknowledged"
+
+    def __init__(self, detail: str, warnings: list[str]):
+        super().__init__(detail)
+        self.warnings = warnings
+
+    def payload(self) -> dict:
+        body = super().payload()
+        body["warnings"] = self.warnings
+        return body
+
+
 class ProposalOpen(Conflict):
     """A change was proposed while another proposal is still open.
 

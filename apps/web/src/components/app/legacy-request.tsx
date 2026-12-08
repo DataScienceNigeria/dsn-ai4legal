@@ -32,6 +32,7 @@ type ExistingRequest = {
   reference: string;
   entity: string;
   status: string;
+  editable: boolean;
   personal_data: boolean;
   special_category_data: boolean;
   third_party_confidential: boolean;
@@ -39,8 +40,6 @@ type ExistingRequest = {
   answers: Answers;
   attachments: { id: string; filename: string; size_bytes: number }[];
 };
-
-const RETURNED = "returned_for_information";
 
 function inputType(type: string): string {
   if (type === "date") return "date";
@@ -214,7 +213,7 @@ export function LegacyRequest() {
       </div>
     );
   }
-  if (editing && existing.data && existing.data.status !== RETURNED) {
+  if (editing && existing.data && !existing.data.editable) {
     return (
       <Refusal
         title="This request is with Legal"

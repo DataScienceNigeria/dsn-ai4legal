@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, Response, UploadFile
 from sqlalchemy import func, select, text
 
 from app.api.v1.counterparties import registered_address
-from app.core import access, audit
+from app.core import access, audit, portal
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import (
     Conflict,
@@ -50,6 +50,7 @@ from app.schemas.matters import (
     FindingDecision,
     FindingOut,
     GenerateRequest,
+    PartyDetailsConfirm,
     RoundSummary,
 )
 from app.services import approvals as approval_service
@@ -61,6 +62,8 @@ from app.services import (
     drive,
     memory,
     merge_fields,
+    notifications,
+    party_details,
     storage,
     structure_checks,
     template_check,
@@ -478,6 +481,7 @@ def generate_document(
         db.get(Counterparty, matter.counterparty_id) if matter.counterparty_id else None
     )
     if counterparty is None:
+        party_details.require_linked_counterparty(matter)
         refusals.append("The counterparty record on this matter is incomplete.")
 
     organisation = db.execute(
@@ -577,6 +581,8 @@ def generate_document(
         .order_by(Document.created_at)
     ).scalars().first()
     if existing is not None:
+        if existing.party_details_changed:
+            party_details.clear_flag(existing, "regenerated", principal.name, None)
         return _to_out(existing)
 
     previous = list(
@@ -633,6 +639,7 @@ def generate_document(
     # state nobody updates is a state nobody trusts, and the delivery dashboard
     # reads these.
     _advance_on_generation(db, matter, principal)
+    party_details.clear_superseded(db, matter.id, document.id, principal.name)
 
     if previous:
         latest = max(previous, key=lambda d: d.version)
@@ -739,6 +746,38 @@ def get_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Docu
     return _with_drive_state(db, document)
 
 
+@router.post("/documents/{document_id}/party-details-confirm")
+def confirm_party_details(
+    document_id: uuid.UUID, payload: PartyDetailsConfirm, db: Db, principal: CurrentUser
+) -> DocumentOut:
+    """Legal records that the draft still names the party correctly after a
+    register change, so it may go forward without regeneration."""
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    if not document.party_details_changed:
+        raise Conflict("This draft has no party details change waiting for a decision.")
+    flagged = document.party_details_changed
+    cleared = party_details.clear_flag(
+        document, "confirmed", principal.name, (payload.reason or "").strip() or None
+    )
+    audit.record(
+        db,
+        action="party_details_confirmed",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        before_state=flagged,
+        after_state=cleared,
+    )
+    db.flush()
+    return _with_drive_state(db, document)
+
+
 @router.get("/documents/{document_id}/signed")
 def signed_copy(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response:
     """The executed copy as it was signed, with the signatures on it.
@@ -803,6 +842,7 @@ def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
     access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    portal.ensure_waiting_document(db, principal, document.id, DOCUMENT_NOT_FOUND)
 
     # Their file, where we hold it.
     #
@@ -865,7 +905,7 @@ def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{document.name}{extension}"',
-            "X-Content-Hash": document.content_hash,
+            **({} if portal.portal_only(principal) else {"X-Content-Hash": document.content_hash}),
         },
     )
 
@@ -1098,6 +1138,7 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
         drive_modified_at=_drive_modified_at(meta),
         drive_modified_by_name=meta.modified_by_name or None,
         drive_modified_by_email=meta.modified_by_email or None,
+        party_details_changed=document.party_details_changed,
     )
     db.add(version)
     db.flush()
@@ -1409,6 +1450,15 @@ def decide_finding(
     finding.edited_text = edited or None
     finding.decided_by_id = uuid.UUID(principal.user_id)
     finding.decided_at = datetime.now(UTC)
+    db.flush()
+    still_pending = db.execute(
+        select(func.count(ReviewFinding.id)).where(
+            ReviewFinding.matter_id == finding.matter_id,
+            ReviewFinding.decision == "pending",
+        )
+    ).scalar_one()
+    if not still_pending:
+        notifications.resolve(db, kinds=["findings_raised"], target_id=finding.matter_id)
 
     # A concession, indexed at the moment it is made. Only accepted findings:
     # a rejection is the house holding a position memory already knows from the

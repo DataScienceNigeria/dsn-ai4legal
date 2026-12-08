@@ -8,7 +8,7 @@ signature request cannot be issued for an unapproved hash.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -48,6 +48,9 @@ class ChainContext:
     #: Procurement confirms the process, the vendor documentation and the
     #: approvals it requires.
     procurement_route: bool = False
+
+    #: Why Finance has to confirm the money, one plain sentence per trigger.
+    finance_reasons: list[str] = field(default_factory=list)
 
 
 #: Two steps, derived from the matter rather than matched from a table.
@@ -129,12 +132,14 @@ def derive_chain(context: ChainContext) -> tuple[str, list[dict], list[str]]:
     # is the honest form: an NDA moves no money and appoints no vendor, and a
     # Finance step on one is a queue nobody reads that everybody learns to
     # click through.
-    if context.has_value:
+    if context.finance_reasons:
         steps.append(FINANCE_STEP)
+        notes.append("Finance confirms the money because: " + " ".join(context.finance_reasons))
     else:
         notes.append(
-            "No contract value, so Finance has nothing to confirm. A step here "
-            "would be a queue somebody learns to click through."
+            "Nothing about the money needs Finance: there is no contract value and "
+            "none of the other Finance triggers applies. A step here would be a queue "
+            "somebody learns to click through."
         )
 
     if context.procurement_route:
@@ -256,9 +261,14 @@ def invalidate_for_hash(
         )
     ).scalars().all()
 
+    from app.services import notifications
+
     for approval in affected:
         approval.decision = ApprovalDecision.INVALIDATED.value
         approval.invalidated_by_event = reason
+        notifications.resolve(
+            session, kinds=["approval_waiting"], section=f"approval-{approval.id}"
+        )
     return affected
 
 
@@ -284,6 +294,36 @@ def assert_signable(approvals: list[Approval], document_hash: str) -> None:
             or [
                 "No approval exists against this document hash. The document may have "
                 "been edited after approval."
+            ],
+        )
+
+
+BUDGET_UNCONFIRMED = {"no": "not confirmed", "not_yet": "not yet confirmed"}
+
+
+def assert_budget_cleared(
+    approvals: list[Approval], document_hash: str, budget_status: str | None
+) -> None:
+    """No signature on money the budget has not been confirmed for.
+
+    Finance approving this exact document is the confirmation. Anything less,
+    including an approval of an earlier draft, leaves the question open.
+    """
+    if budget_status not in BUDGET_UNCONFIRMED:
+        return
+    confirmed = any(
+        a.approver_role == "finance"
+        and a.document_hash == document_hash
+        and a.decision == ApprovalDecision.APPROVED.value
+        for a in approvals
+    )
+    if not confirmed:
+        raise Refused(
+            "A signature request cannot be issued for this document.",
+            [
+                f"The Finance budget is recorded as {BUDGET_UNCONFIRMED[budget_status]}, "
+                "and Finance has not approved this document. Ask Finance to approve it, "
+                "or record the budget as confirmed on the matter."
             ],
         )
 

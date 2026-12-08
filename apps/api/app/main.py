@@ -185,6 +185,7 @@ def register_routers() -> None:
         reports,
         requests,
         scim,
+        terms,
         webhooks,
         workspace,
     )
@@ -208,6 +209,7 @@ def register_routers() -> None:
         reports,
         admin,
         workspace,
+        terms,
         scim,
         webhooks,
     ):

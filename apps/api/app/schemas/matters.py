@@ -32,6 +32,7 @@ class MatterListItem(ApiModel):
     due_date: date | None
     blocker: str | None
     privacy_flag: bool
+    privacy_reasons: list[str] = Field(default_factory=list)
     restricted: bool
     responsible_lawyer_id: UUID | None
     counterparty: CounterpartyBrief | None = None
@@ -50,6 +51,13 @@ class MatterOut(MatterListItem):
     value_amount: float | None
     value_currency: str
     state_before_hold: str | None
+    agreement_type: str | None = None
+    agreement_subtype: str | None = None
+    template_id: UUID | None = None
+    proposed_classification: dict | None = None
+    classification_change_reason: str | None = None
+    related_contract_id: UUID | None = None
+    contract_unlisted_reason: str | None = None
     permitted_transitions: list[str] = Field(default_factory=list)
     created_at: datetime
 
@@ -351,6 +359,8 @@ class DocumentOut(ApiModel):
     drive_modified_by_name: str | None = None
     drive_modified_by_email: str | None = None
     drive_closed: str | None = None
+    party_details_changed: dict | None = None
+    party_details_cleared: dict | None = None
 
 
 class DriveStatusOut(BaseModel):
@@ -435,6 +445,10 @@ class SignatureOut(ApiModel):
     placement_url: str | None = None
 
 
+class PartyDetailsConfirm(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
 class WetInkExecution(BaseModel):
     document_id: UUID
     signature_date: date
@@ -478,6 +492,7 @@ class ContractOut(ApiModel):
     amends_reference: str | None = None
     open_issue_count: int = 0
     open_change_count: int = 0
+    party_snapshot: dict | None = None
 
 
 class ObligationOut(ApiModel):

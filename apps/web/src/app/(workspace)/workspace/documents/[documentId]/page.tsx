@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import * as React from "react";
 
 import { DriveReview } from "@/components/app/drive-review";
+import { PartyDetailsFlag } from "@/components/app/party-details-flag";
 import { useRoles } from "@/components/app/session";
 import { ProvenancePill } from "@/components/app/status";
 import { WordViewer } from "@/components/app/word-viewer";
@@ -169,6 +170,8 @@ export default function DocumentScreen() {
           amendment, never as a replacement.
         </Notice>
       ) : null}
+
+      <PartyDetailsFlag document={document} canConfirm={has("counsel", "head_of_legal", "admin")} onChange={reload} />
 
       {(document.document_type === "draft" || document.drive_url) &&
       has("counsel", "head_of_legal", "admin") ? (

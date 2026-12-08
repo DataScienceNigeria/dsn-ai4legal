@@ -46,8 +46,16 @@ class NotificationOut(BaseModel):
     reference: str | None
     created_at: datetime
     read_at: datetime | None
+    target_type: str | None = None
+    tab: str | None = None
+    section: str | None = None
+    action_required: bool = False
+    resolved_at: datetime | None = None
+    outstanding: bool = False
+    available: bool = True
 
 
 class NotificationPage(BaseModel):
     unread: int
+    outstanding: int = 0
     notifications: list[NotificationOut] = Field(default_factory=list)

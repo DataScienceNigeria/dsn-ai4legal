@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import * as React from "react";
 
+import { PartySnapshotPanel } from "@/components/app/party-snapshot";
 import { useRoles } from "@/components/app/session";
 import {
   Button,
@@ -83,6 +84,13 @@ export default function ContractObligations() {
         }
       />
 
+      {record ? (
+        <PartySnapshotPanel
+          snapshot={record.party_snapshot}
+          current={record.counterparty?.legal_name ?? null}
+        />
+      ) : null}
+
       {extract.busy ? <Spinner label="Reading the executed agreement" /> : null}
 
       {extract.error ? (
@@ -107,7 +115,11 @@ export default function ContractObligations() {
           >
             <ol className="space-y-3">
               {held.map((obligation) => (
-                <li key={obligation.id} className="rounded-lg border p-3.5">
+                <li
+                  key={obligation.id}
+                  id={`obligation-${obligation.id}`}
+                  className="scroll-mt-24 rounded-lg border p-3.5"
+                >
                   <div className="flex flex-wrap items-center gap-2">
                     <Pill tone="neutral">{titleCase(obligation.obligation_type)}</Pill>
                     <span className="min-w-0 font-medium">{obligation.name}</span>

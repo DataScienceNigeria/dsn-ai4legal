@@ -1062,6 +1062,9 @@ def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound("That matter was not found.")
+    from app.services.party_details import require_linked_counterparty
+
+    require_linked_counterparty(matter)
 
     agreement_type = None
     if matter.request_type_id:
@@ -1492,7 +1495,7 @@ def review_counterparty_paper(
             if critical
             else "Every suggestion is a draft until you accept it."
         ),
-        href="/workspace/review",
+        target=notifications.Target("matter_review", matter.id, section="findings"),
         reference=matter.number,
         matter_id=matter.id,
     )

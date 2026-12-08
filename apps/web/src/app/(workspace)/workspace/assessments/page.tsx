@@ -137,6 +137,14 @@ export default function Assessments() {
                     <Pill tone={assessment.stage === "closed" ? "good" : "warn"}>
                       {titleCase(assessment.stage)}
                     </Pill>
+                    {assessment.answer_summary?.review_flags.length ? (
+                      <Pill tone="bad">Needs privacy review</Pill>
+                    ) : null}
+                    {assessment.answer_summary?.unanswered.length ? (
+                      <Pill tone="neutral">
+                        {assessment.answer_summary.unanswered.length} unanswered
+                      </Pill>
+                    ) : null}
                   </div>
                 </button>
               ))}

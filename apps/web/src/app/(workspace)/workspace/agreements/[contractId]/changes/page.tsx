@@ -73,7 +73,7 @@ export default function AgreementChanges() {
         />
       ) : (
         rows.map((change) => (
-          <Card key={change.id}>
+          <Card key={change.id} id={`change-${change.id}`} className="scroll-mt-24">
             <CardHeader
               title={say(change.change_type, "change_types")}
               subtitle={

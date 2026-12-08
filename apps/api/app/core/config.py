@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     # the interface cannot sign in, so it is reported on startup rather than
     # left to read as a CORS error in somebody's console.
     dsnlai_allowed_origins: str = ""
+    # The address people open the interface at, used to turn a notification's
+    # link into one an email can carry. Set it to the public URL in production.
+    dsnlai_web_base_url: str = "http://localhost:3004"
     # Proxies whose X-Forwarded-For is believed, as addresses or networks. The
     # host's nginx reaches a published port from the loopback or, through
     # Docker's port proxy, from a bridge gateway in 172.16.0.0/12. A request

@@ -103,6 +103,7 @@ class TimelineEntry(BaseModel):
     label: str
     occurred_at: datetime | None
     current: bool = False
+    done: bool = False
     owner_first_name: str | None = None
 
 
@@ -125,8 +126,21 @@ class AwaitingConfirmation(BaseModel):
     changes_requested: str | None = None
 
 
+class PendingConfirmation(BaseModel):
+    """The requester's own confirmation step, without the document behind it."""
+
+    approval_id: UUID
+    document_name: str
+    due_at: datetime | None
+    changes_requested: str | None = None
+
+
 class RequestStatusOut(BaseModel):
-    """What a requester sees. No other requester's data is visible."""
+    """What a requester sees. No other requester's data is visible.
+
+    ``status`` is one of the controlled requester statuses and
+    ``next_action_by`` says whose turn it is, both worked out on read.
+    """
 
     #: The portal reads a draft by request, and had only the reference, which
     #: is the name of the thing rather than a way to reach it.
@@ -134,13 +148,13 @@ class RequestStatusOut(BaseModel):
     reference: str
     subject: str
     status: str
-    stage_label: str
+    next_action_by: str | None
     owner_first_name: str | None
     expected_date: date | None
     last_update: datetime
     matter_number: str | None
     timeline: list[TimelineEntry]
-    awaiting_confirmation: AwaitingConfirmation | None = None
+    awaiting_confirmation: PendingConfirmation | None = None
     request_type_code: str | None = None
     legal_note: str | None = None
     editable: bool = False
@@ -237,6 +251,7 @@ class RequestDetail(BaseModel):
     special_category_data: bool = False
     third_party_confidential: bool = False
     leaves_nigeria: bool = False
+    privacy_reasons: list[str] = Field(default_factory=list)
     status: str
     submitted_at: datetime
     answers: list[RequestAnswer] = Field(default_factory=list)
@@ -254,6 +269,43 @@ class TriageProposal(BaseModel):
     proposed_owner: UUID | None
     owner_rationale: str | None
     request: RequestDetail | None = None
+    classification: TriageClassification | None = None
+
+
+class ClassificationOption(BaseModel):
+    code: str
+    label: str
+    subtypes: list[str]
+
+
+class TemplateChoice(BaseModel):
+    id: UUID
+    name: str
+    agreement_type: str
+    subtype: str
+
+
+class ExecutedAgreement(BaseModel):
+    id: UUID
+    name: str
+    reference: str
+    effective_date: date | None
+
+
+class ProposedClassification(BaseModel):
+    agreement_type: str
+    agreement_subtype: str | None = None
+    template_id: UUID | None = None
+    template_name: str | None = None
+
+
+class TriageClassification(BaseModel):
+    proposed: ProposedClassification
+    agreement_types: list[ClassificationOption]
+    templates: list[TemplateChoice]
+    needs_contract: bool
+    existing_contract: ExecutedAgreement | None = None
+    reason_limit: int
 
 
 class AcceptRequest(BaseModel):
@@ -263,6 +315,12 @@ class AcceptRequest(BaseModel):
     practice_code: str | None = None
     priority: str = "normal"
     restricted: bool = False
+    agreement_type: str | None = None
+    agreement_subtype: str | None = None
+    template_id: UUID | None = None
+    classification_change_reason: str | None = None
+    related_contract_id: UUID | None = None
+    contract_unlisted_reason: str | None = None
 
 
 class ReturnRequest(BaseModel):

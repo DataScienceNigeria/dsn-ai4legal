@@ -15,6 +15,7 @@ from app.core import audit
 from app.core.config import settings
 from app.core.deps import AnonDb, CurrentUser, Db
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
+from app.core.portal import is_legal, shaped
 from app.core.security import verify_webhook
 from app.db.models.contract import (
     Approval,
@@ -26,6 +27,7 @@ from app.db.models.document import Document
 from app.db.models.library import TemplateVersion
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
+from app.domain import terms
 from app.domain.enums import (
     CONFIRMING_ROLES,
     ApprovalDecision,
@@ -42,8 +44,9 @@ from app.schemas.matters import (
     SignatureRequestCreate,
     WetInkExecution,
 )
+from app.schemas.portal import PortalAwaitingDecision, PortalDecision
 from app.services import approvals as service
-from app.services import memory, notifications, sequences, storage
+from app.services import memory, notifications, party_details, sequences, storage
 from app.services import signature as signature_service
 
 logger = logging.getLogger(__name__)
@@ -100,6 +103,7 @@ def open_approvals(
     if matter is None or document is None:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "routed for approval", "route that instead")
+    party_details.refuse_if_flagged(document, "open approvals")
     document = _freeze_from_drive(db, document, principal)
     _refuse_broken_structure(document, "routed for approval")
 
@@ -127,12 +131,14 @@ def open_approvals(
 
     request_type = matter.request_type_id
     agreement_type = "other"
+    request_type_code = None
     if request_type:
         from app.db.models.intake import RequestType
 
         record = db.get(RequestType, request_type)
         if record:
             agreement_type = record.agreement_type
+            request_type_code = record.code
 
     drafter = db.get(User, document.generated_by_id) if document.generated_by_id else None
 
@@ -155,6 +161,9 @@ def open_approvals(
         counterparty_paper=document.document_type == DocumentType.COUNTERPARTY.value,
         has_value=has_value,
         procurement_route=has_value and agreement_type in service.PROCUREMENT_TYPES,
+        finance_reasons=terms.finance_reasons(
+            terms.values_of(matter), request_type_code, matter.agreement_type or agreement_type
+        ),
     )
     name, steps, notes = service.derive_chain(context)
     created = service.open_chain(
@@ -203,6 +212,7 @@ def open_approvals(
                 ),
                 record_reference=matter.number,
                 matter_id=matter.id,
+                target=_approver_target(approval, matter),
             )
             notifications.raise_in_app(
                 db,
@@ -211,10 +221,14 @@ def open_approvals(
                 kind="approval_waiting",
                 title=f"{approval.step_name} on {matter.number}",
                 body=(
-                    f"Bound to {document.content_hash[:12]}. "
-                    f"{document.novel_clause_count} novel clauses."
+                    "Legal has prepared a draft. Read it and confirm it is what you asked for."
+                    if approval.approver_role == "requester"
+                    else (
+                        f"Bound to {document.content_hash[:12]}. "
+                        f"{document.novel_clause_count} novel clauses."
+                    )
                 ),
-                href=_approver_href(approval, matter),
+                target=_approver_target(approval, matter),
                 reference=matter.number,
                 matter_id=matter.id,
             )
@@ -267,18 +281,25 @@ def _freeze_from_drive(db, document: Document, principal) -> Document:
     return frozen
 
 
-def _approver_href(approval: Approval, matter: Matter) -> str:
+def _approver_target(approval: Approval, matter: Matter) -> notifications.Target:
     """Where the person asked to decide goes to decide.
 
     Only legal staff have the matter page. Finance and Procurement are sent
     their confirmation, and the requester their request, because a link into
     the workspace for a role the workspace turns away lands on nothing.
     """
-    if approval.approver_role == Role.REQUESTER.value:
-        return "/portal/status"
+    section = f"approval-{approval.id}"
+    if approval.approver_role == Role.REQUESTER.value and matter.request_id:
+        return notifications.Target("portal_draft", matter.request_id, section=section)
     if approval.approver_role in {role.value for role in CONFIRMING_ROLES}:
-        return f"/portal/confirmations/{approval.id}"
-    return f"/workspace/matters/{matter.id}"
+        return notifications.Target("approval", approval.id, section=section)
+    return _matter_approvals(matter, approval)
+
+
+def _matter_approvals(matter: Matter, approval: Approval) -> notifications.Target:
+    return notifications.Target(
+        "matter", matter.id, tab="approvals", section=f"approval-{approval.id}"
+    )
 
 
 def _decorate(approvals: list[Approval], db=None) -> list[ApprovalOut]:
@@ -362,7 +383,10 @@ def awaiting_me(db: Db, principal: CurrentUser) -> list[AwaitingDecision]:
                     document_hash=document.content_hash,
                 )
             )
-    return sorted(out, key=lambda item: (item.due_at is None, item.due_at))
+    ordered = sorted(out, key=lambda item: (item.due_at is None, item.due_at))
+    if is_legal(principal):
+        return ordered
+    return shaped(PortalAwaitingDecision, ordered)
 
 
 @router.get("/matters/{matter_id}/approvals")
@@ -496,6 +520,13 @@ def decide(
         )
 
     service.record_decision(approval, payload.decision, payload.comments, caller)
+    notifications.resolve(db, kinds=["approval_waiting"], section=f"approval-{approval.id}")
+    if payload.decision == ApprovalDecision.REJECTED.value:
+        for sibling in siblings:
+            if sibling.decision == ApprovalDecision.PENDING.value:
+                notifications.resolve(
+                    db, kinds=["approval_waiting"], section=f"approval-{sibling.id}"
+                )
 
     if payload.decision == ApprovalDecision.CHANGES_REQUESTED.value and matter:
         # Back to drafting, and the step stays open. They have not decided
@@ -522,7 +553,7 @@ def decide(
             kind="approval_decided",
             title=f"{approval.step_name} {payload.decision} on {matter.number}",
             body=payload.comments or matter.next_action,
-            href=f"/workspace/matters/{matter.id}",
+            target=_matter_approvals(matter, approval),
             reference=matter.number,
             matter_id=matter.id,
         )
@@ -536,8 +567,12 @@ def decide(
                     entity=matter.entity,
                     kind="approval_waiting",
                     title=f"{following.step_name} on {matter.number}",
-                    body=f"{approval.step_name} has approved. This step is now yours.",
-                    href=_approver_href(following, matter),
+                    body=(
+                        "Legal has prepared a draft. Read it and confirm it is what you asked for."
+                        if following.approver_role == "requester"
+                        else f"{approval.step_name} has approved. This step is now yours."
+                    ),
+                    target=_approver_target(following, matter),
                     reference=matter.number,
                     matter_id=matter.id,
                 )
@@ -556,7 +591,10 @@ def decide(
             "delegate": is_delegate,
         },
     )
-    return _decorate([approval], db)[0]
+    decided = _decorate([approval], db)[0]
+    if is_legal(principal):
+        return decided
+    return shaped(PortalDecision, decided)
 
 
 @router.post("/signature/requests", response_model=SignatureOut, status_code=201)
@@ -571,6 +609,7 @@ def request_signature(
     if document is None:
         raise NotFound("That document was not found.")
     _refuse_counterparty_paper(document, "sent for signature", "send that instead")
+    party_details.refuse_if_flagged(document, "request signatures")
 
     approvals = list(
         db.execute(select(Approval).where(Approval.matter_id == document.matter_id)).scalars()
@@ -580,6 +619,7 @@ def request_signature(
     _refuse_unfinished_copy(db, document)
 
     matter = db.get(Matter, document.matter_id)
+    service.assert_budget_cleared(approvals, document.content_hash, matter.finance_budget_status)
 
     # The provider receives the rendered document rather than a template
     # reference, so what the counterparty signs is the copy whose hash the
@@ -887,6 +927,7 @@ def _archive(db, request: SignatureRequest, certificate: dict) -> Contract:
         signature_certificate=certificate,
         authoritative=True,
     )
+    party_details.take_snapshot(db, contract, document, request.signers)
     db.add(contract)
     db.flush()
 
@@ -936,6 +977,7 @@ def wet_ink(matter_id: uuid.UUID, payload: WetInkExecution, db: Db, principal: C
     if matter is None or document is None:
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "recorded as executed", "record that instead")
+    party_details.refuse_if_flagged(document, "record an execution")
     if not payload.signatories:
         raise Refused(
             "This execution cannot be recorded.",
@@ -964,6 +1006,7 @@ def wet_ink(matter_id: uuid.UUID, payload: WetInkExecution, db: Db, principal: C
         authoritative=True,
         signature_certificate={"signatories": payload.signatories},
     )
+    party_details.take_snapshot(db, wet_ink, document)
     db.add(wet_ink)
     db.flush()
     memory.index_contract(

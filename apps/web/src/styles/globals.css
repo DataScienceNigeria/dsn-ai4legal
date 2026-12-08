@@ -266,3 +266,10 @@
     scrollbar-width: thin;
   }
 }
+
+@layer components {
+  .notification-target {
+    @apply rounded-md outline outline-2 outline-offset-2 outline-brand transition-[outline-color] duration-700;
+    background-color: hsl(var(--brand) / 0.08);
+  }
+}

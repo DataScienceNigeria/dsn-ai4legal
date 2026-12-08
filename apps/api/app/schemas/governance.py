@@ -6,8 +6,9 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
+from app.domain import dpia
 from app.schemas.common import ApiModel
 from app.schemas.intake import AttachmentOut
 
@@ -167,6 +168,14 @@ class PositionHistoryOut(BaseModel):
     deviations: list[PositionHistoryEntry]
 
 
+class PartyChangeImpact(BaseModel):
+    fields: list[str] = Field(default_factory=list)
+    matters: int = 0
+    drafts: int = 0
+    approvals: int = 0
+    matter_numbers: list[str] = Field(default_factory=list)
+
+
 class CounterpartyOut(ApiModel):
     id: UUID
     reference: str
@@ -185,6 +194,7 @@ class CounterpartyOut(ApiModel):
     #: for it on every document instead.
     addresses: list[dict] = Field(default_factory=list)
     registered_address: str | None = None
+    impact: PartyChangeImpact | None = None
 
 
 class CounterpartyUpdate(BaseModel):
@@ -204,6 +214,7 @@ class CounterpartyCreate(BaseModel):
     legal_name: str
     counterparty_type: str = "company"
     registration_number: str | None = None
+    registered_address: str | None = None
     domain: str | None = None
     jurisdiction: str = "Nigeria"
     relationship_class: str = "commercial"
@@ -217,6 +228,23 @@ class DuplicateWarning(BaseModel):
     legal_name: str
     similarity: float
     matched_on: str
+
+
+class RequestCounterpartyMatch(BaseModel):
+    """What the requester gave and how it lines up with the register."""
+
+    linked: CounterpartyOut | None = None
+    requester_picked: bool = False
+    typed_name: str | None = None
+    suggested_registration: str | None = None
+    suggested_address: str | None = None
+    suggested_type: str = "company"
+    matches: list[DuplicateWarning] = Field(default_factory=list)
+    editable: bool = True
+
+
+class RequestCounterpartyLink(BaseModel):
+    counterparty_id: UUID
 
 
 class CounterpartyCreateResult(BaseModel):
@@ -284,6 +312,13 @@ class AssessmentOut(ApiModel):
     final_decision: str | None = None
     final_decision_reason: str | None = None
 
+    @computed_field
+    @property
+    def answer_summary(self) -> dict | None:
+        if self.assessment_type != "dpia":
+            return None
+        return dpia.summary(self.captured or {})
+
 
 class DpiaQuestionOut(ApiModel):
     key: str
@@ -293,6 +328,7 @@ class DpiaQuestionOut(ApiModel):
     options: list[str]
     required: bool
     depends_on: str | None
+    material: bool = False
 
 
 class DpiaSectionOut(ApiModel):

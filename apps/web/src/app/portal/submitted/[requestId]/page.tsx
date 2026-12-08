@@ -3,6 +3,7 @@
 import { useParams, useRouter } from "next/navigation";
 
 import { Attachments } from "@/components/app/attachments";
+import { RequesterStatusPill } from "@/components/app/requester-status";
 import { Button, Card, CardBody, Mono, Notice, PageTitle, Spinner } from "@/components/ui";
 import { useApi, useQueryParams } from "@/lib/hooks";
 import type { RequestStatus } from "@/lib/types";
@@ -19,10 +20,7 @@ export default function Submitted() {
 
   return (
     <div className="space-y-6">
-      <PageTitle
-        title="Received. Nothing more is needed from you."
-        subtitle="Legal has your request and will come back to you."
-      />
+      <PageTitle title="Request received" subtitle="Keep your reference to follow it." />
 
       <Card>
         <CardBody className="space-y-3">
@@ -31,13 +29,21 @@ export default function Submitted() {
             <Mono className="text-sm">{data.reference}</Mono>
           </div>
           <div className="flex items-baseline justify-between gap-3">
-            <span className="text-sm text-muted-foreground">Current stage</span>
-            <span className="text-sm font-medium">{data.stage_label}</span>
+            <span className="text-sm text-muted-foreground">Status</span>
+            <RequesterStatusPill status={data.status} />
           </div>
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-sm text-muted-foreground">Expected by</span>
-            <span className="text-sm">{formatDate(data.expected_date)}</span>
-          </div>
+          {data.next_action_by ? (
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm text-muted-foreground">Next action by</span>
+              <span className="text-sm">{data.next_action_by}</span>
+            </div>
+          ) : null}
+          {data.expected_date ? (
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm text-muted-foreground">Expected by</span>
+              <span className="text-sm">{formatDate(data.expected_date)}</span>
+            </div>
+          ) : null}
         </CardBody>
       </Card>
 
@@ -48,25 +54,16 @@ export default function Submitted() {
       */}
       {refused ? (
         <Notice tone="warn" title="Some files did not go up">
-          {refused}. Your request was raised without them. Every upload is scanned before it is
-          stored, and a file that fails the scan or the type check is refused. Try again below.
+          {refused}. Your request was received without them. Attach them again below.
         </Notice>
       ) : null}
 
       <Attachments requestId={requestId} />
 
-      <Notice title="What happens next">
-        Legal will assess your request and either accept it as a matter, answer it and close it,
-        or come back to you for more information. You can follow it on your requests page without
-        emailing anyone.
-      </Notice>
-
       <Card>
         <CardBody className="space-y-3">
-          <div className="text-sm font-semibold">You are finished here</div>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Attach anything else you have first. Nothing else is required of you, and you will be
-            told when the position changes.
+            Attach any other documents above. You will be notified if anything is needed from you.
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button variant="primary" onClick={() => router.push("/portal/status")}>

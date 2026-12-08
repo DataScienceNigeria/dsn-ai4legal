@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
+from app.core.portal import is_legal, shaped
 from app.db.models.contract import Obligation
 from app.db.models.governance import Assessment
 from app.domain import dpia
@@ -38,6 +39,7 @@ from app.schemas.governance import (
     DpoAssessment,
     StageComplete,
 )
+from app.schemas.portal import PortalAssessment
 from app.services import dpia_import, notifications, sequences
 
 ASSESSMENT_NOT_FOUND = "That assessment was not found."
@@ -112,6 +114,7 @@ def dpia_form(principal: CurrentUser) -> DpiaFormOut:
                         options=list(question.options),
                         required=question.required,
                         depends_on=question.depends_on,
+                        material=question.key in dpia.MATERIAL,
                     )
                     for question in section.questions
                 ],
@@ -138,7 +141,7 @@ def my_assessments(db: Db, principal: CurrentUser, entity: WorkingEntity) -> lis
         )
         .order_by(Assessment.created_at.desc())
     )
-    return list(db.execute(stmt).scalars())
+    return _for_caller(principal, list(db.execute(stmt).scalars()))
 
 
 @router.post("/dpia", response_model=AssessmentOut, status_code=201)
@@ -169,7 +172,7 @@ def start_dpia(
         entity=entity,
         after_state={"project": payload.project_name},
     )
-    return assessment
+    return _for_caller(principal, assessment)
 
 
 @router.post("/dpia/read-template", response_model=DpiaImportOut)
@@ -225,8 +228,15 @@ def import_dpia(
     known = {
         question.key for section in dpia.SECTIONS for question in section.questions
     }
-    answers = {key: value for key, value in payload.answers.items() if key in known}
+    answers = {
+        key: value
+        for key, value in payload.answers.items()
+        if key in known or key == dpia.REASONS_KEY
+    }
     answers["project_name"] = payload.project_name
+    errors = dpia.validate(answers, answers, require_reasons=False)
+    if errors:
+        raise ValidationFailed("Some imported answers could not be read.", errors)
     imported = [key for key in payload.imported_fields if key in known]
 
     assessment = Assessment(
@@ -258,7 +268,48 @@ def import_dpia(
             "answers_read": len(imported),
         },
     )
-    return assessment
+    _audit_answers(db, assessment, principal, {}, answers, "import")
+    return _for_caller(principal, assessment)
+
+
+def _audit_answers(
+    db, assessment: Assessment, principal, before: dict, after: dict, source: str
+) -> None:
+    changed = sorted(key for key in after if before.get(key) != after.get(key))
+    if not changed:
+        return
+    audit.record(
+        db,
+        action="dpia_answers_changed",
+        object_type="assessment",
+        object_id=assessment.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=assessment.entity,
+        before_state={"source": source, "answers": {key: before.get(key) for key in changed}},
+        after_state={"source": source, "answers": {key: after.get(key) for key in changed}},
+        detail=f"{len(changed)} answers changed by {source.replace('_', ' ')}",
+    )
+
+
+def _refuse_if_incomplete(assessment: Assessment, action: str) -> None:
+    if assessment.assessment_type != AssessmentType.DPIA.value:
+        return
+    state = dpia.completeness(assessment.captured or {})
+    if not state.complete:
+        raise Refused(
+            f"{len(state.missing)} answers are still needed before this can be {action}.",
+            state.missing[:12],
+        )
+
+
+def _for_caller(principal, value):
+    """Legal reads the full assessment; the person who raised it reads the portal shape."""
+    if is_legal(principal):
+        return value
+    if isinstance(value, list):
+        return shaped(PortalAssessment, [AssessmentOut.model_validate(item) for item in value])
+    return shaped(PortalAssessment, AssessmentOut.model_validate(value))
 
 
 def _own_or_legal(assessment: Assessment, principal) -> None:
@@ -292,15 +343,28 @@ def save_answers(
             "Ask them to return it if it needs changing."
         )
 
-    captured = dict(assessment.captured or {})
-    captured.update(payload.answers)
+    before = dict(assessment.captured or {})
+    captured = {**before, **payload.answers}
+    if assessment.assessment_type == AssessmentType.DPIA.value:
+        reasons = payload.answers.get(dpia.REASONS_KEY)
+        if isinstance(reasons, dict):
+            captured[dpia.REASONS_KEY] = {
+                **(before.get(dpia.REASONS_KEY) or {}),
+                **reasons,
+            }
+        changes = {key: value for key, value in payload.answers.items() if before.get(key) != value}
+        errors = dpia.validate(changes, captured)
+        if errors:
+            raise ValidationFailed("Some answers could not be saved.", errors)
+        source = "reassess" if assessment.reassessment_triggered else "user_edit"
+        _audit_answers(db, assessment, principal, before, captured, source)
     assessment.captured = captured
 
     if captured.get("project_name"):
         assessment.title = str(captured["project_name"])[:255]
 
     db.flush()
-    return assessment
+    return _for_caller(principal, assessment)
 
 
 @router.post("/{assessment_id}/submit", response_model=AssessmentOut)
@@ -346,10 +410,10 @@ def submit_dpia(
         kind="dpia_submitted",
         title=f"DPIA for {assessment.title}",
         body=f"{principal.name} submitted {assessment.reference} for assessment.",
-        href="/workspace/assessments",
+        target=notifications.Target("assessment", assessment.id),
         reference=assessment.reference,
     )
-    return assessment
+    return _for_caller(principal, assessment)
 
 
 @router.post("/{assessment_id}/sections/{section}/assessment", response_model=AssessmentOut)
@@ -423,6 +487,7 @@ def record_dpia_decision(
             "That is not one of the available decisions.",
             {"decision": f"Choose one of {', '.join(dpia.FINAL_DECISIONS)}."},
         )
+    _refuse_if_incomplete(assessment, "decided")
 
     unassessed = [
         dpia.SECTIONS_BY_KEY[key].title
@@ -440,6 +505,7 @@ def record_dpia_decision(
     assessment.approved_at = datetime.now(UTC)
     assessment.review_date = payload.review_date
     assessment.stage = AssessmentStage.CLOSED.value
+    notifications.resolve(db, kinds=["dpia_submitted"], target_id=assessment.id)
 
     audit.record(
         db,
@@ -460,7 +526,7 @@ def record_dpia_decision(
             kind="dpia_decided",
             title=f"{assessment.title}: {payload.decision.replace('_', ' ')}",
             body=dpia.FINAL_DECISIONS[payload.decision],
-            href=f"/portal/assessments/{assessment.id}",
+            target=notifications.Target("portal_assessment", assessment.id),
             reference=assessment.reference,
         )
     return assessment
@@ -521,7 +587,9 @@ def get_assessment(
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
         raise NotFound(ASSESSMENT_NOT_FOUND)
-    return assessment
+    if not is_legal(principal) and str(assessment.raised_by_id) != principal.user_id:
+        raise NotFound(ASSESSMENT_NOT_FOUND)
+    return _for_caller(principal, assessment)
 
 
 @router.post("/{assessment_id}/stages/{stage}/complete", response_model=AssessmentOut)
@@ -591,6 +659,7 @@ def close_assessment(
             "The residual-risk decision must be accept, mitigate or escalate.",
             {"residual_risk_decision": "Choose accept, mitigate or escalate."},
         )
+    _refuse_if_incomplete(assessment, "closed")
 
     missing = [field for field in REQUIRED_FIELDS if not (assessment.captured or {}).get(field)]
     if missing:

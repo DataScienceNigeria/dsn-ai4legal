@@ -8,6 +8,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Confirm,
   DataState,
   Empty,
   Field,
@@ -24,6 +25,11 @@ import {
   Textarea,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import {
+  FIELD_LABELS,
+  identityProblems,
+  type PartyChangeImpact,
+} from "@/lib/counterparty";
 import { useAction, useApi } from "@/lib/hooks";
 import type { CounterpartyRow, VendorRow } from "@/lib/types";
 import { formatDate, titleCase } from "@/lib/utils";
@@ -275,12 +281,32 @@ function EditCounterparty({
   const { has } = useRoles();
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<Record<string, string>>({});
+  const [problems, setProblems] = React.useState<Record<string, string>>({});
+  const [impact, setImpact] = React.useState<PartyChangeImpact | null>(null);
+  const [saved, setSaved] = React.useState<PartyChangeImpact | null>(null);
 
   const save = useAction(async () => {
-    await api(`/counterparties/${row.id}`, { method: "PATCH", body: draft });
+    const result = await api<{ impact: PartyChangeImpact | null }>(
+      `/counterparties/${row.id}`,
+      { method: "PATCH", body: draft },
+    );
+    setImpact(null);
     setDraft({});
+    setSaved(result.impact && result.impact.drafts ? result.impact : null);
     onDone();
     setOpen(false);
+  });
+
+  const review = useAction(async () => {
+    const found = identityProblems(draft);
+    setProblems(found);
+    if (Object.keys(found).length) return;
+    const preview = await api<PartyChangeImpact>(`/counterparties/${row.id}/impact`, {
+      method: "POST",
+      body: draft,
+    });
+    if (preview.drafts || preview.matters) setImpact(preview);
+    else await save.run();
   });
 
   if (!has("counsel", "head_of_legal", "admin")) return null;
@@ -290,12 +316,39 @@ function EditCounterparty({
 
   const set = (name: string) => (event: { target: { value: string } }) =>
     setDraft((previous) => ({ ...previous, [name]: event.target.value }));
+  const fieldError = (name: string) =>
+    problems[name] ?? save.error?.fieldErrors?.[name] ?? null;
 
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)}>
         Edit
       </Button>
+      {saved ? (
+        <Notice tone="warn" title="Drafts flagged">
+          {`${saved.drafts} ${saved.drafts === 1 ? "draft was" : "drafts were"} flagged "party details changed" (${saved.matter_numbers.join(", ")}) and ${saved.approvals} ${saved.approvals === 1 ? "approval was" : "approvals were"} invalidated.`}
+        </Notice>
+      ) : null}
+      <Confirm
+        open={impact !== null}
+        title="This change affects live drafts"
+        confirmLabel="Save and flag the drafts"
+        destructive
+        busy={save.busy}
+        error={save.error?.message ?? null}
+        onCancel={() => setImpact(null)}
+        onConfirm={() => void save.run()}
+        detail={
+          impact ? (
+            <span data-testid="party-change-impact">
+              {`Changing the ${impact.fields.map((f) => FIELD_LABELS[f] ?? f).join(", ")} touches ${impact.matters} open ${impact.matters === 1 ? "matter" : "matters"}. `}
+              {impact.drafts
+                ? `${impact.drafts} current ${impact.drafts === 1 ? "draft" : "drafts"} (${impact.matter_numbers.join(", ")}) will be flagged "party details changed" and ${impact.approvals} ${impact.approvals === 1 ? "approval" : "approvals"} on them will be invalidated. Each draft then needs regeneration or a Legal confirmation that the party details are still correct.`
+                : "None of them has a draft yet, so nothing is flagged."}
+            </span>
+          ) : null
+        }
+      />
       <Modal
         open={open}
         title={row.legal_name}
@@ -306,19 +359,28 @@ function EditCounterparty({
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               variant="primary"
-              disabled={Object.keys(draft).length === 0 || save.busy}
-              onClick={() => void save.run()}
+              disabled={Object.keys(draft).length === 0 || save.busy || review.busy}
+              onClick={() => void review.run()}
             >
               {save.busy ? "Saving" : "Save the record"}
             </Button>
           </>
         }
       >
-        <Field label="Legal name" required hint="Exactly as registered.">
-          <Input value={value("legal_name")} onChange={set("legal_name")} />
+        <Field
+          label="Legal name"
+          required
+          hint="Exactly as registered."
+          error={fieldError("legal_name")}
+        >
+          <Input
+            value={value("legal_name")}
+            onChange={set("legal_name")}
+            aria-invalid={Boolean(fieldError("legal_name"))}
+          />
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Registration number">
+          <Field label="Registration number" error={fieldError("registration_number")}>
             <Input value={value("registration_number")} onChange={set("registration_number")} />
           </Field>
           <Field label="Jurisdiction">
@@ -328,6 +390,7 @@ function EditCounterparty({
         <Field
           label="Registered address"
           hint="One line, as it should read in a preamble. Generation fills the counterparty address from this."
+          error={fieldError("registered_address")}
         >
           <Input value={value("registered_address")} onChange={set("registered_address")} />
         </Field>
@@ -342,7 +405,10 @@ function EditCounterparty({
         <Field label="Negotiation notes" hint="Read by anyone drafting against this party.">
           <Textarea value={value("negotiation_notes")} onChange={set("negotiation_notes")} />
         </Field>
-        {save.error ? (
+        {review.error ? (
+          <Refusal title="The impact could not be checked" reason={review.error.message} />
+        ) : null}
+        {save.error && !impact ? (
           <Refusal
             title="That change was refused"
             reason={save.error.message}

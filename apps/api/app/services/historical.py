@@ -34,7 +34,7 @@ from app.db.models.document import Document
 from app.db.models.platform import MemoryChunk
 from app.domain import agreements
 from app.domain.enums import DocumentType
-from app.services import docx_import, memory, sequences, storage
+from app.services import docx_import, memory, party_details, sequences, storage
 from app.services.hashing import file_hash
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -376,6 +376,13 @@ def archive(session: Session, principal, request: ArchiveRequest) -> tuple[Contr
         status="executed",
         user_department=request.user_department,
         remarks=request.remarks,
+    )
+    contract.party_snapshot = party_details.snapshot(
+        session,
+        counterparty_id=counterparty.id,
+        document=None,
+        signers=None,
+        source="import",
     )
     session.add(contract)
     session.flush()
