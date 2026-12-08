@@ -6,13 +6,14 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core import context
 from app.core.config import DEVELOPMENT_SECRET_KEY, DEVELOPMENT_WEBHOOK_SECRET, settings
 from app.core.deps import client_ip
-from app.core.errors import PlatformError
+from app.core.errors import PlatformError, ValidationFailed
 
 logging.basicConfig(level=logging.INFO)
 
@@ -156,6 +157,7 @@ def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
             return
         import re
         import time
+        import uuid
 
         segments = [part for part in path.split("/") if part]
         uuid_re = re.compile(
@@ -201,13 +203,23 @@ def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
             return
         _REFUSAL_LOG[key] = now
 
+        from app.db.models.contract import Contract
+        from app.db.models.document import Document
+        from app.db.models.matter import Matter
+        from app.db.session import owner_session
+
+        model = {"matter": Matter, "document": Document, "contract": Contract}[object_type]
+        with owner_session() as lookup:
+            target = lookup.get(model, uuid.UUID(object_id))
+            object_entity = target.entity if target is not None else None
+
         audit.record_refusal(
             action="access_refused",
             object_type=object_type,
             object_id=object_id,
             actor_id=principal.user_id,
             actor_label=principal.name or "system",
-            entity=principal.entities[0] if principal.entities else None,
+            entity=object_entity,
             result="failure",
             detail=f"{request.method} {template}",
             matter_id=matter_id,
@@ -223,6 +235,44 @@ def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
 def platform_error_handler(request: Request, exc: PlatformError) -> JSONResponse:
     _audit_access_refusal(request, exc)
     return JSONResponse(status_code=exc.status_code, content=exc.payload())
+
+
+_REQUEST_LOCATIONS = {"body", "query", "path", "header", "cookie"}
+
+
+def _plain_validation_message(error: dict) -> str:
+    kind = error.get("type", "")
+    ctx = error.get("ctx") or {}
+    if kind == "missing":
+        return "This field is required."
+    if kind == "string_too_long":
+        return f"Use {ctx.get('max_length')} characters or fewer."
+    if kind == "string_too_short":
+        return f"Use at least {ctx.get('min_length')} characters."
+    if kind.startswith("date") or kind.startswith("datetime"):
+        return "Choose a real calendar date in the form YYYY-MM-DD."
+    if kind.startswith("uuid"):
+        return "This reference is not valid."
+    if kind in {"int_parsing", "float_parsing", "decimal_parsing", "int_type", "float_type"}:
+        return "Enter a number."
+    if kind in {"greater_than", "greater_than_equal", "less_than", "less_than_equal"}:
+        return "This number is out of the allowed range."
+    if kind in {"literal_error", "enum"}:
+        return "Choose one of the allowed values."
+    return "This value is not valid."
+
+
+@app.exception_handler(RequestValidationError)
+def request_validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    field_errors: dict[str, str] = {}
+    for error in exc.errors():
+        loc = list(error.get("loc") or ())
+        if loc and loc[0] in _REQUEST_LOCATIONS:
+            loc = loc[1:]
+        key = ".".join(str(part) for part in loc) or "form"
+        field_errors.setdefault(key, _plain_validation_message(error))
+    failure = ValidationFailed("Some fields need attention.", field_errors)
+    return JSONResponse(status_code=422, content=failure.payload())
 
 
 def _health() -> dict[str, str]:

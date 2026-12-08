@@ -3,10 +3,12 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.api.v1.matters import CompletionDateRequest, set_completion_date
 from app.api.v1.requests import _status_for
+from app.core.errors import ValidationFailed
 from app.core.security import Principal
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.intake import RequestType
@@ -126,6 +128,14 @@ def test_changed_completion_date_records_reason_and_marks_revised():
         session.flush()
 
         counsel = _principal(counsel_user.id, ["counsel"], ["DSN"])
+        with pytest.raises(ValidationFailed) as refused:
+            set_completion_date(
+                matter.id,
+                CompletionDateRequest(date="2026-02-30", reason="x" * 2001),
+                session,
+                counsel,
+            )
+        assert set(refused.value.field_errors) == {"date", "reason"}
         first = date.today() + timedelta(days=3)
         second = date.today() + timedelta(days=7)
         set_completion_date(

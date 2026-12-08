@@ -311,7 +311,8 @@ def seed_restatement_draft(
             data = None
         if data is not None:
             key = storage.entity_key(
-                matter.entity, f"matters/{matter.number}/restatement-{executed.content_hash[:12]}.docx"
+                matter.entity,
+                f"matters/{matter.number}/restatement-{executed.content_hash[:12]}.docx",
             )
             storage.store.put(
                 key,

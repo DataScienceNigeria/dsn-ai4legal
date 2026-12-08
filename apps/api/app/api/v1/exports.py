@@ -22,6 +22,7 @@ from app.services.connectors import ensure_active
 router = APIRouter(tags=["exports"])
 
 EXPORT_NOT_FOUND = "That export was not found."
+BULK_BUILD_WINDOW = timedelta(hours=24)
 
 
 def _principal_uuid(principal) -> uuid.UUID | None:
@@ -41,8 +42,66 @@ def _download_payload(record: ExportRequest, principal) -> dict:
         "token": token,
         "download_url": f"/exports/download/{token}",
         "expires_at": expires_at,
-        "file_key": record.file_key,
     }
+
+
+def _expired(record: ExportRequest) -> bool:
+    if record.expires_at is None:
+        return False
+    expires = record.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    return expires <= datetime.now(UTC)
+
+
+def _is_bulk(record: ExportRequest) -> bool:
+    return record.record_class != "matter_export" or bool((record.scope or {}).get("bulk"))
+
+
+def _buildable(record: ExportRequest) -> bool:
+    decided = record.decided_at
+    if decided is not None and decided.tzinfo is None:
+        decided = decided.replace(tzinfo=UTC)
+    return (
+        record.status == "approved"
+        and decided is not None
+        and datetime.now(UTC) - decided <= BULK_BUILD_WINDOW
+    )
+
+
+def downloadable(record: ExportRequest) -> bool:
+    if record.file_key and not _expired(record):
+        return True
+    return _is_bulk(record) and _buildable(record)
+
+
+def _build_bulk(db, record: ExportRequest, principal) -> None:
+    if not _buildable(record):
+        raise NotFound(EXPORT_NOT_FOUND)
+    principal.require_step_up("download a bulk export")
+    data, count = matter_export.build_bulk_export(db, record, principal)
+    if settings.dsnlai_storage_backend == "azure":
+        ensure_active(db, "object_storage")
+    file_key = f"exports/{record.entity}/{uuid.uuid4()}.zip"
+    storage.store.put(file_key, data, "application/zip")
+    now = datetime.now(UTC)
+    record.file_key = file_key
+    record.row_count = count
+    record.status = "completed"
+    record.completed_at = now
+    record.expires_at = now + timedelta(minutes=15)
+    record.scope = {**(record.scope or {}), "bulk": True}
+    audit.record(
+        db,
+        action="export_built",
+        object_type="export_request",
+        object_id=str(record.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=record.entity,
+        after_state={"file_key": file_key, "matters": count},
+    )
+    db.flush()
 
 
 @router.post("/matters/{matter_id}/export")
@@ -104,9 +163,20 @@ def export_matter(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
 
 @router.get("/exports/{export_id}/download-link")
 def export_download_link(export_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
+    principal.require_role(
+        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN, Role.AUDITOR
+    )
     record = db.get(ExportRequest, export_id)
-    if record is None or not record.file_key or not principal.in_entity(record.entity):
+    if (
+        record is None
+        or not principal.in_entity(record.entity)
+        or record.requested_by_id is None
+        or str(record.requested_by_id) != principal.user_id
+    ):
+        raise NotFound(EXPORT_NOT_FOUND)
+    if _is_bulk(record) and (not record.file_key or _expired(record)):
+        _build_bulk(db, record, principal)
+    elif not record.file_key or _expired(record):
         raise NotFound(EXPORT_NOT_FOUND)
     return _download_payload(record, principal)
 
@@ -121,15 +191,17 @@ def download_export(token: str, db: Db, principal: CurrentUser) -> Response:
     except (TypeError, ValueError):
         raise NotFound(EXPORT_NOT_FOUND) from None
     record = db.get(ExportRequest, export_id)
-    if record is None or not record.file_key or not principal.in_entity(record.entity):
+    if (
+        record is None
+        or not record.file_key
+        or not principal.in_entity(record.entity)
+        or record.requested_by_id is None
+        or str(record.requested_by_id) != principal.user_id
+    ):
         raise NotFound(EXPORT_NOT_FOUND)
-    if record.expires_at is not None:
-        expires = record.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        if expires <= datetime.now(UTC):
-            raise NotFound(EXPORT_NOT_FOUND)
-    if record.record_class == "bulk_export" or (record.scope or {}).get("bulk"):
+    if _expired(record):
+        raise NotFound(EXPORT_NOT_FOUND)
+    if _is_bulk(record):
         principal.require_step_up("download a bulk export")
     try:
         data = storage.store.get(record.file_key)

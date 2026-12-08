@@ -60,7 +60,7 @@ AGEING_BUCKETS = [(0, 2), (3, 7), (8, 14), (15, 30), (31, None)]
 
 
 def _meta(
-    db, entities, population=0, period_start=None, period_end=None,
+    db, entities, population=None, period_start=None, period_end=None,
     sample_size=None, include_non_live=False,
 ):
     entity_list = [entities] if isinstance(entities, str) else list(entities)
@@ -93,7 +93,7 @@ def _meta(
             if hasattr(period_end, "isoformat") and period_end
             else period_end
         ),
-        "population": int(population or 0),
+        "population": None if population is None else int(population),
         "excluded": {"non_live": non_live, "cancelled": cancelled},
         "generated_at": datetime.now(UTC).isoformat(),
         "sample_size": sample_size,
@@ -377,17 +377,14 @@ def kpi(
         Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
     )
 
-    measured = _measure_kpis(db, entity, include_non_live)
-    rows_data = _kpi_rows(db, entity, include_non_live)
-    sample_size = max(len(rows_data.get("LOP-KPI-01", [])), len(rows_data.get("LOP-KPI-02", [])))
-    rows = [
-        _kpi_row(baseline, measured.get(baseline.kpi_code))
-        for baseline in db.execute(select(Baseline).order_by(Baseline.kpi_code)).scalars()
-    ]
-    meta = _meta(
-        db, [entity], population=sample_size, sample_size=sample_size,
-        include_non_live=include_non_live,
-    )
+    measured, populations = _kpi_measurements(db, entity, include_non_live)
+    rows = []
+    for baseline in db.execute(select(Baseline).order_by(Baseline.kpi_code)).scalars():
+        row = _kpi_row(baseline, measured.get(baseline.kpi_code)).model_dump(mode="json")
+        counted = populations.get(baseline.kpi_code)
+        row["meta"] = {"population": counted, "sample_size": counted}
+        rows.append(row)
+    meta = _meta(db, [entity], population=None, include_non_live=include_non_live)
     return {"rows": rows, "items": rows, "kpis": rows, "data": rows, "meta": meta, "entity": entity}
 
 
@@ -472,8 +469,11 @@ def _kpi_row(baseline: Baseline, current: float | None) -> KpiRow:
     )
 
 
-def _measure_kpis(db, entity: str, include_non_live: bool = False) -> dict[str, float]:
-    """Compute the KPIs the platform can measure from lifecycle events."""
+def _kpi_measurements(
+    db, entity: str, include_non_live: bool = False
+) -> tuple[dict[str, float], dict[str, int]]:
+    """The KPIs the platform can measure from lifecycle events, and how many
+    records each one was computed from. A KPI absent from both is not measured."""
     measured: dict[str, float] = {}
     rows = _kpi_rows(db, entity, include_non_live)
     acknowledge = [value for _, value in rows["LOP-KPI-01"]]
@@ -484,7 +484,16 @@ def _measure_kpis(db, entity: str, include_non_live: bool = False) -> dict[str, 
         measured["LOP-KPI-02"] = round(statistics.median(first_draft), 2)
     overdue = _overdue_obligations(db, [entity], include_non_live)
     measured["LOP-KPI-07"] = float(len(overdue))
-    return measured
+    populations = {
+        "LOP-KPI-01": len(acknowledge),
+        "LOP-KPI-02": len(first_draft),
+        "LOP-KPI-07": len(overdue),
+    }
+    return measured, populations
+
+
+def _measure_kpis(db, entity: str, include_non_live: bool = False) -> dict[str, float]:
+    return _kpi_measurements(db, entity, include_non_live)[0]
 
 
 @router.get("/ai-quality")

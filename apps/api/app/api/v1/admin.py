@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 
+from app.api.v1 import exports
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
@@ -1758,9 +1759,12 @@ def request_export(
     """Bulk export requires approval by a second authorised user, LOP-M15-US-05.
 
     The request is rate limited per person per day, carries the data classes it
-    would move, and is refused outright for restricted content.
+    would move, and is refused outright for restricted content. The archive is
+    built with the requester's own access when they first ask for the link, so
+    an approver never widens what it contains. Admin is a technical role and
+    never takes matter content away, so it cannot request one.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.AUDITOR)
 
     if DataClass.RESTRICTED.value in payload.data_classes:
         raise Forbidden(
@@ -1839,21 +1843,6 @@ def decide_export(
             "A bulk export cannot be approved by the person who asked for it."
         )
 
-    built: tuple[str, int] | None = None
-    if payload.approve:
-        from app.services import matter_export, storage
-
-        data, count = matter_export.build_bulk_export(db, record, principal)
-        from app.core.config import settings
-
-        if settings.dsnlai_storage_backend == "azure":
-            from app.services.connectors import ensure_active
-
-            ensure_active(db, "object_storage")
-        file_key = f"exports/{record.entity}/{uuid.uuid4()}.zip"
-        storage.store.put(file_key, data, "application/zip")
-        built = (file_key, count)
-
     record.status = "approved" if payload.approve else "refused"
     record.approver_id = uuid.UUID(principal.user_id)
     record.decided_at = datetime.now(UTC)
@@ -1869,28 +1858,10 @@ def decide_export(
         entity=record.entity,
         after_state={"status": record.status, "reason": payload.reason},
     )
-    if built is not None:
-        file_key, count = built
-        record.file_key = file_key
-        record.row_count = count
-        record.completed_at = datetime.now(UTC)
-        record.expires_at = datetime.now(UTC) + timedelta(minutes=15)
-        record.scope = {**(record.scope or {}), "bulk": True}
-        audit.record(
-            db,
-            action="export_built",
-            object_type="export_request",
-            object_id=str(record.id),
-            actor_id=principal.user_id,
-            actor_label=principal.name,
-            entity=record.entity,
-            after_state={"file_key": file_key, "matters": count},
-        )
     db.flush()
     return {
         "id": str(record.id),
         "status": record.status,
-        "file_key": record.file_key,
         "expires_at": record.expires_at,
         "row_count": record.row_count,
     }
@@ -1908,7 +1879,8 @@ def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
             "status": row.status,
             "created_at": row.created_at,
             "decided_at": row.decided_at,
-            "file_key": row.file_key,
+            "file_key": row.file_key if mine else None,
+            "can_download": mine and exports.downloadable(row),
             "expires_at": row.expires_at,
             "row_count": row.row_count,
             "completed_at": row.completed_at,
@@ -1918,6 +1890,7 @@ def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
             .where(ExportRequest.entity == entity)
             .order_by(ExportRequest.created_at.desc())
         ).scalars()
+        for mine in [str(row.requested_by_id or "") == principal.user_id]
     ]
 
 

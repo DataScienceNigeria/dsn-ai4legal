@@ -1286,8 +1286,8 @@ def decide_ai_draft(
         )
 
     values = dict(document.input_values or {})
-    if document.accepted_at is not None or values.get("ai_rejected"):
-        raise Conflict("That AI draft has already been decided.")
+    if not document.ai_proposed or document.accepted_at is not None or values.get("ai_rejected"):
+        raise Conflict("That draft is not an undecided AI draft.")
 
     now = datetime.now(UTC)
     actor_id = uuid.UUID(principal.user_id)

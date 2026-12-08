@@ -135,6 +135,7 @@ def open_approvals(
     )
     party_details.refuse_if_flagged(document, "open approvals")
     counterparty_route.refuse_unready_revision(db, document, "routed for approval")
+    document_review.refuse_unaccepted_ai_draft(document, "open approvals")
     document_review.refuse_unreviewed(db, document, "open approvals")
     unfrozen = document
     document = _freeze_from_drive(db, document, principal)
@@ -653,6 +654,7 @@ def request_signature(
         raise NotFound("That document was not found.")
     _refuse_counterparty_paper(document, "sent for signature", "send that instead")
     party_details.refuse_if_flagged(document, "request signatures")
+    document_review.refuse_unaccepted_ai_draft(document, "request signatures")
     document_review.refuse_unreviewed(db, document, "request signatures")
 
     approvals = list(
@@ -1022,6 +1024,7 @@ def wet_ink(
         raise NotFound("That matter or document was not found.")
     _refuse_counterparty_paper(document, "recorded as executed", "record that instead")
     party_details.refuse_if_flagged(document, "record an execution")
+    document_review.refuse_unaccepted_ai_draft(document, "record an execution")
     if document.document_type == DocumentType.EXECUTED.value:
         raise Conflict("That document has already been recorded as executed.")
 

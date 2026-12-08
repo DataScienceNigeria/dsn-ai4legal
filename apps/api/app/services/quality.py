@@ -7,10 +7,10 @@ import re
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from app.core import audit
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.ai import AIInteraction
 from app.db.models.contract import Contract
 from app.db.models.document import Document, ReviewFinding
@@ -45,22 +45,14 @@ def _parse_period(period: str) -> tuple[int, int]:
     return y, m
 
 
-def _in_period(value, year: int, month: int) -> bool:
-    return value is not None and value.year == year and value.month == month
-
-
-def _matter_completed_date(session, matter: Matter):
-    row = session.execute(
-        select(MatterTransition.occurred_at)
-        .where(
-            MatterTransition.matter_id == matter.id,
-            MatterTransition.to_state == MatterState.EXECUTED.value,
-        )
-        .order_by(MatterTransition.occurred_at)
-    ).first()
-    if row:
-        return row[0]
-    return matter.updated_at or matter.created_at
+def _period_bounds(year: int, month: int) -> tuple[datetime, datetime]:
+    start = datetime(year, month, 1, tzinfo=UTC)
+    end = (
+        datetime(year + 1, 1, 1, tzinfo=UTC)
+        if month == 12
+        else datetime(year, month + 1, 1, tzinfo=UTC)
+    )
+    return start, end
 
 
 def _dismissed_matter_ids(session, matter_ids) -> set:
@@ -75,68 +67,92 @@ def _dismissed_matter_ids(session, matter_ids) -> set:
     return {r[0] for r in rows}
 
 
-def _finance_threshold(session, matter: Matter) -> float:
-    if matter.request_type_id:
-        req_type = session.get(RequestType, matter.request_type_id)
-        if req_type and req_type.value_threshold is not None:
-            return float(req_type.value_threshold)
-    return DEFAULT_FINANCE_THRESHOLD
+def _finance_thresholds(session, matters: list[Matter]) -> dict:
+    type_ids = {m.request_type_id for m in matters if m.request_type_id}
+    if not type_ids:
+        return {}
+    rows = session.execute(
+        select(RequestType.id, RequestType.value_threshold).where(RequestType.id.in_(type_ids))
+    ).all()
+    return {r[0]: float(r[1]) for r in rows if r[1] is not None}
 
 
 def population_counts(session, entity: str, period: str) -> dict:
     year, month = _parse_period(period)
-    completed = []
-    for matter in session.execute(
-        select(Matter).where(
-            Matter.entity == entity,
-            Matter.record_class == "live",
-            Matter.status.in_(COMPLETED_STATES),
+    start, end = _period_bounds(year, month)
+
+    executed_at = (
+        select(func.min(MatterTransition.occurred_at))
+        .where(
+            MatterTransition.matter_id == Matter.id,
+            MatterTransition.to_state == MatterState.EXECUTED.value,
         )
-    ).scalars():
-        if _in_period(_matter_completed_date(session, matter), year, month):
-            completed.append(matter)
+        .correlate(Matter)
+        .scalar_subquery()
+    )
+    completed_on = func.coalesce(executed_at, Matter.updated_at, Matter.created_at)
+    completed = list(
+        session.execute(
+            select(Matter).where(
+                Matter.entity == entity,
+                Matter.record_class == "live",
+                Matter.status.in_(COMPLETED_STATES),
+                completed_on >= start,
+                completed_on < end,
+            )
+        ).scalars()
+    )
 
     dismissed = _dismissed_matter_ids(session, [m.id for m in completed])
+    thresholds = _finance_thresholds(session, completed)
 
     def is_high_risk(matter: Matter) -> bool:
         if matter.risk_tier == "tier_3":
             return True
-        if matter.value_amount is not None and float(matter.value_amount) > _finance_threshold(
-            session, matter
-        ):
+        limit = thresholds.get(matter.request_type_id, DEFAULT_FINANCE_THRESHOLD)
+        if matter.value_amount is not None and float(matter.value_amount) > limit:
             return True
         return matter.id in dismissed
 
     high_risk = [m for m in completed if is_high_risk(m)]
     random_pool = [m for m in completed if m not in high_risk]
 
-    ai_rows = []
-    for row in session.execute(
-        select(AIInteraction).where(AIInteraction.entity == entity)
-    ).scalars():
-        if not _in_period(row.created_at, year, month):
-            continue
-        if row.matter_id:
-            matter = session.get(Matter, row.matter_id)
-            if matter is not None and matter.record_class != "live":
-                continue
-        ai_rows.append(row)
+    ai_rows = list(
+        session.execute(
+            select(AIInteraction)
+            .outerjoin(Matter, Matter.id == AIInteraction.matter_id)
+            .where(
+                AIInteraction.entity == entity,
+                AIInteraction.created_at >= start,
+                AIInteraction.created_at < end,
+                or_(Matter.id.is_(None), Matter.record_class == "live"),
+            )
+        ).scalars()
+    )
 
-    contracts = []
-    for row in session.execute(
-        select(Contract).where(Contract.entity == entity, Contract.record_class == "live")
-    ).scalars():
-        when = row.executed_at or row.updated_at or row.created_at
-        if _in_period(when, year, month):
-            contracts.append(row)
+    contract_on = func.coalesce(Contract.executed_at, Contract.updated_at, Contract.created_at)
+    contracts = list(
+        session.execute(
+            select(Contract).where(
+                Contract.entity == entity,
+                Contract.record_class == "live",
+                contract_on >= start,
+                contract_on < end,
+            )
+        ).scalars()
+    )
 
-    documents = []
-    for row in session.execute(select(Document).where(Document.entity == entity)).scalars():
-        if getattr(row, "record_class", "live") != "live":
-            continue
-        when = row.generated_at or row.created_at
-        if _in_period(when, year, month):
-            documents.append(row)
+    document_on = func.coalesce(Document.generated_at, Document.created_at)
+    documents = list(
+        session.execute(
+            select(Document).where(
+                Document.entity == entity,
+                Document.record_class == "live",
+                document_on >= start,
+                document_on < end,
+            )
+        ).scalars()
+    )
 
     return {
         "completed_matter": completed,
@@ -315,6 +331,8 @@ def review_sample(
     notes=None,
 ) -> QualitySample:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    if sample.reviewed:
+        raise Conflict("This sample has already been reviewed.")
     if outcome not in {"sound", "minor_issue", "material_issue"}:
         raise ValidationFailed(
             "Record the outcome.",
@@ -387,6 +405,7 @@ def review_sample(
             action=action,
             owner_id=owner.id,
             due_date=due,
+            raised_by_id=uuid.UUID(principal.user_id),
             status="open",
         )
         session.add(row)

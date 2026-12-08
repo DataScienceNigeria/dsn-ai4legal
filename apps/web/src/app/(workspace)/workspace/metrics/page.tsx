@@ -69,7 +69,8 @@ function FigureNote({
   meta,
   entry,
   fallbackPeriod = "All time",
-}: Readonly<{ what: string; meta?: ReportMeta; entry?: CatalogueEntry; fallbackPeriod?: string }>) {
+  perRow = false,
+}: Readonly<{ what: string; meta?: ReportMeta; entry?: CatalogueEntry; fallbackPeriod?: string; perRow?: boolean }>) {
   return (
     <div className="border-b px-4 py-3 text-xs text-muted-foreground">
       <p>
@@ -79,8 +80,8 @@ function FigureNote({
         Period: {periodText(meta, entry, fallbackPeriod)}
         {meta ? (
           <>
-            {" "}
-            · Based on {meta.population} records · Updated {formatDateTime(meta.generated_at)}
+            {meta.population === null ? ` · ${perRow ? "Record counts shown per row" : "Record count not measured"}` : ` · Based on ${meta.population} records`}
+            {` · Updated ${formatDateTime(meta.generated_at)}`}
             {meta.excluded ? ` · Excluded ${meta.excluded.non_live} non-live and ${meta.excluded.cancelled} cancelled` : ""}
           </>
         ) : null}
@@ -310,6 +311,11 @@ function Measure({
         ) : (
           shown
         )}
+        {row.current === null ? null : (
+          <div className="text-xs text-muted-foreground">
+            {row.meta?.population == null ? "Record count not measured" : `Based on ${row.meta.population} records`}
+          </div>
+        )}
       </div>
       <div className="text-sm">
         {row.phase_1_target === null ? (
@@ -374,7 +380,7 @@ function Improvement({ entity, catalogue }: Readonly<{ entity: string; catalogue
 
       <Card>
         <CardHeader title="Performance against baseline and target" />
-        <FigureNote what="Median times and overdue counts measured against a recorded baseline and target." meta={kpis.data?.meta} entry={catalogue["LOP-KPI-01"]} />
+        <FigureNote what="Median times and overdue counts measured against a recorded baseline and target. Each row shows the records it was measured from." meta={kpis.data?.meta} perRow entry={catalogue["LOP-KPI-01"]} />
         <RecordsModal metric={recordMetric} title={recordTitle} onClose={() => setRecordMetric(null)} />
         <div role="table" className="table-scroll">
           <div className="min-w-[68rem]">

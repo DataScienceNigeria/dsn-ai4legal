@@ -77,17 +77,8 @@ def _meta(version: str) -> drive.DriveMeta:
     )
 
 
-LATEST_EAI_DRAFT = (
-    "select d.id, d.drive_version, d.drive_url, d.drive_file_id, d.drive_modified_at, "
-    "d.drive_modified_by_name, d.drive_modified_by_email from document d "
-    "where d.entity = 'EAI' and d.document_type = 'draft' and not d.immutable "
-    "and d.matter_id is not null and d.version = (select max(o.version) from document o "
-    "where o.matter_id = d.matter_id) limit 1"
-)
-
-
 @needs_database
-def test_a_failed_pull_stores_nothing_and_quotes_a_reference(monkeypatch):
+def test_a_failed_pull_stores_nothing_and_quotes_a_reference(monkeypatch, own_eai_draft):
     from sqlalchemy import select, text
     from sqlalchemy.orm import Session
 
@@ -95,65 +86,47 @@ def test_a_failed_pull_stores_nothing_and_quotes_a_reference(monkeypatch):
     from app.db.session import owner_engine
 
     client, headers = _client_and_headers()
-    row = _first(LATEST_EAI_DRAFT)
-    if row is None:
-        pytest.skip("No latest EAI draft is seeded in this database.")
-    document_id = row[0]
-    original = dict(
-        zip(("version", "url", "file_id", "at", "by_name", "by_email"), row[1:], strict=True)
-    )
+    document_id, _ = own_eai_draft
 
-    def sign_in_page(file_id: str, meta: drive.DriveMeta) -> drive.DriveFile:
+    def sign_in_page(file_id: str, meta: drive.DriveMeta, **kw) -> drive.DriveFile:
         return drive.DriveFile(data=b"<!DOCTYPE html><html><body>Sign in</body></html>", meta=meta)
 
-    def must_not_download(file_id: str, meta: drive.DriveMeta) -> drive.DriveFile:
+    def must_not_download(file_id: str, meta: drive.DriveMeta, **kw) -> drive.DriveFile:
         raise AssertionError("An unchanged Drive revision must not be downloaded.")
 
-    try:
-        saved = client.put(
-            f"/api/v1/documents/{document_id}/drive-link",
-            json={"url": f"https://docs.google.com/document/d/{FILE_ID}/edit"},
-            headers=headers,
+    saved = client.put(
+        f"/api/v1/documents/{document_id}/drive-link",
+        json={"url": f"https://docs.google.com/document/d/{FILE_ID}/edit"},
+        headers=headers,
+    )
+    assert saved.status_code == 200
+
+    monkeypatch.setattr(drive, "metadata", lambda file_id, **kw: _meta("7"))
+    monkeypatch.setattr(drive, "download", sign_in_page)
+    pulled = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
+    assert pulled.status_code == 422
+    assert "Reference: " in pulled.json()["message"]
+
+    with owner_engine.begin() as connection:
+        connection.execute(
+            text("update document set drive_version = '7' where id = :id"),
+            {"id": document_id},
         )
-        assert saved.status_code == 200
+    monkeypatch.setattr(drive, "download", must_not_download)
+    unchanged = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
+    assert unchanged.status_code == 200
+    assert unchanged.json()["id"] == str(document_id)
+    assert unchanged.json()["drive_modified_by_email"] == "ngozi.eze@dsn.example"
 
-        monkeypatch.setattr(drive, "metadata", lambda file_id: _meta("7"))
-        monkeypatch.setattr(drive, "download", sign_in_page)
-        pulled = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
-        assert pulled.status_code == 422
-        assert "Reference: " in pulled.json()["message"]
-
-        with owner_engine.begin() as connection:
-            connection.execute(
-                text("update document set drive_version = '7' where id = :id"),
-                {"id": document_id},
-            )
-        monkeypatch.setattr(drive, "download", must_not_download)
-        unchanged = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
-        assert unchanged.status_code == 200
-        assert unchanged.json()["id"] == str(document_id)
-        assert unchanged.json()["drive_modified_by_email"] == "ngozi.eze@dsn.example"
-
-        with Session(owner_engine) as session:
-            newer = session.execute(
-                select(Document.id).where(Document.supersedes_id == document_id)
-            ).all()
-        assert not newer
-    finally:
-        with owner_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "update document set drive_version = :version, drive_url = :url, "
-                    "drive_file_id = :file_id, drive_modified_at = :at, "
-                    "drive_modified_by_name = :by_name, drive_modified_by_email = :by_email "
-                    "where id = :id"
-                ),
-                {**original, "id": document_id},
-            )
+    with Session(owner_engine) as session:
+        newer = session.execute(
+            select(Document.id).where(Document.supersedes_id == document_id)
+        ).all()
+    assert not newer
 
 
 @needs_database
-def test_signed_and_superseded_copies_refuse_a_pull_and_source_saves_are_closed():
+def test_signed_and_superseded_copies_refuse_a_pull_and_source_saves_are_closed(own_eai_draft):
     from sqlalchemy.orm import Session
 
     from app.db.models.document import Document
@@ -164,8 +137,8 @@ def test_signed_and_superseded_copies_refuse_a_pull_and_source_saves_are_closed(
         "select id from document where entity = 'EAI' and immutable "
         "and document_type = 'executed' limit 1"
     )
-    draft = _first(LATEST_EAI_DRAFT)
-    if signed is None or draft is None:
+    draft = own_eai_draft
+    if signed is None:
         pytest.skip("No signed copy or open draft is seeded for EAI in this database.")
 
     refused = client.post(f"/api/v1/documents/{signed[0]}/drive-pull", headers=headers)

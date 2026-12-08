@@ -111,6 +111,7 @@ def _finding_out(row: QualityFinding) -> dict:
         "description": row.description,
         "action": row.action,
         "owner_id": str(row.owner_id),
+        "raised_by_id": str(row.raised_by_id) if row.raised_by_id else None,
         "due_date": row.due_date.isoformat(),
         "status": row.status,
         "action_done_by_id": str(row.action_done_by_id) if row.action_done_by_id else None,
@@ -444,11 +445,10 @@ def verify_finding(
 ) -> dict:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     row = _finding_in_entity(db, finding_id, entity)
-    sample = db.get(QualitySample, row.sample_id)
     if str(row.owner_id) == principal.user_id:
         raise Forbidden("The finding owner cannot verify this finding.")
-    if sample and sample.reviewer_id and str(sample.reviewer_id) == principal.user_id:
-        raise Forbidden("The reviewer cannot verify this finding.")
+    if row.raised_by_id is not None and str(row.raised_by_id) == principal.user_id:
+        raise Forbidden("The reviewer who raised this finding cannot verify it.")
     reason = payload.reason.strip()
     if len(reason) < 3:
         raise ValidationFailed("Give a reason.", {"reason": "Write at least 3 characters."})

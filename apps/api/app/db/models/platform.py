@@ -18,6 +18,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Sequence,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -75,6 +76,7 @@ class AuditEvent(UUIDPrimaryKey, Base):
     related_type: Mapped[str | None] = mapped_column(String(32))
     related_id: Mapped[str | None] = mapped_column(String(64))
     matter_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), index=True)
+    digest_version: Mapped[int | None] = mapped_column(SmallInteger)
 
 class OutboxEvent(UUIDPrimaryKey, Timestamped, Base):
     """A durable outbox. Nothing that matters is delivered best-effort."""

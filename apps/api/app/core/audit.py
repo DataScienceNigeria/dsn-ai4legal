@@ -81,6 +81,51 @@ def compute_digest(
     return hashlib.sha256(material.encode()).hexdigest()
 
 
+DIGEST_VERSION = 3
+
+
+def compute_digest_v3(
+    *,
+    sequence: int,
+    occurred_at: datetime,
+    actor_label: str,
+    object_type: str,
+    object_id: str | None,
+    action: str,
+    result: str,
+    previous_digest: str | None,
+    actor_role: str | None,
+    reason: str | None,
+    related_type: str | None,
+    related_id: str | None,
+    matter_id: str | None,
+) -> str:
+    """Version 3 also binds who acted in what role, why, and on which matter.
+
+    Rows written before it carry no digest_version and still verify under the
+    formula in force when they were written.
+    """
+    material = _canonical(
+        {
+            "v": DIGEST_VERSION,
+            "seq": sequence,
+            "at": occurred_at.isoformat(),
+            "actor": actor_label,
+            "object_type": object_type,
+            "object_id": object_id,
+            "action": action,
+            "result": result,
+            "previous": previous_digest,
+            "actor_role": actor_role,
+            "reason": reason,
+            "related_type": related_type,
+            "related_id": related_id,
+            "matter_id": matter_id,
+        }
+    )
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
 def legacy_digest(
     *,
     occurred_at: datetime,
@@ -252,6 +297,14 @@ def record(
         text("SELECT nextval('audit_event_sequence')")
     ).scalar_one()
 
+    actor_role_value = (
+        str(actor_role or (highest_role(principal) if principal is not None else "") or "")[:32]
+        or None
+    )
+    reason_value = reason.strip() if isinstance(reason, str) else reason
+    related_id_value = str(related_id)[:OBJECT_ID_LENGTH] if related_id is not None else None
+    matter_uuid = uuid.UUID(str(matter_id)) if matter_id else None
+    object_id_value = str(object_id) if object_id is not None else None
     event = AuditEvent(
         sequence=sequence,
         occurred_at=occurred_at,
@@ -259,7 +312,7 @@ def record(
         actor_label=actor_label,
         entity=entity,
         object_type=object_type,
-        object_id=str(object_id) if object_id is not None else None,
+        object_id=object_id_value,
         action=action,
         before_state=_jsonable(before_state),
         after_state=_jsonable(after_state),
@@ -267,24 +320,27 @@ def record(
         session_id=session_id,
         result=result,
         detail=detail,
-        actor_role=str(
-            actor_role or (highest_role(principal) if principal is not None else "") or ""
-        )[:32]
-        or None,
-        reason=reason.strip() if isinstance(reason, str) else reason,
+        actor_role=actor_role_value,
+        reason=reason_value,
         related_type=related_type,
-        related_id=str(related_id)[:OBJECT_ID_LENGTH] if related_id is not None else None,
-        matter_id=uuid.UUID(str(matter_id)) if matter_id else None,
+        related_id=related_id_value,
+        matter_id=matter_uuid,
         previous_digest=previous,
-        digest=compute_digest(
+        digest_version=DIGEST_VERSION,
+        digest=compute_digest_v3(
             sequence=sequence,
             occurred_at=occurred_at,
             actor_label=actor_label,
             object_type=object_type,
-            object_id=str(object_id) if object_id is not None else None,
+            object_id=object_id_value,
             action=action,
             result=result,
             previous_digest=previous,
+            actor_role=actor_role_value,
+            reason=reason_value,
+            related_type=related_type,
+            related_id=related_id_value,
+            matter_id=str(matter_uuid) if matter_uuid else None,
         ),
     )
     session.add(event)
@@ -318,8 +374,23 @@ def verify_chain(session: Session, limit: int = 1000) -> list[str]:
         # was written. Accepting only the current one would report every event
         # from before the fix as tampered with, which is false and would bury
         # the ones that genuinely forked.
-        expected = compute_digest(sequence=row.sequence, **shared)
-        if row.digest not in {expected, legacy_digest(**shared)}:
+        accepted = {
+            compute_digest_v3(
+                sequence=row.sequence,
+                actor_role=row.actor_role,
+                reason=row.reason,
+                related_type=row.related_type,
+                related_id=row.related_id,
+                matter_id=str(row.matter_id) if row.matter_id else None,
+                **shared,
+            )
+        }
+        if row.digest_version != DIGEST_VERSION:
+            accepted |= {
+                compute_digest(sequence=row.sequence, **shared),
+                legacy_digest(**shared),
+            }
+        if row.digest not in accepted:
             problems.append(f"{row.id} does not reconcile with the chain.")
         previous = row.digest
     return problems

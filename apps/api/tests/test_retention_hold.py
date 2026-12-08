@@ -4,12 +4,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 
 from app.api.v1.admin import request_deletion
-from app.api.v1.exports import download_export
+from app.api.v1.exports import download_export, export_download_link
 from app.api.v1.retention import DisposalDecision, HoldCreate, decide_disposal, place_hold
 from app.core.errors import NotFound, Refused
 from app.core.security import Principal
+from app.db.models.contract import Contract
 from app.db.models.document import Document
 from app.db.models.matter import Matter
 from app.db.models.platform import ExportRequest
@@ -60,8 +62,46 @@ def test_a_matter_hold_blocks_a_deletion_request_and_a_disposal():
         )
         session.add(document)
         session.flush()
+        contract = Contract(
+            reference=f"TEST-{uuid.uuid4().hex[:8]}",
+            entity="DSN",
+            agreement_type="service_agreement",
+            matter_id=matter.id,
+            record_class="test",
+        )
+        session.add(contract)
+        session.flush()
+        own = Document(
+            matter_id=matter.id,
+            contract_id=contract.id,
+            entity="DSN",
+            name="TEST-RETENTION contract document",
+            content_hash="d" * 64,
+            storage_key="test/retention/contract.pdf",
+            record_class="test",
+        )
+        document.storage_key = "test/retention/matter.pdf"
+        session.add(own)
+        session.flush()
+        assert retention.disposal_file_keys(session, "contract", contract.id) == [
+            "test/retention/contract.pdf"
+        ]
 
         counsel = _principal(["counsel"], ["DSN"])
+        place_hold(
+            HoldCreate(
+                object_type="contract",
+                object_id=contract.id,
+                reason="Hold for the retention test contract dispute.",
+            ),
+            session,
+            counsel,
+            "DSN",
+        )
+        assert retention.is_on_hold(session, "matter", matter.id)
+        assert retention.disposal_file_keys(session, "matter", matter.id) == [
+            "test/retention/matter.pdf"
+        ]
         place_hold(
             HoldCreate(
                 object_type="matter",
@@ -146,6 +186,50 @@ def test_a_signed_export_link_is_refused_for_another_user_and_after_expiry():
         )
         with pytest.raises(NotFound):
             download_export(token, session, other)
+
+        users = dict(
+            session.execute(
+                text(
+                    "select work_email, id from app_user where work_email in "
+                    "('chidi.nwosu@dsn.example', 'emeka.obi@dsn.example')"
+                )
+            ).all()
+        )
+        if len(users) < 2:
+            pytest.skip("The demo accounts are not seeded in this database.")
+        requester = _principal(["counsel"], ["DSN"], users["chidi.nwosu@dsn.example"])
+        admin = _principal(["admin"], ["DSN"], users["emeka.obi@dsn.example"])
+        record.requested_by_id = users["chidi.nwosu@dsn.example"]
+        session.flush()
+        assert export_download_link(export_id, session, requester)["export_id"] == str(export_id)
+        with pytest.raises(NotFound):
+            export_download_link(export_id, session, admin)
+
+        bulk = ExportRequest(
+            id=uuid.uuid4(),
+            entity="DSN",
+            record_class="matter",
+            scope={"bulk": True, "matter_ids": []},
+            reason="TEST-RETENTION bulk rebuild window",
+            data_classes=["internal"],
+            requested_by_id=users["chidi.nwosu@dsn.example"],
+            status="completed",
+            decided_at=now,
+            file_key="exports/DSN/test-bulk.zip",
+            expires_at=now - timedelta(minutes=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(bulk)
+        session.flush()
+        with pytest.raises(NotFound):
+            export_download_link(bulk.id, session, requester)
+        bulk.status = "approved"
+        bulk.file_key = None
+        bulk.decided_at = now - timedelta(hours=25)
+        session.flush()
+        with pytest.raises(NotFound):
+            export_download_link(bulk.id, session, requester)
     finally:
         session.rollback()
         session.close()

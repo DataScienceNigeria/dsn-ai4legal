@@ -8,7 +8,7 @@ from datetime import date as DateType
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.core import access, audit
@@ -932,10 +932,21 @@ def update_matter(
 
 
 class CompletionDateRequest(BaseModel):
-    date: DateType | None = None
-    agreed_completion_date: DateType | None = None
-    new_date: DateType | None = None
-    reason: str = Field(default="", max_length=2000)
+    date: DateType | str | None = None
+    agreed_completion_date: DateType | str | None = None
+    new_date: DateType | str | None = None
+    reason: str = ""
+
+
+def _completion_date_value(raw: DateType | str | None) -> DateType | None:
+    if raw is None or isinstance(raw, DateType):
+        return raw
+    text = raw.strip()
+    if text == "":
+        return None
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        raise ValueError(text)
+    return DateType.fromisoformat(text)
 
 
 def _completion_changes(db, matter: Matter) -> list[dict]:
@@ -979,23 +990,24 @@ def set_completion_date(
         raise NotFound(MATTER_NOT_FOUND)
     access.ensure_matter(db, principal, matter, MATTER_NOT_FOUND)
 
+    errors: dict[str, str] = {}
     reason = (payload.reason or "").strip()
     if len(reason) < 10 or len(reason) > 2000:
-        raise ValidationFailed(
-            "Give a reason for this date.",
-            {"reason": "Write between 10 and 2000 characters explaining this date."},
-        )
+        errors["reason"] = "Write between 10 and 2000 characters explaining this date."
     fields_set = payload.model_fields_set
     new_date: DateType | None = None
-    for field in ("date", "agreed_completion_date", "new_date"):
-        if field in fields_set:
-            new_date = getattr(payload, field)
-            break
+    chosen = next(
+        (f for f in ("date", "agreed_completion_date", "new_date") if f in fields_set), None
+    )
+    if chosen is None:
+        errors["date"] = "Choose a date, or clear it by sending null."
     else:
-        raise ValidationFailed(
-            "Give the agreed completion date.",
-            {"date": "Choose a date, or clear it by sending null."},
-        )
+        try:
+            new_date = _completion_date_value(getattr(payload, chosen))
+        except ValueError:
+            errors["date"] = "Choose a real calendar date in the form YYYY-MM-DD."
+    if errors:
+        raise ValidationFailed("Check the completion date and reason.", errors)
 
     request_date = matter.created_at.date() if matter.created_at else None
     if matter.request_id:

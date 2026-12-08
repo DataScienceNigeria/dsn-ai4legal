@@ -21,6 +21,7 @@ import math
 import re
 
 from app.core.config import settings
+from app.core.errors import Refused
 from app.db.models.platform import EMBEDDING_DIM
 
 logger = logging.getLogger(__name__)
@@ -60,8 +61,21 @@ def _fit(vector: list[float]) -> list[float]:
     return [v / norm for v in trimmed]
 
 
+def _ensure_hosted_active() -> None:
+    from app.db.session import owner_session
+    from app.services.connectors import ensure_active
+
+    with owner_session() as session:
+        ensure_active(session, "ai_hosted")
+
+
 def openai(texts: list[str]) -> list[list[float]]:
-    """A hosted embedding model, batched in one call."""
+    """A hosted embedding model, batched in one call.
+
+    Refused when the hosted AI connector is switched off, so no text leaves
+    the platform once an administrator has stopped that egress.
+    """
+    _ensure_hosted_active()
     from openai import OpenAI
 
     client = OpenAI(
@@ -100,6 +114,12 @@ def embed(texts: list[str]) -> list[list[float]]:
 
     try:
         return openai(texts)
+    except Refused:
+        logger.warning(
+            "The hosted AI connector is switched off. The deterministic projection "
+            "was used, so these vectors are in a different space until reindexed."
+        )
+        return deterministic(texts)
     except Exception:
         logger.exception(
             "The embedding provider failed. The deterministic projection was used "

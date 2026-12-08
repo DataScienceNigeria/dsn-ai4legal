@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core import access, audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
@@ -105,6 +106,7 @@ def place_hold(payload: HoldCreate, db: Db, principal: CurrentUser, entity: Work
             raise NotFound("That counterparty was not found.")
     existing = db.execute(
         select(LegalHold).where(
+            LegalHold.entity == object_entity,
             LegalHold.object_type == object_type,
             LegalHold.object_id == payload.object_id,
             LegalHold.released_at.is_(None),
@@ -124,8 +126,11 @@ def place_hold(payload: HoldCreate, db: Db, principal: CurrentUser, entity: Work
         created_at=now,
         updated_at=now,
     )
-    db.add(row)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(row)
+    except IntegrityError:
+        raise Conflict("That record is already under a legal hold.") from None
     audit.record(
         db,
         action="legal_hold_placed",
@@ -261,7 +266,12 @@ class DisposalDecision(BaseModel):
 
 
 def _disposal_row(db, principal, disposal_id: uuid.UUID) -> DisposalItem:
-    row = db.get(DisposalItem, disposal_id)
+    row = db.execute(
+        select(DisposalItem)
+        .where(DisposalItem.id == disposal_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if row is None or not principal.in_entity(row.entity):
         raise NotFound("That disposal item was not found.")
     return row
@@ -317,7 +327,7 @@ def dispose_item(disposal_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict
         raise Refused("This record is under a legal hold and cannot be deleted.")
     principal.require_step_up("dispose of a record")
     file_keys = retention_service.disposal_file_keys(db, row.object_type, row.object_id)
-    files_deleted = retention_service.delete_stored_files(file_keys)
+    files_deleted = retention_service.file_deletion_enabled() and bool(file_keys)
     now = datetime.now(UTC)
     reference = _display_reference(db, row.object_type, row.object_id)
     row.status = "disposed"
@@ -343,4 +353,8 @@ def dispose_item(disposal_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict
         after_state={"status": "disposed", "evidence": row.evidence},
     )
     db.flush()
-    return _disposal_out(db, row)
+    out = _disposal_out(db, row)
+    db.commit()
+    if files_deleted:
+        retention_service.delete_stored_files(file_keys)
+    return out

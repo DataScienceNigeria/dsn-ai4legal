@@ -40,6 +40,8 @@ const ORDERS = [
 
 type Order = (typeof ORDERS)[number]["id"];
 
+const PAGE_SIZE = 20;
+
 function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
   const when = (value: string | null) => (value ? new Date(value).getTime() : 0);
 
@@ -69,8 +71,17 @@ export default function MyRequests() {
   const router = useRouter();
   const { data, loading, error } = useApi<RequestStatus[]>("/requests/mine");
   const [order, setOrder] = React.useState<Order>("waiting");
+  const [shown, setShown] = React.useState(PAGE_SIZE);
 
-  const rows = React.useMemo(() => sortRequests(data ?? [], order), [data, order]);
+  const sorted = React.useMemo(() => sortRequests(data ?? [], order), [data, order]);
+  const rows = sorted.slice(0, shown);
+
+  React.useEffect(() => {
+    const anchor = globalThis.location?.hash.replace("#request-", "");
+    if (!anchor) return;
+    const position = sorted.findIndex((request) => String(request.id) === anchor);
+    if (position >= shown) setShown(position + 1);
+  }, [sorted, shown]);
   const waiting = (data ?? []).filter(
     (request) => request.awaiting_confirmation || request.editable,
   ).length;
@@ -90,7 +101,10 @@ export default function MyRequests() {
               <Chips
                 options={[...ORDERS]}
                 active={order}
-                onChange={(id) => setOrder(id as Order)}
+                onChange={(id) => {
+                  setOrder(id as Order);
+                  setShown(PAGE_SIZE);
+                }}
                 label="Order"
               />
             ) : null}
@@ -170,6 +184,14 @@ export default function MyRequests() {
               </CardBody>
             </Card>
           ))}
+          {sorted.length > rows.length ? (
+            <div className="flex flex-col items-center gap-2 pt-2 text-sm text-muted-foreground">
+              <span>
+                Showing {rows.length} of {sorted.length} requests
+              </span>
+              <Button onClick={() => setShown((count) => count + PAGE_SIZE)}>Show more</Button>
+            </div>
+          ) : null}
         </div>
       )}
 

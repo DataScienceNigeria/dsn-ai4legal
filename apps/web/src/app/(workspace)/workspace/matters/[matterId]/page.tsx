@@ -47,7 +47,7 @@ import {
   Timeline,
   type TimelineStep,
 } from "@/components/ui";
-import { api, query, view } from "@/lib/api";
+import { ApiError, api, query, view } from "@/lib/api";
 import { useAction, useApi, useRouteParams } from "@/lib/hooks";
 import type {
   AiInteraction,
@@ -726,33 +726,40 @@ function AgreedCompletionDate({
   const save = useAction(async () => {
     const trimmed = reason.trim();
     const nextErrors: { date?: string; reason?: string } = {};
-    if (trimmed.length < 10 || trimmed.length > 2000) {
-      nextErrors.reason = "Write between 10 and 2000 characters explaining this date.";
-    }
     if (value && createdAt && value < createdAt.slice(0, 10)) {
       nextErrors.date = "Choose the request date or a later date.";
     }
+    if (trimmed.length < 10 || trimmed.length > 2000) {
+      nextErrors.reason = "Write between 10 and 2000 characters explaining this date.";
+    }
     setErrors(nextErrors);
-    if (nextErrors.date) {
-      document.getElementById("agreed-completion-date")?.focus();
+    if (nextErrors.date || nextErrors.reason) {
+      const first = nextErrors.date ? "agreed-completion-date" : "agreed-completion-reason";
+      document.getElementById(first)?.focus();
       return;
     }
-    if (nextErrors.reason) {
-      document.getElementById("agreed-completion-reason")?.focus();
-      return;
+    try {
+      await api(`/matters/${matterId}/completion-date`, {
+        method: "POST",
+        body: { date: value || null, reason: trimmed },
+      });
+    } catch (exception) {
+      const server = exception instanceof ApiError ? exception.fieldErrors : {};
+      const fromServer = { date: server.date, reason: server.reason };
+      if (fromServer.date || fromServer.reason) {
+        setErrors(fromServer);
+        const first = fromServer.date ? "agreed-completion-date" : "agreed-completion-reason";
+        document.getElementById(first)?.focus();
+      }
+      throw exception;
     }
-    await api(`/matters/${matterId}/completion-date`, {
-      method: "POST",
-      body: { date: value || null, reason: trimmed },
-    });
     setReason("");
     onChanged();
     history.reload();
   });
 
-  const reasonOk = reason.trim().length >= 10 && reason.trim().length <= 2000;
-  const dateOk = !value || !createdAt || value >= createdAt.slice(0, 10);
-  const canSave = reasonOk && dateOk && !save.busy;
+  const serverFields = save.error?.fieldErrors ?? {};
+  const hasFieldError = Boolean(serverFields.date || serverFields.reason);
 
   return (
     <div className="border-t pt-3">
@@ -765,23 +772,40 @@ function AgreedCompletionDate({
       {canAct ? (
         <div className="mt-3 space-y-3">
           <Field label="Date" error={errors.date} hint="Leave empty to clear the agreed date.">
-            <Input id="agreed-completion-date" type="date" value={value} onChange={(e) => setValue(e.target.value)} />
+            <Input
+              id="agreed-completion-date"
+              type="date"
+              value={value}
+              aria-invalid={Boolean(errors.date)}
+              onChange={(e) => {
+                setValue(e.target.value);
+                if (errors.date) setErrors((prev) => ({ ...prev, date: undefined }));
+              }}
+            />
           </Field>
-          <Field label="Reason" required error={errors.reason} hint="The requester is told the new date. This reason is recorded.">
-            <Textarea id="agreed-completion-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Field
+            label="Reason"
+            required
+            error={errors.reason}
+            hint="Between 10 and 2000 characters. The requester is told the new date. This reason is recorded."
+          >
+            <Textarea
+              id="agreed-completion-reason"
+              value={reason}
+              aria-invalid={Boolean(errors.reason)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (errors.reason) setErrors((prev) => ({ ...prev, reason: undefined }));
+              }}
+            />
           </Field>
-          {save.error ? (
-            <Refusal title="That date was not recorded" reason={save.error.message} reasons={Object.values(save.error.fieldErrors ?? {})} />
-          ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" disabled={!canSave} loading={save.busy} onClick={() => void save.run()}>
+            <Button variant="primary" size="sm" loading={save.busy} onClick={() => void save.run()}>
               Change date
             </Button>
-            {!canSave && !save.busy ? (
-              <span className="text-xs text-muted-foreground">
-                {!reasonOk
-                  ? "Write a reason of at least 10 characters to enable this."
-                  : "Choose the request date or a later date to enable this."}
+            {save.error && !hasFieldError ? (
+              <span role="alert" className="text-xs text-destructive">
+                That date was not recorded. {save.error.message}
               </span>
             ) : null}
           </div>
@@ -896,14 +920,16 @@ export default function MatterDetail() {
         title={
           <span className="inline-flex flex-wrap items-center gap-1.5">
             {data.title}
-            <Rename
-              inline
-              path={`/matters/${matterId}`}
-              field="title"
-              label="matter"
-              current={data.title}
-              onDone={reloadAll}
-            />
+            {technicalOnly ? null : (
+              <Rename
+                inline
+                path={`/matters/${matterId}`}
+                field="title"
+                label="matter"
+                current={data.title}
+                onDone={reloadAll}
+              />
+            )}
           </span>
         }
         subtitle={
@@ -1034,7 +1060,7 @@ export default function MatterDetail() {
             <CardHeader
               title="This matter"
               subtitle="What the record holds, and what a document is assembled from"
-              actions={<LinkCounterparty matter={data} onDone={reloadAll} />}
+              actions={technicalOnly ? null : <LinkCounterparty matter={data} onDone={reloadAll} />}
             />
             <CardBody className="space-y-4">
               <KeyValue

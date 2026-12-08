@@ -416,7 +416,7 @@ function Boundary() {
                     />
                   </div>
                   <div>
-                    {(row as unknown as { file_key?: string | null }).file_key ? (
+                    {(row as unknown as { can_download?: boolean }).can_download ? (
                       <div className="space-y-1">
                         <Button
                           size="sm"
@@ -435,7 +435,9 @@ function Boundary() {
                         </div>
                       </div>
                     ) : (
-                      <span className="text-xs text-muted-foreground">Not built</span>
+                      <span className="text-xs text-muted-foreground">
+                        Not available. Only the requester can download, within the approval window.
+                      </span>
                     )}
                   </div>
                 </Row>

@@ -696,15 +696,11 @@ def _apply_merge(db, source: Counterparty, target: Counterparty, principal, reas
         former.append(source.legal_name)
     target.former_names = former
     source.merged_into_id = target.id
-
-    for matter in db.execute(
-        select(Matter).where(Matter.counterparty_id == source.id)
-    ).scalars():
-        matter.counterparty_id = target.id
-    for contract in db.execute(
-        select(Contract).where(Contract.counterparty_id == source.id)
-    ).scalars():
-        contract.counterparty_id = target.id
+    db.flush()
+    moved = db.execute(
+        select(func.dsnlai_reassign_counterparty(source.id, target.id))
+    ).scalar_one()
+    db.expire_all()
 
     audit.record(
         db,
@@ -713,7 +709,7 @@ def _apply_merge(db, source: Counterparty, target: Counterparty, principal, reas
         object_id=source.reference,
         actor_id=principal.user_id,
         actor_label=principal.name,
-        after_state={"into": target.reference, "reason": reason},
+        after_state={"into": target.reference, "reason": reason, "records_moved": moved},
     )
 
 
@@ -835,6 +831,15 @@ class MergeDecision(BaseModel):
     reason: str
 
 
+def _locked(db, model, row_id):
+    return db.execute(
+        select(model)
+        .where(model.id == row_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+
+
 @router.post("/counterparty-merges/{merge_id}/decision")
 def decide_merge(
     merge_id: uuid.UUID,
@@ -861,10 +866,30 @@ def decide_merge(
         raise Conflict("A different Legal person must approve this merge.")
     principal.require_step_up("approve a counterparty merge")
 
-    source = db.get(Counterparty, row.source_id)
-    target = db.get(Counterparty, row.target_id)
+    row = _locked(db, CounterpartyMergeRequest, merge_id)
+    if row is None:
+        raise NotFound("That merge request was not found.")
+    if row.status != "pending":
+        raise Conflict(f"That merge request is already {row.status}.")
+    first, second = sorted([row.source_id, row.target_id], key=str)
+    locked = {first: _locked(db, Counterparty, first), second: _locked(db, Counterparty, second)}
+    source = locked[row.source_id]
+    target = locked[row.target_id]
     if source is None or target is None:
         raise NotFound(COUNTERPARTY_NOT_FOUND)
+    if decision == "approved":
+        if source.merged_into_id is not None or target.merged_into_id is not None:
+            raise Conflict("One of these counterparties has already been merged.")
+        target_pending = db.execute(
+            select(CounterpartyMergeRequest.id).where(
+                CounterpartyMergeRequest.source_id == target.id,
+                CounterpartyMergeRequest.status == "pending",
+            )
+        ).first()
+        if target_pending is not None:
+            raise Conflict(
+                "The surviving counterparty has its own merge waiting. Decide that one first."
+            )
     before_status = row.status
     if decision == "approved":
         _apply_merge(db, source, target, principal, reason)

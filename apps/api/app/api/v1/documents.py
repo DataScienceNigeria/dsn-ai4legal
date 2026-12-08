@@ -1092,11 +1092,13 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
         )
 
     with _drive_failure_reference(document, "pull"):
-        meta = drive.metadata(document.drive_file_id)
+        meta = drive.metadata(document.drive_file_id, session=db, entity=document.entity)
         if meta.version and meta.version == document.drive_version:
             _record_unchanged_pull(db, document, principal, meta, trigger)
             return document
-        pulled = drive.download(document.drive_file_id, meta)
+        pulled = drive.download(
+            document.drive_file_id, meta, session=db, entity=document.entity
+        )
         digest = storage.validate_upload(document.name, DOCX_MEDIA_TYPE, pulled.data)
         if digest == document.content_hash:
             _record_unchanged_pull(db, document, principal, meta, trigger)
@@ -1259,7 +1261,7 @@ def drive_status(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Driv
     if not document.drive_file_id:
         raise NotFound("This document has no Drive link.")
     with _drive_failure_reference(document, "status check"):
-        meta = drive.metadata(document.drive_file_id)
+        meta = drive.metadata(document.drive_file_id, session=db, entity=document.entity)
     in_drive = _revision_number(meta.version)
     frozen = _revision_number(document.drive_version)
     if in_drive is not None and frozen is not None:

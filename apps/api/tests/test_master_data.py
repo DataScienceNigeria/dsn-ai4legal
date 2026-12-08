@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.api.v1.counterparties import MergeDecision, decide_merge, merge, update_counterparty
 from app.core.errors import Conflict
@@ -76,6 +76,25 @@ def test_merge_needs_a_second_person_and_repoints_matters():
             )
         ).scalar_one()
         target_id = target.id
+        third = _counterparty(session, "TEST-MASTER Third Limited")
+        merge(
+            target.id,
+            MergeRequest(target_id=third.id, reason="Chain check for the merge review."),
+            session,
+            proposer,
+        )
+        with pytest.raises(Conflict):
+            decide_merge(
+                request_row.id,
+                MergeDecision(decision="approved", reason="Confirmed same company."),
+                session,
+                _principal(["counsel"], ["DSN"]),
+            )
+        session.execute(
+            delete(CounterpartyMergeRequest).where(
+                CounterpartyMergeRequest.source_id == target.id
+            )
+        )
 
         with pytest.raises(Conflict):
             decide_merge(

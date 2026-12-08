@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.api.v1.quality import NoteRequest, ReasonRequest, action_done, verify_finding
-from app.core.errors import Forbidden
+from app.core.errors import Conflict, Forbidden
 from app.core.security import Principal
 from app.db.models.matter import Matter
 from app.db.models.organisation import User, UserEntity
@@ -170,6 +170,13 @@ def test_material_finding_needs_independent_verification():
             select(QualityFinding).where(QualityFinding.sample_id == sample.id)
         ).scalar_one()
         assert finding.status == "open"
+        assert finding.raised_by_id == reviewer.id
+
+        with pytest.raises(Conflict):
+            quality_service.review_sample(
+                session, _principal(verifier), sample, outcome="sound", findings=[]
+            )
+        assert sample.reviewer_id == reviewer.id
 
         with pytest.raises(Forbidden):
             verify_finding(

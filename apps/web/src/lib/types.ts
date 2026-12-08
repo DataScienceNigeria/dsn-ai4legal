@@ -981,6 +981,7 @@ export type KpiRow = {
   phase_3_target: number | null;
   direction: string;
   on_track: boolean | null;
+  meta?: { population: number | null; sample_size: number | null };
 };
 
 export type WeeklyUpdate = {
@@ -1033,7 +1034,7 @@ export type ReportMeta = {
   entity: string;
   period_start: string | null;
   period_end: string | null;
-  population: number;
+  population: number | null;
   excluded: { non_live: number; cancelled: number };
   generated_at: string;
   sample_size: number | null;

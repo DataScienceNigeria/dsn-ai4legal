@@ -105,39 +105,51 @@ function redirectToSignIn(hadSession: boolean): void {
   here.assign(hadSession ? "/sign-in?expired=1" : "/sign-in");
 }
 
+const SERVER_FAULT =
+  "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.";
+
+const REQUEST_REFUSED =
+  "The platform could not accept that request. Check what you entered and try again.";
+
+type FrameworkIssue = { loc?: unknown[]; msg?: string };
+
+function fieldErrorsFrom(issues: FrameworkIssue[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const issue of issues) {
+    const path = (issue.loc ?? []).filter((part, index) => !(index === 0 && (part === "body" || part === "query" || part === "path")));
+    const key = path.map(String).join(".") || "form";
+    if (!errors[key]) errors[key] = issue.msg ?? "This value is not valid.";
+  }
+  return errors;
+}
+
 /* The platform's own refusal shape where there is one, FastAPI's `detail`
-   where a framework-level error got there first, and the status on its own
-   when the body is not JSON at all. */
+   where a framework-level error got there first (a string, or a list of
+   validation issues), and the status on its own when the body is not JSON.
+   Only a 5xx is described as the platform's fault. */
 async function readProblem(response: Response): Promise<ProblemDetail> {
+  const fallback: ProblemDetail =
+    response.status >= 500
+      ? { code: "unexpected", message: SERVER_FAULT }
+      : { code: "error", message: REQUEST_REFUSED };
   try {
     const parsed = await response.json();
     if (parsed && typeof parsed === "object" && "code" in parsed) return parsed as ProblemDetail;
-    if (parsed?.detail) {
-      const detail = String(parsed.detail);
-      if (response.status >= 500 || detail === "Internal Server Error") {
-        return {
-          code: "unexpected",
-          message:
-            "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
-        };
-      }
-      return { code: "error", message: detail };
+    if (response.status >= 500) return fallback;
+    if (Array.isArray(parsed?.detail)) {
+      return {
+        code: "validation_failed",
+        message: "Some fields need attention.",
+        field_errors: fieldErrorsFrom(parsed.detail as FrameworkIssue[]),
+      };
+    }
+    if (typeof parsed?.detail === "string" && parsed.detail) {
+      return { code: "error", message: parsed.detail };
     }
   } catch {
     // The response carried no JSON body.
   }
-  if (response.status >= 500) {
-    return {
-      code: "unexpected",
-      message:
-        "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
-    };
-  }
-  return {
-    code: "unexpected",
-    message:
-      "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
-  };
+  return fallback;
 }
 
 const NETWORK_MESSAGE =

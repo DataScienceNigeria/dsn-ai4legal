@@ -1110,6 +1110,14 @@ def post_blocks(db: Session, document: Document, act: str) -> list[str]:
     return agent_blocks(review, findings, False, act)
 
 
+def refuse_unaccepted_ai_draft(document: Document, act: str) -> None:
+    if document.ai_proposed:
+        raise Refused(
+            f"You cannot {act} on an AI draft until a lawyer accepts it.",
+            ["Accept or reject the AI draft first."],
+        )
+
+
 def refuse_unreviewed(db: Session, document: Document, act: str) -> None:
     revision = document.document_type == DocumentType.DSN_REVISION.value
     if not document.template_version_ref and not revision:

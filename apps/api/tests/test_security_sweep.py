@@ -211,3 +211,56 @@ def test_a_counterparty_edit_by_single_entity_counsel_flags_the_other_entity_dra
     finally:
         session.rollback()
         session.close()
+
+
+def test_an_administrator_takes_no_legal_decision_and_a_delegation_needs_a_near_end_date():
+    from datetime import timedelta
+
+    from app.api.v1.admin import delegation_errors
+    from app.core.portal import admin_route_allowed, technical_only
+    from app.db.models.organisation import User, UserEntity
+
+    admin = _principal(["admin"], ["DSN", "EAI"])
+    assert technical_only(admin)
+    assert not technical_only(_principal(["admin", "head_of_legal"], ["DSN"]))
+    for method, path in (
+        ("POST", "/approvals/{approval_id}/decision"),
+        ("POST", "/contracts/{contract_id}/verify"),
+        ("POST", "/emergency-access"),
+        ("PATCH", "/records/{kind}/{record_id}/record-class"),
+    ):
+        assert not admin_route_allowed(method, path), path
+    assert admin_route_allowed("PATCH", "/users/{user_id}")
+    assert admin_route_allowed("GET", "/matters/{matter_id}")
+
+    now = datetime.now(UTC)
+    person = User(id=uuid.uuid4(), name="A", work_email="a@x.test", roles=["counsel"])
+    person.entities = [UserEntity(entity_code="DSN")]
+    stand_in = User(
+        id=uuid.uuid4(), name="B", work_email="b@x.test", roles=["counsel"], active=True
+    )
+    stand_in.entities = [UserEntity(entity_code="DSN")]
+
+    class _Db:
+        def get(self, _model, key):
+            return {stand_in.id: stand_in, person.id: person}.get(key)
+
+    assert delegation_errors(_Db(), person, stand_in.id, None, now) == {
+        "delegate_until": "Set the date the delegation ends."
+    }
+    assert "delegate_until" in delegation_errors(
+        _Db(), person, stand_in.id, now - timedelta(minutes=1), now
+    )
+    assert "delegate_until" in delegation_errors(
+        _Db(), person, stand_in.id, now + timedelta(days=90, minutes=1), now
+    )
+    assert delegation_errors(_Db(), person, stand_in.id, now + timedelta(days=90), now) == {}
+    assert "delegate_id" in delegation_errors(
+        _Db(), person, person.id, now + timedelta(days=1), now
+    )
+
+    person.delegate_id = stand_in.id
+    person.delegate_until = now + timedelta(days=1)
+    assert person.active_delegate_id == stand_in.id
+    person.delegate_until = now - timedelta(seconds=1)
+    assert person.active_delegate_id is None

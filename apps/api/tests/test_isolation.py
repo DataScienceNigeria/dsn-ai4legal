@@ -94,11 +94,11 @@ def test_a_dsn_only_caller_reads_no_eai_row_and_emergency_access_ends_with_its_g
                 "SELECT m.id, m.entity, m.number FROM matter m WHERE m.restricted "
                 "AND NOT EXISTS (SELECT 1 FROM matter_access ma WHERE ma.matter_id = m.id "
                 "AND ma.user_id = (SELECT id FROM app_user "
-                "WHERE work_email = 'adaeze.okafor@dsn.example')) LIMIT 1"
+                "WHERE work_email = 'chidi.nwosu@dsn.example')) LIMIT 1"
             )
         ).first()
         head = owner.execute(
-            text("SELECT id FROM app_user WHERE work_email = 'adaeze.okafor@dsn.example'")
+            text("SELECT id FROM app_user WHERE work_email = 'chidi.nwosu@dsn.example'")
         ).scalar_one()
 
     assert any("EAI" in values for values in present.values())
@@ -116,16 +116,14 @@ def test_a_dsn_only_caller_reads_no_eai_row_and_emergency_access_ends_with_its_g
         session.close()
 
     if restricted is None:
-        pytest.skip("The seed data holds no restricted matter the Head of Legal is not named on.")
+        pytest.skip("The seed data holds no restricted matter the counsel is not named on.")
     matter_id, entity, number = restricted
     grant_id = uuid.uuid4()
 
     def sees() -> bool:
         session = AppSession()
         try:
-            apply_security_context(
-                session, user_id=str(head), entities=[entity], roles=["head_of_legal"]
-            )
+            apply_security_context(session, user_id=str(head), entities=[entity], roles=["counsel"])
             return number in session.execute(text("SELECT number FROM matter")).scalars().all()
         finally:
             session.rollback()

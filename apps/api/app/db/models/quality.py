@@ -49,6 +49,9 @@ class QualityFinding(UUIDPrimaryKey, Timestamped, Base):
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="RESTRICT"), nullable=False
     )
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    raised_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
     status: Mapped[str] = mapped_column(
         String(16), default="open", nullable=False, server_default="open"
     )

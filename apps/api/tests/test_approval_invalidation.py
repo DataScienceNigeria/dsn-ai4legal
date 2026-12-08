@@ -2,7 +2,6 @@
 
 import io
 import uuid
-from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -59,38 +58,37 @@ BASE = (
 
 
 @needs_database
-def test_a_changed_pull_invalidates_and_only_a_trivial_change_can_be_carried(monkeypatch):
+def test_a_changed_pull_invalidates_and_only_a_trivial_change_can_be_carried(
+    monkeypatch, own_eai_draft
+):
     from sqlalchemy import text
 
     from app.db.session import owner_engine
     from app.main import app
 
-    with owner_engine.connect() as connection:
-        row = connection.execute(
+    document_id, matter_id = own_eai_draft
+    with owner_engine.begin() as connection:
+        connection.execute(
             text(
-                "select d.id, d.matter_id, d.content_hash, m.next_action, m.status, "
-                "d.drive_version "
-                "from document d join matter m on m.id = d.matter_id "
-                "where d.entity = 'EAI' and d.document_type = 'draft' and not d.immutable "
-                "and d.drive_file_id is not null and d.version = (select max(o.version) "
-                "from document o where o.matter_id = d.matter_id) limit 1"
-            )
-        ).first()
+                "update document set drive_file_id = 'blocker21fixturefile0000000001' "
+                "where id = :d and drive_file_id is null"
+            ),
+            {"d": document_id},
+        )
         head = connection.execute(
             text("select id from app_user where work_email = 'adaeze.okafor@dsn.example'")
         ).scalar()
-    if row is None or head is None:
-        pytest.skip("No EAI draft with a Drive link is seeded in this database.")
-    document_id, matter_id, _, next_action, status, drive_version = row
+    if head is None:
+        pytest.skip("The demo accounts are not seeded in this database.")
     approval_ids = [uuid.uuid4(), uuid.uuid4()]
     client = TestClient(app)
     head_headers = _login(client, "adaeze.okafor@dsn.example")
 
-    started = datetime.now(UTC)
-
     def serve(version: str, data: bytes) -> None:
-        monkeypatch.setattr(drive, "metadata", lambda file_id: _meta(version))
-        monkeypatch.setattr(drive, "download", lambda file_id, meta: drive.DriveFile(data, meta))
+        monkeypatch.setattr(drive, "metadata", lambda file_id, **kw: _meta(version))
+        monkeypatch.setattr(
+            drive, "download", lambda file_id, meta, **kw: drive.DriveFile(data, meta)
+        )
 
     try:
         serve("blocker-21-base", _docx(*BASE))
@@ -188,34 +186,8 @@ def test_a_changed_pull_invalidates_and_only_a_trivial_change_can_be_carried(mon
     finally:
         with owner_engine.begin() as connection:
             connection.execute(
-                text(
-                    "delete from document where matter_id = :m and version > "
-                    "(select version from document where id = :d)"
-                ),
-                {"m": matter_id, "d": document_id},
-            )
-            connection.execute(
                 text("delete from approval where id = any(:ids) or carried_from_id = any(:ids)"),
                 {"ids": approval_ids},
-            )
-            connection.execute(
-                text("update matter set status = :s, next_action = :n where id = :m"),
-                {"s": status, "n": next_action, "m": matter_id},
-            )
-            connection.execute(
-                text("delete from matter_transition where matter_id = :m and occurred_at >= :t"),
-                {"m": matter_id, "t": started},
-            )
-            connection.execute(
-                text(
-                    "delete from notification where matter_id = :m and kind in "
-                    "('approval_invalidated', 'approval_waiting') and created_at >= :t"
-                ),
-                {"m": matter_id, "t": started},
-            )
-            connection.execute(
-                text("update document set drive_version = :v where id = :d"),
-                {"v": drive_version, "d": document_id},
             )
 
 

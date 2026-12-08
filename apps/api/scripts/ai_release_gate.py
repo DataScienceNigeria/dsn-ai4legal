@@ -5,9 +5,10 @@ compare the score with the gate threshold. Prints one row per capability and
 exits 1 when an enabled capability fails or has no golden set.
 
 With --offline no model is called and no network is used. Scoring needs live
-calls, so offline mode checks structure only: each enabled capability must
-have an active golden set with at least 5 active cases, a threshold and an
-owner. Run from apps/api with the project virtualenv.
+calls, so offline mode checks structure and the last recorded score: each
+enabled capability must have an active golden set with at least 5 active
+cases, a threshold, an owner, and a last measured score at or above the
+threshold. Run from apps/api with the project virtualenv.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ def _offline_row(session, capability: Capability) -> tuple[str, str, str, bool]:
     if capability.owner_id is None:
         problems.append("no owner")
     score = capability.last_score
+    if score is None:
+        problems.append("never measured")
+    elif threshold is not None and score < threshold:
+        problems.append("last score below threshold")
     score_text = f"{score:.4f}" if score is not None else "not measured"
     threshold_text = f"{threshold:.4f}" if threshold is not None else "none"
     if problems:
@@ -82,7 +87,7 @@ def main() -> int:
     parser.add_argument(
         "--offline",
         action="store_true",
-        help="Make no model calls. Check golden set structure only.",
+        help="Make no model calls. Check golden set structure and the last recorded score.",
     )
     parser.add_argument("--entity", default="EAI")
     args = parser.parse_args()
@@ -106,7 +111,7 @@ def main() -> int:
         print(
             "Offline mode: no model was called. Each enabled capability was "
             "checked for an active golden set with at least 5 cases, a "
-            "threshold and an owner."
+            "threshold, an owner and a last score at or above the threshold."
         )
     return 1 if failed_enabled else 0
 

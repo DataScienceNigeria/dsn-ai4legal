@@ -278,12 +278,17 @@ export function QualityReview({ entity }: Readonly<{ entity: string }>) {
   const samples = useApi<QualitySampleRow[]>(`/quality/samples${params}`, [entity, period, selection, status]);
   const checklists = useApi<QualityChecklistRow[]>("/quality/checklists", [entity]);
   const findings = useApi<QualityFindingRow[]>("/quality/findings", [entity]);
-  const users = useApi<UserRow[]>("/users", [entity]);
+  const canReview = has("counsel", "head_of_legal");
+  const users = useApi<UserRow[]>(canReview ? "/users" : null, [entity, canReview]);
   const report = useApi<QualityReport>("/quality/report", [entity]);
 
   const rows = samples.data ?? [];
-  const periods = React.useMemo(() => [...new Set(rows.map((r) => r.period))].sort().reverse(), [rows]);
-  const canReview = has("counsel", "head_of_legal");
+  const reportPeriods = report.data?.periods;
+  const periods = React.useMemo(() => {
+    const known = new Set((reportPeriods ?? []).map((p) => p.period));
+    if (period !== "all") known.add(period);
+    return [...known].sort().reverse();
+  }, [reportPeriods, period]);
   const canRun = has("head_of_legal");
 
   const runSampling = useAction(async () => {

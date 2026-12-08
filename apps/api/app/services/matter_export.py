@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import io
 import re
+import tempfile
 import uuid
 import zipfile
 from datetime import UTC, datetime
@@ -22,20 +22,39 @@ from app.db.models.organisation import User
 from app.db.models.platform import AuditEvent, ExportRequest
 from app.services import party_details, storage
 
+SPOOL_LIMIT = 16 * 1024 * 1024
+
 
 def _iso(value) -> str | None:
     return value.isoformat() if value is not None else None
 
 
 def _extension(storage_key: str | None, filename: str | None) -> str:
-    source = storage_key or filename or ""
-    match = re.search(r"\.([A-Za-z0-9]{1,10})(?:$|[^A-Za-z0-9])", source.rsplit("/", 1)[-1])
-    return match.group(1).lower() if match else "bin"
+    for source in (storage_key, filename):
+        match = re.search(r"\.([A-Za-z0-9]{1,10})$", (source or "").rsplit("/", 1)[-1].strip())
+        if match and not match.group(1).isdigit():
+            return match.group(1).lower()
+    return "bin"
 
 
 def _safe_name(value: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-.")
     return cleaned or "file"
+
+
+def _stored(key: str | None) -> bool:
+    if not key:
+        return False
+    try:
+        storage.store.get(key)
+    except Exception:
+        return False
+    return True
+
+
+def _write_files(archive: zipfile.ZipFile, files: dict[str, str], folder: str = "") -> None:
+    for name in sorted(files):
+        archive.writestr(f"{folder}{name}", storage.store.get(files[name]))
 
 
 def _user_names(session, ids) -> dict:
@@ -48,8 +67,8 @@ def _user_names(session, ids) -> dict:
     }
 
 
-def _matter_files(session, matter: Matter) -> tuple[dict, dict[str, bytes]]:
-    manifest_files: dict[str, bytes] = {}
+def _matter_files(session, matter: Matter) -> tuple[dict, dict[str, str]]:
+    manifest_files: dict[str, str] = {}
     documents = list(
         session.execute(
             select(Document)
@@ -81,11 +100,10 @@ def _matter_files(session, matter: Matter) -> tuple[dict, dict[str, bytes]]:
             "created_by_name": created_by.get(document.generated_by_id),
             "file": filename,
         }
-        if document.storage_key:
-            try:
-                manifest_files[filename] = storage.store.get(document.storage_key)
-            except Exception:
-                entry["file_missing"] = True
+        if document.storage_key and _stored(document.storage_key):
+            manifest_files[filename] = document.storage_key
+        elif document.storage_key:
+            entry["file_missing"] = True
         else:
             entry["file_missing"] = True
             entry["drive_file_id"] = document.drive_file_id
@@ -130,9 +148,9 @@ def _matter_files(session, matter: Matter) -> tuple[dict, dict[str, bytes]]:
             "created_at": _iso(attachment.created_at),
             "file": filename,
         }
-        try:
-            manifest_files[filename] = storage.store.get(attachment.storage_key)
-        except Exception:
+        if _stored(attachment.storage_key):
+            manifest_files[filename] = attachment.storage_key
+        else:
             entry["file_missing"] = True
         attachment_entries.append(entry)
     return {
@@ -308,15 +326,13 @@ def _matter_parts(session, matter: Matter, principal):
     return manifest, files
 
 
-def _zip_bytes(manifest: dict, files: dict[str, bytes]) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(
-            "manifest.json", json_dumps(manifest)
-        )
-        for name in sorted(files):
-            archive.writestr(name, files[name])
-    return buffer.getvalue()
+def _zip_bytes(manifest: dict, files: dict[str, str]) -> bytes:
+    with tempfile.SpooledTemporaryFile(max_size=SPOOL_LIMIT) as buffer:
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.json", json_dumps(manifest))
+            _write_files(archive, files)
+        buffer.seek(0)
+        return buffer.read()
 
 
 def json_dumps(value) -> bytes:
@@ -371,12 +387,12 @@ def build_bulk_export(session, export_request: ExportRequest, principal) -> tupl
     for matter in matters:
         if matter.restricted:
             raise Refused("Restricted matters cannot be exported in bulk.")
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for matter in matters:
-            manifest, files = _matter_parts(session, matter, principal)
-            folder = _safe_name(matter.number)
-            archive.writestr(f"{folder}/manifest.json", json_dumps(manifest))
-            for name in sorted(files):
-                archive.writestr(f"{folder}/{name}", files[name])
-    return buffer.getvalue(), len(matters)
+    with tempfile.SpooledTemporaryFile(max_size=SPOOL_LIMIT) as buffer:
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for matter in matters:
+                manifest, files = _matter_parts(session, matter, principal)
+                folder = _safe_name(matter.number)
+                archive.writestr(f"{folder}/manifest.json", json_dumps(manifest))
+                _write_files(archive, files, f"{folder}/")
+        buffer.seek(0)
+        return buffer.read(), len(matters)

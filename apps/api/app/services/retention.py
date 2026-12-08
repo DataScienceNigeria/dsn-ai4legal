@@ -10,7 +10,7 @@ import os
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.models.contract import Contract
 from app.db.models.counterparty import Counterparty
@@ -28,6 +28,13 @@ CLOSED_MATTER_STATES = frozenset(
 def _active_hold(session, object_type: str, object_id) -> bool:
     if object_id is None:
         return False
+    if object_type == "counterparty":
+        as_uuid = _uuid_or_none(object_id)
+        if as_uuid is None:
+            return False
+        return bool(
+            session.execute(select(func.dsnlai_hold_active("counterparty", as_uuid))).scalar()
+        )
     return (
         session.execute(
             select(LegalHold.id).where(
@@ -72,7 +79,9 @@ def is_on_hold(session, object_type: str, object_id) -> bool:
                 }.get(kind),
             )
     if kind == "matter":
-        return _active_hold(session, "matter", oid)
+        if _active_hold(session, "matter", oid):
+            return True
+        return bool(held_children(session, "matter", oid))
     if kind == "counterparty":
         return _active_hold(session, "counterparty", oid)
     if kind == "contract":
@@ -286,37 +295,76 @@ def compute_disposal(session, entity: str, today: date) -> int:
     return inserted
 
 
-def disposal_file_keys(session, object_type: str, object_id) -> list[str]:
-    keys: set[str] = set()
+def held_children(session, object_type: str, object_id) -> list[str]:
+    """Labels of the records under a matter that carry their own active hold.
+
+    A matter cannot be disposed of while one of its contracts, or the
+    counterparty either of them names, is held. Counterparty holds are read
+    across entities, because a counterparty is shared master data.
+    """
+    if object_type != "matter":
+        return []
+    held: list[str] = []
+    matter = session.get(Matter, object_id)
+    counterparty_ids = {matter.counterparty_id} if matter and matter.counterparty_id else set()
+    for contract in session.execute(
+        select(Contract).where(Contract.matter_id == object_id)
+    ).scalars():
+        if _active_hold(session, "contract", contract.id):
+            held.append(f"contract {contract.reference}")
+        if contract.counterparty_id:
+            counterparty_ids.add(contract.counterparty_id)
+    for counterparty_id in sorted(counterparty_ids, key=str):
+        if _active_hold(session, "counterparty", counterparty_id):
+            held.append(f"counterparty {counterparty_id}")
+    return held
+
+
+def _disposal_documents(session, object_type: str, object_id) -> list[Document]:
     if object_type == "matter":
-        for document in session.execute(
-            select(Document).where(Document.matter_id == object_id)
-        ).scalars():
-            if document.storage_key:
-                keys.add(document.storage_key)
-    elif object_type == "contract":
-        contract = session.get(Contract, object_id)
-        if contract is not None and contract.executed_document_id:
-            document = session.get(Document, contract.executed_document_id)
-            if document is not None and document.storage_key:
-                keys.add(document.storage_key)
-        for document in session.execute(
+        return list(
+            session.execute(select(Document).where(Document.matter_id == object_id)).scalars()
+        )
+    if object_type != "contract":
+        return []
+    documents = {
+        d.id: d
+        for d in session.execute(
             select(Document).where(Document.contract_id == object_id)
-        ).scalars():
-            if document.storage_key:
-                keys.add(document.storage_key)
-        if contract is not None and contract.matter_id:
-            for document in session.execute(
-                select(Document).where(Document.matter_id == contract.matter_id)
-            ).scalars():
-                if document.storage_key:
-                    keys.add(document.storage_key)
+        ).scalars()
+    }
+    contract = session.get(Contract, object_id)
+    if contract is not None and contract.executed_document_id:
+        executed = session.get(Document, contract.executed_document_id)
+        if executed is not None:
+            documents[executed.id] = executed
+    return list(documents.values())
+
+
+def disposal_file_keys(session, object_type: str, object_id) -> list[str]:
+    """Stored files a disposal may delete: the record's own documents only.
+
+    A contract disposal never reaches the other documents of its matter, and
+    any document that is itself under hold is left alone.
+    """
+    keys: set[str] = set()
+    for document in _disposal_documents(session, object_type, object_id):
+        if document.storage_key and not is_on_hold(session, "document", document.id):
+            keys.add(document.storage_key)
     return sorted(keys)
 
 
+def file_deletion_enabled() -> bool:
+    return os.environ.get("DSNLAI_DISPOSAL_DELETE_FILES") == "true"
+
+
 def delete_stored_files(keys: list[str]) -> bool:
-    """Delete stored bytes only when the disposal file switch is on."""
-    if os.environ.get("DSNLAI_DISPOSAL_DELETE_FILES") != "true":
+    """Delete stored bytes only when the disposal file switch is on.
+
+    Called after the disposal commits, so a rolled back disposal never leaves
+    a record whose files are already gone.
+    """
+    if not file_deletion_enabled():
         return False
     from app.core.config import settings
     from app.services.storage import store
