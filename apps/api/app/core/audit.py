@@ -111,6 +111,29 @@ def legacy_digest(
     return hashlib.sha256(material.encode()).hexdigest()
 
 
+ROLE_PRIORITY = (
+    "head_of_legal",
+    "counsel",
+    "admin",
+    "auditor",
+    "management",
+    "finance",
+    "procurement",
+    "consultant",
+    "requester",
+)
+
+
+def highest_role(principal: Any) -> str | None:
+    roles = [str(role) for role in (getattr(principal, "roles", None) or [])]
+    if not roles:
+        return None
+    for wanted in ROLE_PRIORITY:
+        if wanted in roles:
+            return wanted
+    return sorted(roles)[0]
+
+
 def record_refusal(
     *,
     action: str,
@@ -122,6 +145,13 @@ def record_refusal(
     ip_address: str | None = None,
     session_id: str | None = None,
     detail: str | None = None,
+    actor_role: str | None = None,
+    reason: str | None = None,
+    related_type: str | None = None,
+    related_id: str | None = None,
+    matter_id: uuid.UUID | str | None = None,
+    principal: Any = None,
+    result: str = "failure",
 ) -> None:
     """Append an event that survives the refusal that follows it.
 
@@ -155,8 +185,14 @@ def record_refusal(
                 entity=entity,
                 ip_address=ip_address,
                 session_id=session_id,
-                result="failure",
+                result=result,
                 detail=detail,
+                actor_role=actor_role,
+                reason=reason,
+                related_type=related_type,
+                related_id=related_id,
+                matter_id=matter_id,
+                principal=principal,
             )
     except Exception:
         logger.exception("The audit trail could not record a refusal of %s", action)
@@ -177,6 +213,12 @@ def record(
     session_id: str | None = None,
     result: str = "success",
     detail: str | None = None,
+    actor_role: str | None = None,
+    reason: str | None = None,
+    related_type: str | None = None,
+    related_id: str | None = None,
+    matter_id: uuid.UUID | str | None = None,
+    principal: Any = None,
 ) -> AuditEvent:
     """Append one event. The caller commits with the surrounding transaction.
 
@@ -205,9 +247,7 @@ def record(
     session_id = session_id or held.session_id
 
     occurred_at = datetime.now(UTC)
-    previous = session.execute(
-        select(AuditEvent.digest).order_by(AuditEvent.sequence.desc()).limit(1)
-    ).scalar_one_or_none()
+    previous = session.execute(text("SELECT dsnlai_audit_head()")).scalar_one_or_none()
     sequence = session.execute(
         text("SELECT nextval('audit_event_sequence')")
     ).scalar_one()
@@ -227,6 +267,14 @@ def record(
         session_id=session_id,
         result=result,
         detail=detail,
+        actor_role=str(
+            actor_role or (highest_role(principal) if principal is not None else "") or ""
+        )[:32]
+        or None,
+        reason=reason.strip() if isinstance(reason, str) else reason,
+        related_type=related_type,
+        related_id=str(related_id)[:OBJECT_ID_LENGTH] if related_id is not None else None,
+        matter_id=uuid.UUID(str(matter_id)) if matter_id else None,
         previous_digest=previous,
         digest=compute_digest(
             sequence=sequence,

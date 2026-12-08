@@ -41,12 +41,20 @@ class Message:
     matter_id: str | None = None
 
 
+def _guard(session, code: str) -> None:
+    if session is None:
+        return
+    from app.services.connectors import ensure_active
+
+    ensure_active(session, code)
+
+
 class Transport(Protocol):
     name: str
 
     def available(self) -> bool: ...
 
-    def send(self, message: Message) -> str: ...
+    def send(self, message: Message, session=None) -> str: ...
 
 
 class LogTransport:
@@ -62,7 +70,7 @@ class LogTransport:
     def available(self) -> bool:
         return True
 
-    def send(self, message: Message) -> str:
+    def send(self, message: Message, session=None) -> str:
         logger.info(
             "outbox %s to %s: %s",
             message.connector,
@@ -84,7 +92,8 @@ class SmtpTransport:
     def available(self) -> bool:
         return bool(settings.smtp_host)
 
-    def send(self, message: Message) -> str:
+    def send(self, message: Message, session=None) -> str:
+        _guard(session, "smtp_mail")
         if not message.recipients:
             return "No recipient was addressed, so nothing was sent."
 
@@ -138,7 +147,8 @@ class WebhookTransport:
         # from forged ones.
         return bool(settings.dsnlai_webhook_url and settings.dsnlai_webhook_secret)
 
-    def send(self, message: Message) -> str:
+    def send(self, message: Message, session=None) -> str:
+        _guard(session, "outbound_webhook")
         payload = json.dumps(
             {
                 "connector": message.connector,
@@ -188,5 +198,5 @@ def selected() -> Transport:
     return transport
 
 
-def send(message: Message) -> str:
-    return selected().send(message)
+def send(message: Message, session=None) -> str:
+    return selected().send(message, session=session)

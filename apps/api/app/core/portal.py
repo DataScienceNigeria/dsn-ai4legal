@@ -85,6 +85,7 @@ ADMIN_PREFIXES: tuple[str, ...] = (
     "/organisations/",
     "/deletions",
     "/exports",
+    "/connectors/",
 )
 
 ADMIN_ROUTES: frozenset[tuple[str, str]] = frozenset(
@@ -190,7 +191,7 @@ def ensure_waiting_document(
         return
     caller = uuid.UUID(principal.user_id)
     for_whom = {caller} | set(
-        db.execute(select(User.id).where(User.delegate_id == caller)).scalars()
+        db.execute(select(User.id).where(User.delegating_to(caller))).scalars()
     )
     waiting = db.execute(
         select(Approval.id).where(

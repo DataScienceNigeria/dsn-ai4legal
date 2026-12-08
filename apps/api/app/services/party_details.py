@@ -9,8 +9,10 @@ the party details, so a later register edit never rewrites who signed.
 
 from __future__ import annotations
 
+import copy
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, select, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -55,6 +57,70 @@ def _address(addresses: list[dict] | None) -> str | None:
     from app.api.v1.counterparties import registered_address
 
     return registered_address(addresses)
+
+
+def verification_state(counterparty: Counterparty, today: date | None = None) -> str:
+    stored = getattr(counterparty, "verification_status", "unverified") or "unverified"
+    if stored != "verified":
+        return stored
+    verified_on = getattr(counterparty, "verified_on", None)
+    if verified_on is None:
+        return "verified"
+    if today is None:
+        today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+    return "expired" if (today - verified_on).days > 365 else "verified"
+
+
+def snapshot_dict(counterparty: Counterparty) -> dict:
+    return {
+        "legal_name": counterparty.legal_name,
+        "short_name": getattr(counterparty, "short_name", None),
+        "former_names": copy.deepcopy(getattr(counterparty, "former_names", []) or []),
+        "signatories": copy.deepcopy(getattr(counterparty, "signatories", []) or []),
+        "registration_number": counterparty.registration_number,
+        "domain": counterparty.domain,
+        "jurisdiction": counterparty.jurisdiction,
+        "counterparty_type": counterparty.counterparty_type,
+        "relationship_class": counterparty.relationship_class,
+        "risk_class": counterparty.risk_class,
+        "aliases": copy.deepcopy(counterparty.aliases or []),
+        "trading_names": copy.deepcopy(counterparty.trading_names or []),
+        "addresses": copy.deepcopy(counterparty.addresses or []),
+        "contacts": copy.deepcopy(counterparty.contacts or []),
+        "registered_address": _address(counterparty.addresses),
+        "verification_status": verification_state(counterparty),
+        "verified_source": getattr(counterparty, "verified_source", None),
+        "verified_on": (
+            counterparty.verified_on.isoformat()
+            if getattr(counterparty, "verified_on", None)
+            else None
+        ),
+    }
+
+
+def our_party(session: Session, entity: str | None) -> dict | None:
+    if not entity:
+        return None
+    from app.db.models.organisation import Organisation, OrganisationSignatory
+
+    org = session.execute(
+        select(Organisation).where(Organisation.entity_code == entity)
+    ).scalar_one_or_none()
+    if org is None:
+        return None
+    signatory = session.execute(
+        select(OrganisationSignatory)
+        .where(OrganisationSignatory.entity_code == entity, OrganisationSignatory.active.is_(True))
+        .order_by(OrganisationSignatory.created_at, OrganisationSignatory.id)
+    ).scalars().first()
+    return {
+        "entity_code": org.entity_code,
+        "legal_name": org.legal_name,
+        "registration_number": org.registration_number,
+        "registered_address": org.registered_address,
+        "signatory_name": signatory.name if signatory else org.signatory_name,
+        "signatory_title": signatory.title if signatory else org.signatory_title,
+    }
 
 
 def identity(counterparty: Counterparty) -> dict:
@@ -175,6 +241,7 @@ def snapshot(
     document: Document | None,
     signers: list[dict] | None,
     source: str,
+    entity: str | None = None,
 ) -> dict | None:
     counterparty = session.get(Counterparty, counterparty_id) if counterparty_id else None
     if counterparty is None:
@@ -184,7 +251,7 @@ def snapshot(
         (s for s in (signers or []) if s.get("party") == "counterparty" and s.get("name")),
         None,
     )
-    return {
+    result = {
         "legal_name": counterparty.legal_name,
         "counterparty_type": counterparty.counterparty_type,
         "registration_number": counterparty.registration_number,
@@ -197,6 +264,10 @@ def snapshot(
         "taken_at": datetime.now(UTC).isoformat(),
         "source": source,
     }
+    ours = our_party(session, entity or (document.entity if document else None))
+    if ours is not None:
+        result["our_party"] = ours
+    return result
 
 
 def take_snapshot(
@@ -211,4 +282,5 @@ def take_snapshot(
         document=document,
         signers=signers,
         source="execution",
+        entity=contract.entity,
     )

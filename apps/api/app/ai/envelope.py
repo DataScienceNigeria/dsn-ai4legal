@@ -23,6 +23,10 @@ class Source(BaseModel):
     detail: str | None = None
     quote: str | None = None
     score: float | None = None
+    document_id: str | None = None
+    document_version: int | None = None
+    clause_code: str | None = None
+    clause_version: str | None = None
 
 class Check(BaseModel):
     """A deterministic validation run on the output before presentation."""

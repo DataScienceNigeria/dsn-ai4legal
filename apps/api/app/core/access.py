@@ -56,7 +56,7 @@ def _me(principal: Principal) -> uuid.UUID:
 def matters_of(principal: Principal) -> Select:
     """The ids of the matters the caller is party to."""
     me = _me(principal)
-    acting_for = select(User.id).where(or_(User.id == me, User.delegate_id == me))
+    acting_for = select(User.id).where(or_(User.id == me, User.delegating_to(me)))
     return select(Matter.id).where(
         or_(
             Matter.requester_id == me,

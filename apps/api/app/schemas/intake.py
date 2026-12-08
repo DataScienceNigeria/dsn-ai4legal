@@ -151,7 +151,12 @@ class RequestStatusOut(BaseModel):
     status: str
     next_action_by: str | None
     owner_first_name: str | None
-    expected_date: date | None
+    requested_date: date | None = None
+    agreed_date: date | None = None
+    date_state: str = "not_confirmed"
+    overdue_since: date | None = None
+    revised: bool = False
+    revised_at: datetime | None = None
     last_update: datetime
     matter_number: str | None
     timeline: list[TimelineEntry]

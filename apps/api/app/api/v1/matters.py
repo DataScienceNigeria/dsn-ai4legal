@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from datetime import date as DateType
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core import access, audit
@@ -15,6 +17,7 @@ from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.db.models.counterparty import Counterparty
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import (
+    CompletionDateChange,
     DecisionRecord,
     Matter,
     MatterAccess,
@@ -349,6 +352,31 @@ def _guided_sections(db, record: RequestRecord, answers: dict | None) -> list[di
     return sections
 
 
+def _proposed_route(record: RequestRecord):
+    from app.domain.agreements import AGREEMENT_TYPES
+
+    raw = record.proposed_route
+    if not isinstance(raw, dict) or not raw:
+        return {
+            "agreement_type": "",
+            "agreement_label": "Not proposed",
+            "template": None,
+            "template_candidates": [],
+            "also_consider": [],
+            "reasons": [],
+        }
+    route = dict(raw)
+    route.setdefault("template", None)
+    route.setdefault("template_candidates", [])
+    route.setdefault("also_consider", [])
+    route.setdefault("reasons", [])
+    agreement_type = route.get("agreement_type") or ""
+    route["agreement_type"] = agreement_type
+    if not route.get("agreement_label"):
+        route["agreement_label"] = AGREEMENT_TYPES.get(agreement_type, "Not proposed")
+    return route
+
+
 def _request_detail(db, record: RequestRecord) -> RequestDetail:
     requester = db.get(User, record.requester_id)
     sections = _guided_sections(db, record, record.answers if record.guided else None)
@@ -380,7 +408,7 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
         answers=[] if record.guided else _answer_labels(record),
         sections=sections,
         original_sections=original if original != sections else [],
-        proposed_route=record.proposed_route,
+        proposed_route=_proposed_route(record),
         attachments=[
             AttachmentBrief(
                 id=attachment.id,
@@ -903,6 +931,160 @@ def update_matter(
     return get_matter(matter_id, db, principal)
 
 
+class CompletionDateRequest(BaseModel):
+    date: DateType | None = None
+    agreed_completion_date: DateType | None = None
+    new_date: DateType | None = None
+    reason: str = Field(default="", max_length=2000)
+
+
+def _completion_changes(db, matter: Matter) -> list[dict]:
+    rows = list(
+        db.execute(
+            select(CompletionDateChange)
+            .where(CompletionDateChange.matter_id == matter.id)
+            .order_by(CompletionDateChange.created_at)
+        ).scalars()
+    )
+    return [
+        {
+            "id": str(row.id),
+            "old_date": row.old_date.isoformat() if row.old_date else None,
+            "new_date": row.new_date.isoformat() if row.new_date else None,
+            "reason": row.reason,
+            "changed_by_id": str(row.changed_by_id),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in rows
+    ]
+
+
+@router.get("/matters/{matter_id}/completion-date-changes")
+def completion_date_changes(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list[dict]:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    matter = db.get(Matter, matter_id)
+    if matter is None:
+        raise NotFound(MATTER_NOT_FOUND)
+    access.ensure_matter(db, principal, matter, MATTER_NOT_FOUND)
+    return _completion_changes(db, matter)
+
+
+@router.post("/matters/{matter_id}/completion-date")
+def set_completion_date(
+    matter_id: uuid.UUID, payload: CompletionDateRequest, db: Db, principal: CurrentUser
+) -> dict:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    matter = db.get(Matter, matter_id)
+    if matter is None:
+        raise NotFound(MATTER_NOT_FOUND)
+    access.ensure_matter(db, principal, matter, MATTER_NOT_FOUND)
+
+    reason = (payload.reason or "").strip()
+    if len(reason) < 10 or len(reason) > 2000:
+        raise ValidationFailed(
+            "Give a reason for this date.",
+            {"reason": "Write between 10 and 2000 characters explaining this date."},
+        )
+    fields_set = payload.model_fields_set
+    new_date: DateType | None = None
+    for field in ("date", "agreed_completion_date", "new_date"):
+        if field in fields_set:
+            new_date = getattr(payload, field)
+            break
+    else:
+        raise ValidationFailed(
+            "Give the agreed completion date.",
+            {"date": "Choose a date, or clear it by sending null."},
+        )
+
+    request_date = matter.created_at.date() if matter.created_at else None
+    if matter.request_id:
+        record = db.get(RequestRecord, matter.request_id)
+        if record and record.created_at:
+            request_date = record.created_at.date()
+    if new_date is not None and request_date is not None and new_date < request_date:
+        raise ValidationFailed(
+            "That date is before the request was made.",
+            {"date": "Choose the request date or a later date."},
+        )
+
+    old_date = matter.agreed_completion_date
+    change = CompletionDateChange(
+        matter_id=matter.id,
+        entity=matter.entity,
+        old_date=old_date,
+        new_date=new_date,
+        reason=reason,
+        changed_by_id=uuid.UUID(principal.user_id),
+    )
+    db.add(change)
+    db.flush()
+    matter.agreed_completion_date = new_date
+    matter.agreed_by_id = uuid.UUID(principal.user_id)
+    matter.agreed_at = datetime.now(UTC)
+
+    audit.record(
+        db,
+        action="completion_date_changed",
+        object_type="matter",
+        object_id=matter.number,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=matter.entity,
+        before_state={"agreed_completion_date": old_date.isoformat() if old_date else None},
+        after_state={
+            "agreed_completion_date": new_date.isoformat() if new_date else None,
+            "old_date": old_date.isoformat() if old_date else None,
+            "new_date": new_date.isoformat() if new_date else None,
+            "reason": reason,
+        },
+        detail=reason,
+    )
+
+    requester_id = matter.requester_id
+    if requester_id is None and matter.request_id:
+        record = db.get(RequestRecord, matter.request_id)
+        requester_id = record.requester_id if record else None
+    if requester_id:
+        label = (
+            f"Agreed completion date: {new_date.isoformat()}."
+            if new_date
+            else "Completion date not yet confirmed."
+        )
+        notifications.raise_in_app(
+            db,
+            recipient_id=requester_id,
+            entity=matter.entity,
+            kind="completion_date_changed",
+            title=f"Completion date for {matter.number}",
+            body=label,
+            target=notifications.Target("portal_request", matter.request_id or matter.id),
+            reference=matter.number,
+            matter_id=matter.id,
+        )
+        requester = db.get(User, requester_id)
+        if requester:
+            try:
+                notifications.notify(
+                    db,
+                    connector_code="mail_administrative",
+                    recipients=[requester.work_email],
+                    subject=f"Completion date for {matter.number}",
+                    body=label,
+                    record_reference=matter.number,
+                    matter_id=matter.id,
+                    target=notifications.Target("portal_request", matter.request_id or matter.id),
+                )
+            except Exception:
+                pass
+
+    out = get_matter(matter_id, db, principal).model_dump(mode="json")
+    out["agreed_completion_date"] = new_date.isoformat() if new_date else None
+    out["agreed_date"] = new_date.isoformat() if new_date else None
+    out["completion_date_changes"] = _completion_changes(db, matter)
+    return out
+
+
 @router.post("/matters/{matter_id}/transitions")
 def transition_matter(
     matter_id: uuid.UUID, payload: TransitionRequest, db: Db, principal: CurrentUser
@@ -964,6 +1146,9 @@ def transition_matter(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        reason=payload.reason or None,
         before_state={"status": current.value},
         after_state={"status": target.value, "reason": payload.reason},
     )

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { AiProposalBadge } from "@/components/app/ai-proposal-badge";
 import { ApprovalChangeNotices } from "@/components/app/approval-changes";
 import { DocumentReviewPanel } from "@/components/app/document-review";
 import { DriveReview } from "@/components/app/drive-review";
@@ -42,6 +43,7 @@ export default function DocumentScreen() {
   const [showViewer, setShowViewer] = React.useState(false);
 
   const { has } = useRoles();
+  const showTechnical = has("head_of_legal", "auditor");
   const { data, loading, error, reload } = useApi<DocumentRecord>(`/documents/${documentId}`);
   const [verified, setVerified] = React.useState<string | null>(null);
 
@@ -55,8 +57,8 @@ export default function DocumentScreen() {
     const result = await api<{ content_hash: string }>(`/documents/${documentId}/hash`);
     setVerified(
       result.content_hash === expected
-        ? "The stored hash matches the record. This is the document that was approved."
-        : `The hashes disagree. The record holds ${result.content_hash}.`,
+        ? "The stored copy matches the record. This is the document that was approved."
+        : `The stored copy does not match the record. The record holds ${result.content_hash}.`,
     );
   });
 
@@ -135,12 +137,15 @@ export default function DocumentScreen() {
               {titleCase(document.document_type)}
             </Pill>
             <span>Version {document.version}</span>
-            <Mono>{document.content_hash.slice(0, 24)}</Mono>
+            {document.ai_proposed ? <AiProposalBadge /> : null}
+            {showTechnical ? <Mono>{document.content_hash.slice(0, 24)}</Mono> : null}
             {document.template_version_ref ? <Mono>{document.template_version_ref}</Mono> : null}
             {document.drive_version ? (
               <Pill tone="warn">Pulled from Google Drive, not traced to the library</Pill>
             ) : document.novel_clause_count ? (
-              <Pill tone="novel">{document.novel_clause_count} novel clauses</Pill>
+              <Pill tone="novel">{document.novel_clause_count} clauses not in the template</Pill>
+            ) : document.document_type === "counterparty" || document.document_type === "dsn_revision" ? (
+              <Pill tone="neutral">Not applicable</Pill>
             ) : (
               <Pill tone="good">Every clause traced to the approved library</Pill>
             )}
@@ -154,16 +159,27 @@ export default function DocumentScreen() {
             <Button disabled={save.busy} loading={save.busy} onClick={() => void save.run(document.name)}>
               {document.template_version_ref ? "Download the internal copy" : "Download"}
             </Button>
-            <Button disabled={verify.busy} loading={verify.busy} onClick={() => void verify.run(document.content_hash)}>
-              Verify the hash
-            </Button>
+            {showTechnical ? (
+              <Button disabled={verify.busy} loading={verify.busy} onClick={() => void verify.run(document.content_hash)}>
+                Verify the stored copy
+              </Button>
+            ) : null}
           </>
         }
       />
 
-      {verified ? <Notice tone="info" title="Hash check">{verified}</Notice> : null}
+      {showTechnical && verified ? <Notice tone="info" title="Stored copy check">{verified}</Notice> : null}
       {save.error ? <Refusal title="That download was refused" reason={save.error.message} /> : null}
-      {verify.error ? <Refusal title="The hash could not be read" reason={verify.error.message} /> : null}
+      {showTechnical && verify.error ? <Refusal title="The stored copy could not be read" reason={verify.error.message} /> : null}
+      {showTechnical ? (
+        <details className="rounded-md border p-3">
+          <summary className="cursor-pointer text-sm font-medium">Technical details</summary>
+          <div className="mt-2 text-sm">
+            <span className="text-muted-foreground">Hash: </span>
+            <Mono>{document.content_hash}</Mono>
+          </div>
+        </details>
+      ) : null}
 
       {document.immutable ? (
         <Notice tone="good" title="This is the authoritative executed copy">
@@ -261,8 +277,8 @@ export default function DocumentScreen() {
               title="Before you approve"
               subtitle={
                 blocking
-                  ? "Assembled mechanically and read back. Items marked blocking stop approval and signature until corrected."
-                  : "Assembled mechanically and read back. None of this blocks approval or signature."
+                  ? "Built from the approved template and the answers given. Items marked blocking stop approval and signature until corrected."
+                  : "Built from the approved template and the answers given. None of this blocks approval or signature."
               }
               actions={
                 <span className="flex items-center gap-2">
@@ -357,9 +373,9 @@ export default function DocumentScreen() {
           </Card>
 
           <Notice title="Reproducibility">
-            Regenerating from the same record and the same template version produces a
-            byte-identical file and therefore the same hash. That is what makes this document
-            attributable.
+            Regenerating from the same record and the same template version produces the
+            same file, so the stored copy can be checked against the record. That is what
+            makes this document attributable.
           </Notice>
         </div>
       </div>

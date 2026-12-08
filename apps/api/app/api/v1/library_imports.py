@@ -108,7 +108,7 @@ def check_workbook(
     summary, found = library_workbook.compare(db, checked.plan)
     issues = [issue.as_dict() for issue in [*checked.issues, *found]][:ISSUE_LIMIT]
 
-    key = storage.upload_key("library-imports", filename)
+    key = storage.upload_key(None, "library-imports", filename)
     storage.store.put(key, data, library_workbook.XLSX_MEDIA_TYPE)
 
     record = LibraryImport(

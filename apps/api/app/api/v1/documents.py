@@ -147,6 +147,8 @@ def _advance_on_generation(db, matter: Matter, principal) -> None:
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
         before_state={"status": MatterState.ACCEPTED.value},
         after_state={"status": MatterState.DRAFTING.value, "by": "document generated"},
     )
@@ -231,7 +233,7 @@ def _store_counterparty_paper(
     if existing is not None:
         return existing
 
-    key = storage.upload_key(f"matters/{matter.number}/counterparty", filename)
+    key = storage.upload_key(matter.entity, f"matters/{matter.number}/counterparty", filename)
     storage.store.put(key, data, content_type)
 
     previous = list(db.execute(select(Document).where(Document.matter_id == matter.id)).scalars())
@@ -272,6 +274,10 @@ def _store_counterparty_paper(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        related_type="document",
+        related_id=str(document.id),
         after_state={
             "matter": matter.number,
             "filename": filename,
@@ -683,6 +689,10 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        related_type="document",
+        related_id=str(document.id),
         after_state={
             "hash": document.content_hash,
             "template": version.reference,
@@ -1126,7 +1136,9 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
                 "so there is nothing new to pull."
             )
         previous = db.execute(select(Document.id).where(Document.matter_id == matter.id)).all()
-        key = storage.upload_key(f"matters/{matter.number}/drive", f"{document.name}.docx")
+        key = storage.upload_key(
+            matter.entity, f"matters/{matter.number}/drive", f"{document.name}.docx"
+        )
         storage.store.put(key, pulled.data, DOCX_MEDIA_TYPE)
 
     version = Document(
@@ -1183,6 +1195,10 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=document.entity,
+        matter_id=document.matter_id,
+        principal=principal,
+        related_type="document",
+        related_id=str(version.id),
         after_state={
             "from": str(document.id),
             "from_version": document.version,
@@ -1522,6 +1538,11 @@ def decide_finding(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity if matter else None,
+        matter_id=finding.matter_id,
+        principal=principal,
+        reason=payload.reason,
+        related_type="document",
+        related_id=str(finding.document_id) if finding.document_id else None,
         after_state={
             "decision": payload.decision,
             "authority": authority.value,
@@ -1771,20 +1792,9 @@ def review_sample(
             ["Record the outcome as sound, minor_issue or material_issue."],
         )
 
-    sample.reviewed = True
-    sample.reviewer_id = uuid.UUID(principal.user_id)
-    sample.reviewed_at = datetime.now(UTC)
-    sample.outcome = outcome
-    sample.notes = notes
+    from app.services import quality as quality_service
 
-    audit.record(
-        db,
-        action="quality_sample_reviewed",
-        object_type="quality_sample",
-        object_id=str(sample.id),
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-        entity=sample.entity,
-        after_state={"outcome": outcome},
+    quality_service.review_sample(
+        db, principal, sample, outcome=outcome, notes=notes
     )
     return Ack(message=f"Sample recorded as {outcome.replace('_', ' ')}.")

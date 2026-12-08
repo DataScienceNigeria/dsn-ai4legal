@@ -1,12 +1,24 @@
 """Organisation and user records, PRD section 9.1."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    and_,
+    func,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.base import Base, Timestamped, UUIDPrimaryKey
 
@@ -18,6 +30,8 @@ class Organisation(UUIDPrimaryKey, Timestamped, Base):
 
     entity_code: Mapped[str] = mapped_column(String(3), unique=True, nullable=False)
     legal_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    short_name: Mapped[str | None] = mapped_column(String(64))
+    former_names: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     registration_number: Mapped[str | None] = mapped_column(String(64))
     default_jurisdiction: Mapped[str] = mapped_column(String(64), default="Nigeria")
     branding: Mapped[dict] = mapped_column(JSONB, default=dict)
@@ -39,6 +53,21 @@ class Organisation(UUIDPrimaryKey, Timestamped, Base):
     signatory_title: Mapped[str | None] = mapped_column(String(128))
 
     users: Mapped[list["UserEntity"]] = relationship(back_populates="organisation")
+
+class OrganisationSignatory(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "organisation_signatory"
+
+    entity_code: Mapped[str] = mapped_column(
+        String(3),
+        ForeignKey("organisation.entity_code", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(255))
+    authority_limit_ngn: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 class User(UUIDPrimaryKey, Timestamped, Base):
     """Provisioned from Entra ID or Google Workspace through Keycloak (M15)."""
@@ -64,6 +93,7 @@ class User(UUIDPrimaryKey, Timestamped, Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notification_channel: Mapped[str] = mapped_column(String(32), default="email")
+    delegate_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Multi-factor authentication. The secret is held here because the
     # platform is the verifier in local mode; in OIDC mode the provider owns
@@ -99,6 +129,17 @@ class User(UUIDPrimaryKey, Timestamped, Base):
     @property
     def entity_codes(self) -> list[str]:
         return [m.entity_code for m in self.entities]
+
+    @property
+    def active_delegate_id(self) -> uuid.UUID | None:
+        """A delegation counts only until its end date; an expired one is ignored."""
+        if self.delegate_id and self.delegate_until and self.delegate_until > datetime.now(UTC):
+            return self.delegate_id
+        return None
+
+    @classmethod
+    def delegating_to(cls, user_id: uuid.UUID) -> ColumnElement[bool]:
+        return and_(cls.delegate_id == user_id, cls.delegate_until > func.now())
 
 class UserEntity(UUIDPrimaryKey, Base):
     """Entity membership. A user's reach is the intersection of role and entity."""

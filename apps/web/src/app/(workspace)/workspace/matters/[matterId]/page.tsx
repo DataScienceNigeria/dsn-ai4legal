@@ -5,6 +5,10 @@ import { useSearchParams } from "next/navigation";
 import * as React from "react";
 
 import { LinkCounterparty, MatterActions } from "@/components/app/matter-actions";
+import { AiProposalBadge } from "@/components/app/ai-proposal-badge";
+import { LegalHoldPanel } from "@/components/app/legal-hold-panel";
+import { MatterExport } from "@/components/app/matter-export";
+import { MatterHistory } from "@/components/app/matter-history";
 import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Rename } from "@/components/app/rename";
 import { PlaceFields } from "@/components/app/place-fields";
@@ -24,6 +28,7 @@ import {
   DataState,
   Empty,
   Field,
+  Input,
   KeyValue,
   Modal,
   Mono,
@@ -54,6 +59,7 @@ import type {
   Matter,
   RequestDetail,
 } from "@/lib/types";
+import { DOCUMENT_TYPE_LABELS, labelFor } from "@/lib/copy";
 import { formatDate, formatDateTime, formatMoney, titleCase } from "@/lib/utils";
 
 /*
@@ -152,7 +158,7 @@ function lifecycle(
           ? `Waiting on ${waitingOn.approver_name ?? waitingOn.step_name}.`
           : openChain.length
             ? "A chain is open."
-            : "Nobody has been asked. Routing binds every approval to one document hash.",
+            : "Nobody has been asked. Approval is tied to the exact document approved.",
       action: openChain.length ? (
         <Button variant="primary" onClick={() => act("open-approvals")}>
           Open the approvals
@@ -179,7 +185,7 @@ function lifecycle(
             ? "Out for signature. Execution is recorded when the service reports it back."
             : approved
               ? "Both approvals are in, so this document can be sent."
-              : "Only an approved hash can be sent, so approval comes first.",
+              : "Only an approved document can be sent, so approval comes first.",
       action: !canAct ? undefined : placing ? (
         <Button variant="primary" onClick={() => act("open-signature")}>
           Place the signature fields
@@ -374,7 +380,8 @@ function ApprovalDecision({
   const [open, setOpen] = React.useState(false);
   const [decision, setDecision] = React.useState("approved");
   const [comments, setComments] = React.useState("");
-  const { technicalOnly } = useRoles();
+  const { has, technicalOnly } = useRoles();
+  const showTechnical = has("head_of_legal", "auditor");
 
   const decide = useAction(async () => {
     await api(`/approvals/${approval.id}/decision`, {
@@ -396,7 +403,7 @@ function ApprovalDecision({
       <Modal
         open={open}
         title={approval.step_name}
-        subtitle="Approving binds your decision to this exact document hash. Any later edit invalidates it and the step reopens."
+        subtitle="Approving binds your decision to this exact document. Any later edit invalidates it and the step reopens."
         width="lg"
         onClose={() => setOpen(false)}
         footer={
@@ -412,9 +419,16 @@ function ApprovalDecision({
           </>
         }
       >
-        <Field label="Bound hash">
-          <Mono>{approval.document_hash}</Mono>
-        </Field>
+        {showTechnical ? (
+          <details className="rounded-md border p-3">
+            <summary className="cursor-pointer text-sm font-medium">Technical details</summary>
+            <div className="mt-2">
+              <Field label="Hash">
+                <Mono>{approval.document_hash}</Mono>
+              </Field>
+            </div>
+          </details>
+        ) : null}
         {open ? <WhatChanged matterId={matterId} documentHash={approval.document_hash} /> : null}
         <Field label="Decision" required>
           <Select value={decision} onChange={(event) => setDecision(event.target.value)}>
@@ -446,6 +460,7 @@ function SignaturePanel({
   const requests = useApi<SignatureRow[]>(`/matters/${matterId}/signature-requests`);
   const [cancelling, setCancelling] = React.useState<string | null>(null);
   const { has } = useRoles();
+  const showTechnical = has("head_of_legal", "auditor");
 
   const cancel = useAction(async (id: string, reason: string) => {
     await api(`/signature/requests/${id}/cancel${query({ reason })}`, { method: "POST" });
@@ -467,7 +482,7 @@ function SignaturePanel({
     <Card>
       <CardHeader
         title="Signature requests"
-        subtitle="Each is bound to the hash that was approved. Cancelling one voids the counterparty link immediately."
+        subtitle="Each is tied to the document that was approved. Cancelling one voids the counterparty link immediately."
       />
       {/*
         Where the fields go on the page.
@@ -506,7 +521,7 @@ function SignaturePanel({
         <CardBody className="border-b">
           <Notice tone="good" title="The signed agreement is held here">
             Signatures appear on the file the signing service stamped, not on the wording
-            this platform assembled. That file is in the archive under object lock.
+            this platform assembled. The executed copy is stored so that it cannot be changed.
             <div className="mt-2.5">
               <Button size="sm" variant="primary" onClick={() => void openSigned.run()}>
                 {openSigned.busy ? "Opening" : "Open the signed agreement"}
@@ -545,7 +560,7 @@ function SignaturePanel({
             <div>Reference</div>
             <div>Status</div>
             <div>Signers</div>
-            <div>Bound hash</div>
+            <div>{showTechnical ? "Hash" : "Document"}</div>
             <div>Action</div>
           </Row>
           <DataState
@@ -566,7 +581,11 @@ function SignaturePanel({
                   {row.signers.map((signer) => signer.name ?? signer.email).filter(Boolean).join(", ") ||
                     "None recorded"}
                 </div>
-                <Mono>{row.document_hash.slice(0, 12)}</Mono>
+                {showTechnical ? (
+                  <Mono>{row.document_hash.slice(0, 12)}</Mono>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Approved version</span>
+                )}
                 <div>
                   {row.status === "sent" && has("counsel", "head_of_legal") ? (
                     <Button size="sm" variant="destructive" onClick={() => setCancelling(row.id)}>
@@ -583,6 +602,18 @@ function SignaturePanel({
           </DataState>
         </div>
       </div>
+      {showTechnical && rows.length ? (
+        <details className="border-t p-4">
+          <summary className="cursor-pointer text-sm font-medium">Technical details</summary>
+          <ul className="mt-2 space-y-1 text-xs">
+            {rows.map((row) => (
+              <li key={row.id}>
+                {row.external_reference ?? row.id.slice(0, 12)}: <Mono>{row.document_hash.slice(0, 12)}</Mono>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <Confirm
         open={cancelling !== null}
         title="Cancel this signature request"
@@ -659,6 +690,118 @@ function InteractionDecision({
         ) : null}
       </Modal>
     </>
+  );
+}
+
+type CompletionChange = {
+  id: string;
+  old_date: string | null;
+  new_date: string | null;
+  reason: string;
+  changed_by_id: string;
+  created_at: string | null;
+};
+
+function AgreedCompletionDate({
+  matterId,
+  agreedDate,
+  createdAt,
+  canAct,
+  onChanged,
+}: Readonly<{
+  matterId: string;
+  agreedDate: string | null | undefined;
+  createdAt: string | null | undefined;
+  canAct: boolean;
+  onChanged: () => void;
+}>) {
+  const history = useApi<CompletionChange[]>(
+    canAct ? `/matters/${matterId}/completion-date-changes` : null,
+    [matterId, canAct],
+  );
+  const [value, setValue] = React.useState(agreedDate?.slice(0, 10) ?? "");
+  const [reason, setReason] = React.useState("");
+  const [errors, setErrors] = React.useState<{ date?: string; reason?: string }>({});
+
+  const save = useAction(async () => {
+    const trimmed = reason.trim();
+    const nextErrors: { date?: string; reason?: string } = {};
+    if (trimmed.length < 10 || trimmed.length > 2000) {
+      nextErrors.reason = "Write between 10 and 2000 characters explaining this date.";
+    }
+    if (value && createdAt && value < createdAt.slice(0, 10)) {
+      nextErrors.date = "Choose the request date or a later date.";
+    }
+    setErrors(nextErrors);
+    if (nextErrors.date) {
+      document.getElementById("agreed-completion-date")?.focus();
+      return;
+    }
+    if (nextErrors.reason) {
+      document.getElementById("agreed-completion-reason")?.focus();
+      return;
+    }
+    await api(`/matters/${matterId}/completion-date`, {
+      method: "POST",
+      body: { date: value || null, reason: trimmed },
+    });
+    setReason("");
+    onChanged();
+    history.reload();
+  });
+
+  const reasonOk = reason.trim().length >= 10 && reason.trim().length <= 2000;
+  const dateOk = !value || !createdAt || value >= createdAt.slice(0, 10);
+  const canSave = reasonOk && dateOk && !save.busy;
+
+  return (
+    <div className="border-t pt-3">
+      <div className="text-sm font-medium">Agreed completion date</div>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {agreedDate
+          ? `Agreed completion date: ${formatDate(agreedDate)}`
+          : "Completion date not yet confirmed"}
+      </p>
+      {canAct ? (
+        <div className="mt-3 space-y-3">
+          <Field label="Date" error={errors.date} hint="Leave empty to clear the agreed date.">
+            <Input id="agreed-completion-date" type="date" value={value} onChange={(e) => setValue(e.target.value)} />
+          </Field>
+          <Field label="Reason" required error={errors.reason} hint="The requester is told the new date. This reason is recorded.">
+            <Textarea id="agreed-completion-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+          {save.error ? (
+            <Refusal title="That date was not recorded" reason={save.error.message} reasons={Object.values(save.error.fieldErrors ?? {})} />
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" size="sm" disabled={!canSave} loading={save.busy} onClick={() => void save.run()}>
+              Change date
+            </Button>
+            {!canSave && !save.busy ? (
+              <span className="text-xs text-muted-foreground">
+                {!reasonOk
+                  ? "Write a reason of at least 10 characters to enable this."
+                  : "Choose the request date or a later date to enable this."}
+              </span>
+            ) : null}
+          </div>
+          {history.data?.length ? (
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">Change history</div>
+              <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                {history.data.map((row) => (
+                  <li key={row.id}>
+                    {row.old_date ? formatDate(row.old_date) : "No date"} to{" "}
+                    {row.new_date ? formatDate(row.new_date) : "No date"} on{" "}
+                    {formatDateTime(row.created_at)}: {row.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -775,14 +918,17 @@ export default function MatterDetail() {
           </span>
         }
         actions={
-          <MatterActions
-            matter={data}
-            documents={documents.data ?? []}
-            attachments={request.data?.attachments ?? []}
-            requested={act}
-            onRequestHandled={() => setAct("")}
-            onChanged={reloadAll}
-          />
+          <>
+            <MatterExport matterId={data.id} />
+            <MatterActions
+              matter={data}
+              documents={documents.data ?? []}
+              attachments={request.data?.attachments ?? []}
+              requested={act}
+              onRequestHandled={() => setAct("")}
+              onChanged={reloadAll}
+            />
+          </>
         }
       />
 
@@ -845,6 +991,7 @@ export default function MatterDetail() {
           { id: "signature", label: "Signature" },
           { id: "decisions", label: "Decision log", badge: decisions.data?.length },
           { id: "ai", label: "AI trace", badge: trace.data?.length },
+          { id: "history", label: "History" },
         ]}
         active={tab}
         onChange={setTab}
@@ -907,6 +1054,21 @@ export default function MatterDetail() {
                     ...(data.blocker ? [["Blocked by", data.blocker] as const] : []),
                   ] as [string, React.ReactNode][]
                 }
+              />
+
+              <AgreedCompletionDate
+                key={String(data.agreed_completion_date ?? "none")}
+                matterId={matterId}
+                agreedDate={data.agreed_completion_date ?? null}
+                createdAt={data.created_at ?? null}
+                canAct={canAct}
+                onChanged={reloadAll}
+              />
+
+              <LegalHoldPanel
+                objectType="matter"
+                objectId={data.id}
+                objectReference={data.number}
               />
 
               {/*
@@ -1051,8 +1213,8 @@ export default function MatterDetail() {
             <Row cols="minmax(0,1fr) 6.875rem 6.875rem 8.125rem 5.625rem" head>
               <div>Name</div>
               <div>Type</div>
-              <div>Novel clauses</div>
-              <div>Hash</div>
+              <div>Clauses not in the template</div>
+              <div>{has("head_of_legal", "auditor") ? "Hash" : "Template"}</div>
               <div>Version</div>
             </Row>
             {documents.loading ? (
@@ -1081,20 +1243,30 @@ export default function MatterDetail() {
                       {document.signed_copy_held ? (
                         <Pill tone="good">Signed copy held</Pill>
                       ) : null}
+                      {document.ai_proposed ? <AiProposalBadge /> : null}
                     </div>
                     <div>
                       <Pill tone={document.immutable ? "good" : "neutral"}>
-                        {titleCase(document.document_type)}
+                        {labelFor(DOCUMENT_TYPE_LABELS, document.document_type)}
                       </Pill>
                     </div>
                     <div>
                       {document.novel_clause_count ? (
-                        <Pill tone="novel">{document.novel_clause_count} novel</Pill>
+                        <Pill tone="novel">{document.novel_clause_count} not in template</Pill>
+                      ) : document.document_type === "counterparty" ||
+                        document.document_type === "dsn_revision" ? (
+                        <span className="text-xs text-muted-foreground">Not applicable</span>
                       ) : (
                         <span className="text-xs text-muted-foreground">All approved</span>
                       )}
                     </div>
-                    <Mono>{document.content_hash.slice(0, 16)}</Mono>
+                    {has("head_of_legal", "auditor") ? (
+                      <Mono>{document.content_hash.slice(0, 16)}</Mono>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {document.template_version_ref ?? "Not stated"}
+                      </span>
+                    )}
                     <div className="text-xs">v{document.version}</div>
                   </Row>
                 </Link>
@@ -1148,12 +1320,17 @@ export default function MatterDetail() {
             */}
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span>
-                Both decide against{" "}
-                <Mono>
-                  {(
-                    approvals.data.find((a) => a.decision !== "invalidated") ?? approvals.data[0]
-                  ).document_hash.slice(0, 16)}
-                </Mono>
+                Both decide against the same version of the document.
+                {has("head_of_legal", "auditor") ? (
+                  <>
+                    {" "}
+                    <Mono>
+                      {(
+                        approvals.data.find((a) => a.decision !== "invalidated") ?? approvals.data[0]
+                      ).document_hash.slice(0, 16)}
+                    </Mono>
+                  </>
+                ) : null}
               </span>
               <span>Any edit to it invalidates every decision already given.</span>
             </div>
@@ -1181,7 +1358,7 @@ export default function MatterDetail() {
         <Card>
           <CardHeader
             title="Decision log"
-            subtitle="Entries cannot be silently deleted, only superseded, and they feed institutional memory."
+            subtitle="Entries cannot be silently deleted, only superseded, and they feed past matters and approved precedents."
           />
           <div>
             {decisions.loading ? (
@@ -1231,7 +1408,7 @@ export default function MatterDetail() {
             ) : !trace.data?.length ? (
               <Empty
                 title="No AI capability has run on this matter"
-                detail="Nothing runs as an unnamed model call, so an empty trace means nothing ran."
+                detail="Every AI step is recorded with the capability that ran it, so an empty trace means nothing ran."
               />
             ) : (
               trace.data.map((interaction) => (
@@ -1272,6 +1449,8 @@ export default function MatterDetail() {
           </div>
         </Card>
       ) : null}
+
+      {tab === "history" ? <MatterHistory matterId={matterId} /> : null}
     </div>
   );
 }

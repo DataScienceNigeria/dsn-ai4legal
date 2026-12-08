@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select
 from app.core import access
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, NotFound
+from app.db import search as like
 from app.db.models.contract import Contract, ContractChangeRequest, ContractIssue, Obligation
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import ReviewFinding
@@ -311,7 +312,7 @@ def mark_all_read(db: Db, principal: CurrentUser, entity: WorkingEntity) -> Noti
 
 
 def _like(term: str) -> str:
-    return f"%{term.lower()}%"
+    return like.contains(term.lower())
 
 
 @router.get("/search")
@@ -338,7 +339,10 @@ def search(
         select(Matter)
         .where(
             Matter.entity == entity,
-            or_(func.lower(Matter.number).like(term), func.lower(Matter.title).like(term)),
+            or_(
+                func.lower(Matter.number).like(term, escape="\\"),
+                func.lower(Matter.title).like(term, escape="\\"),
+            ),
         )
         .order_by(Matter.created_at.desc())
         .limit(limit)
@@ -358,8 +362,8 @@ def search(
         .where(
             RequestRecord.entity == entity,
             or_(
-                func.lower(RequestRecord.reference).like(term),
-                func.lower(RequestRecord.subject).like(term),
+                func.lower(RequestRecord.reference).like(term, escape="\\"),
+                func.lower(RequestRecord.subject).like(term, escape="\\"),
             ),
         )
         .order_by(RequestRecord.created_at.desc())
@@ -380,8 +384,8 @@ def search(
         .where(
             Contract.entity == entity,
             or_(
-                func.lower(Contract.reference).like(term),
-                func.lower(Contract.agreement_type).like(term),
+                func.lower(Contract.reference).like(term, escape="\\"),
+                func.lower(Contract.agreement_type).like(term, escape="\\"),
             ),
         )
         .order_by(Contract.created_at.desc())
@@ -400,7 +404,10 @@ def search(
     for template in db.execute(
         select(Template)
         .where(
-            or_(func.lower(Template.code).like(term), func.lower(Template.name).like(term)),
+            or_(
+                func.lower(Template.code).like(term, escape="\\"),
+                func.lower(Template.name).like(term, escape="\\"),
+            ),
             Template.retired_at.is_(None),
         )
         .order_by(Template.code)
@@ -422,8 +429,8 @@ def search(
         select(Counterparty)
         .where(
             or_(
-                func.lower(Counterparty.reference).like(term),
-                func.lower(Counterparty.legal_name).like(term),
+                func.lower(Counterparty.reference).like(term, escape="\\"),
+                func.lower(Counterparty.legal_name).like(term, escape="\\"),
             )
         )
         .order_by(Counterparty.legal_name)
@@ -444,8 +451,8 @@ def search(
         .where(
             Obligation.entity == entity,
             or_(
-                func.lower(Obligation.reference).like(term),
-                func.lower(Obligation.name).like(term),
+                func.lower(Obligation.reference).like(term, escape="\\"),
+                func.lower(Obligation.name).like(term, escape="\\"),
             ),
         )
         .order_by(Obligation.due_date.asc().nulls_last())

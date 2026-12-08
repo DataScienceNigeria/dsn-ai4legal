@@ -56,6 +56,14 @@ celery_app.conf.update(
             "task": "dsn_lai.expire_agreements",
             "schedule": crontab(hour="6", minute="45"),
         },
+        "compute-disposals": {
+            "task": "dsn_lai.compute_disposals",
+            "schedule": crontab(hour="5", minute="30"),
+        },
+        "monthly-quality-sampling": {
+            "task": "dsn_lai.monthly_quality_sampling",
+            "schedule": crontab(day_of_month="1", hour="4", minute="0"),
+        },
         # A score nobody has taken this month is not evidence a capability is
         # still safe, so the schedule takes one whether or not anyone asks.
         "evaluation-sweep": {
@@ -88,7 +96,7 @@ def drain_outbox(batch: int = 50) -> int:
 
         for event in events:
             try:
-                deliver(event)
+                deliver(event, session)
                 event.status = "delivered"
                 event.delivered_at = datetime.now(UTC)
                 delivered += 1
@@ -105,7 +113,7 @@ def drain_outbox(batch: int = 50) -> int:
     return delivered
 
 
-def deliver(event: OutboxEvent) -> None:
+def deliver(event: OutboxEvent, session=None) -> None:
     """Hand an event to its transport.
 
     A transport that fails raises, so the outbox retries with backoff and
@@ -123,7 +131,8 @@ def deliver(event: OutboxEvent) -> None:
             body=str(payload.get("body") or ""),
             record_reference=payload.get("record_reference"),
             matter_id=payload.get("matter_id"),
-        )
+        ),
+        session=session,
     )
 
 
@@ -277,8 +286,8 @@ def escalate_approvals() -> int:
 
             approver = session.get(User, approval.approver_id) if approval.approver_id else None
             delegate = (
-                session.get(User, approver.delegate_id)
-                if approver and approver.delegate_id
+                session.get(User, approver.active_delegate_id)
+                if approver and approver.active_delegate_id
                 else None
             )
             recipients = [
@@ -435,6 +444,35 @@ def expire_agreements() -> list[str]:
     today = datetime.now(ZoneInfo("Africa/Lagos")).date()
     with owner_session() as session:
         return execution.expire_due(session, today)
+
+
+@celery_app.task(name="dsn_lai.compute_disposals")
+def compute_disposals() -> int:
+    from zoneinfo import ZoneInfo
+
+    from app.db.models.organisation import Organisation
+    from app.services.retention import compute_disposal
+
+    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+    total = 0
+    with owner_session() as session:
+        entities = list(session.execute(select(Organisation.entity_code)).scalars())
+        for entity in entities:
+            total += compute_disposal(session, entity, today)
+    return total
+
+
+@celery_app.task(name="dsn_lai.monthly_quality_sampling")
+def monthly_quality_sampling_task() -> dict:
+    from app.db.models.organisation import Organisation
+    from app.services.quality import monthly_quality_sampling
+
+    results = {}
+    with owner_session() as session:
+        entities = list(session.execute(select(Organisation.entity_code)).scalars())
+        for entity in entities:
+            results[entity] = monthly_quality_sampling(session, entity)
+    return results
 
 
 def _watch_reasons(session, message, horizon, silence_days: int, now, waiting_since) -> list[str]:

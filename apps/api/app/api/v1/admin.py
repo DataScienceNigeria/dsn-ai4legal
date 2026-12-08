@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -26,22 +27,23 @@ from app.db.models.evaluation import GoldenCase, GoldenSet
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.library import Template
 from app.db.models.matter import Matter
-from app.db.models.organisation import Organisation, User, UserEntity
+from app.db.models.organisation import Organisation, OrganisationSignatory, User, UserEntity
 from app.db.models.platform import (
     AuditEvent,
-    Connector,
     DeletionRequest,
-    EgressLog,
     ExportRequest,
     RetentionPolicy,
 )
+from app.db.session import owner_session
 from app.domain.enums import RECORD_CLASS_LABELS, CapabilityState, DataClass, Entity, Role
 from app.schemas.common import AuditEventOut
 from app.schemas.governance import (
     AIInteractionOut,
     CapabilityGateUpdate,
     CapabilityOut,
+    CapabilityRegisterUpdate,
     CapabilityToggle,
+    DelegationSet,
     DeletionRequestCreate,
     EvaluationRunOut,
     ExportRequestCreate,
@@ -59,6 +61,7 @@ from app.schemas.governance import (
     UserUpdate,
 )
 from app.services import evaluation
+from app.services import retention as retention_service
 
 router = APIRouter(tags=["admin"])
 
@@ -82,6 +85,59 @@ def list_capabilities(db: Db, principal: CurrentUser) -> list[CapabilityOut]:
             select(Capability).order_by(Capability.module, Capability.name)
         ).scalars()
     ]
+
+
+@router.patch("/capabilities/{code}", response_model=CapabilityOut)
+def update_capability_register(
+    code: str, payload: CapabilityRegisterUpdate, db: Db, principal: CurrentUser
+) -> CapabilityOut:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    principal.require_step_up("change an AI capability")
+    capability = db.execute(
+        select(Capability).where(Capability.code == code)
+    ).scalar_one_or_none()
+    if capability is None:
+        raise NotFound(CAPABILITY_NOT_FOUND)
+
+    role_values = {role.value for role in Role}
+    if payload.reviewer_role is not None and payload.reviewer_role.strip() not in role_values:
+        raise ValidationFailed(
+            "That reviewer role is not recognised.",
+            {"reviewer_role": "Use a real platform role."},
+        )
+
+    fields = (
+        "approved_use",
+        "permitted_data",
+        "reviewer_role",
+        "retention",
+        "region",
+        "last_reviewed_on",
+    )
+    before: dict = {}
+    after: dict = {}
+    for field_name in fields:
+        if field_name not in payload.model_fields_set:
+            continue
+        value = getattr(payload, field_name)
+        if isinstance(value, str):
+            value = value.strip() or None
+        before[field_name] = getattr(capability, field_name)
+        setattr(capability, field_name, value)
+        after[field_name] = str(value) if value is not None else None
+
+    audit.record(
+        db,
+        action="capability_register_changed",
+        object_type="capability",
+        object_id=capability.code,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        principal=principal,
+        before_state={key: (str(v) if v is not None else None) for key, v in before.items()},
+        after_state=after,
+    )
+    return _decorate(capability)
 
 
 @router.post("/capabilities/{code}/state")
@@ -513,7 +569,7 @@ def audit_events(
     from_date: date | None = None,
     to_date: date | None = None,
     limit: int = Query(default=200, le=1000),
-) -> list[AuditEvent]:
+) -> list[AuditEventOut]:
     principal.require_role(Role.ADMIN, Role.AUDITOR, Role.HEAD_OF_LEGAL)
 
     stmt = _audit_filtered(
@@ -526,9 +582,18 @@ def audit_events(
         from_date=from_date,
         to_date=to_date,
     )
-    return list(
+    rows = list(
         db.execute(stmt.order_by(AuditEvent.occurred_at.desc()).limit(limit)).scalars()
     )
+    from app.services import audit_text
+
+    descriptions = audit_text.describe_many(db, rows)
+    out: list[AuditEventOut] = []
+    for row in rows:
+        item = AuditEventOut.model_validate(row)
+        item.description = descriptions.get(row.id, "")
+        out.append(item)
+    return out
 
 
 CSV_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
@@ -646,7 +711,8 @@ def audit_events_csv(
 def verify_audit(db: Db, principal: CurrentUser) -> dict:
     """Recompute the audit chain and report any row that does not reconcile."""
     principal.require_role(Role.ADMIN, Role.AUDITOR)
-    problems = audit.verify_chain(db)
+    with owner_session() as whole_chain:
+        problems = audit.verify_chain(whole_chain)
     return {
         "reconciled": not problems,
         "problems": problems,
@@ -765,6 +831,21 @@ def update_organisation(
             "An organisation needs a legal name.",
             {"legal_name": "It is what every agreement names this entity by."},
         )
+    if "former_names" in cleaned:
+        names = cleaned["former_names"] or []
+        cleaned_names = [str(name).strip() for name in names]
+        if len(cleaned_names) > 20 or any(
+            not (2 <= len(name) <= 255) for name in cleaned_names
+        ):
+            raise ValidationFailed(
+                "Check the former names.",
+                {
+                    "former_names": (
+                        "Give up to 20 former names, each between 2 and 255 characters."
+                    )
+                },
+            )
+        cleaned["former_names"] = cleaned_names
 
     before = {field: getattr(record, field) for field in cleaned}
     for field, value in cleaned.items():
@@ -785,75 +866,202 @@ def update_organisation(
     return _organisation_out(record)
 
 
-@router.get("/connectors")
-def list_connectors(db: Db, principal: CurrentUser) -> list[dict]:
-    """Every route out of the platform, registered, owned and reviewed.
+class SignatoryIn(BaseModel):
+    name: str | None = None
+    title: str | None = None
+    email: str | None = None
+    authority_limit_ngn: float | None = None
+    active: bool | None = None
 
-    Registration is a deployment act rather than a screen: a connector is code
-    that knows how to talk to something, and a row added here would name a
-    route nothing can travel. What the register is for is the opposite
-    question, which is answerable from a screen: what routes exist, who owns
-    each one, what it may carry, and when somebody last looked at it.
-    """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
-    owners = {
-        user.id: user.name for user in db.execute(select(User)).scalars()
+
+def _signatory_out(row: OrganisationSignatory) -> dict:
+    return {
+        "id": str(row.id),
+        "entity_code": row.entity_code,
+        "name": row.name,
+        "title": row.title,
+        "email": row.email,
+        "authority_limit_ngn": float(row.authority_limit_ngn)
+        if row.authority_limit_ngn is not None
+        else None,
+        "active": row.active,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
     }
-    counts = dict(
-        db.execute(
-            select(EgressLog.connector_code, func.count(EgressLog.id)).group_by(
-                EgressLog.connector_code
-            )
-        ).all()
+
+
+def _checked_signatory(changes: dict, *, creating: bool) -> dict:
+    errors: dict[str, str] = {}
+    cleaned: dict = {}
+    if creating or "name" in changes:
+        name = (changes.get("name") or "").strip()
+        if not (2 <= len(name) <= 255):
+            errors["name"] = "Give a name between 2 and 255 characters."
+        else:
+            cleaned["name"] = name
+    if creating or "title" in changes:
+        title = (changes.get("title") or "").strip()
+        if not (2 <= len(title) <= 255):
+            errors["title"] = "Give a title between 2 and 255 characters."
+        else:
+            cleaned["title"] = title
+    if "email" in changes:
+        email = (changes.get("email") or "").strip() or None
+        if email is not None and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            errors["email"] = "Enter a valid email address, or leave it empty."
+        else:
+            cleaned["email"] = email
+    if "authority_limit_ngn" in changes:
+        limit = changes.get("authority_limit_ngn")
+        if limit is not None and limit < 0:
+            errors["authority_limit_ngn"] = "The authority limit cannot be below zero."
+        else:
+            cleaned["authority_limit_ngn"] = limit
+    if "active" in changes:
+        cleaned["active"] = bool(changes["active"])
+    if errors:
+        raise ValidationFailed("Check the signatory's details.", errors)
+    return cleaned
+
+
+def _sync_org_signatory(db, entity_code: str) -> None:
+    org = db.execute(
+        select(Organisation).where(Organisation.entity_code == entity_code)
+    ).scalar_one_or_none()
+    if org is None:
+        return
+    first = db.execute(
+        select(OrganisationSignatory)
+        .where(
+            OrganisationSignatory.entity_code == entity_code,
+            OrganisationSignatory.active.is_(True),
+        )
+        .order_by(OrganisationSignatory.created_at, OrganisationSignatory.id)
+    ).scalars().first()
+    org.signatory_name = first.name if first else None
+    org.signatory_title = first.title if first else None
+
+
+def _organisation_for_signatories(db, principal, entity_code: str) -> Organisation:
+    wanted = entity_code.upper()
+    if not principal.in_entity(wanted):
+        raise NotFound("That organisation was not found.")
+    org = db.execute(
+        select(Organisation).where(Organisation.entity_code == wanted)
+    ).scalar_one_or_none()
+    if org is None:
+        raise NotFound("That organisation was not found.")
+    return org
+
+
+@router.get("/organisations/{entity_code}/signatories")
+def list_signatories(entity_code: str, db: Db, principal: CurrentUser) -> list[dict]:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    org = _organisation_for_signatories(db, principal, entity_code)
+    rows = db.execute(
+        select(OrganisationSignatory)
+        .where(OrganisationSignatory.entity_code == org.entity_code)
+        .order_by(OrganisationSignatory.created_at, OrganisationSignatory.id)
+    ).scalars()
+    return [_signatory_out(row) for row in rows]
+
+
+@router.post("/organisations/{entity_code}/signatories", status_code=201)
+def create_signatory(
+    entity_code: str, payload: SignatoryIn, db: Db, principal: CurrentUser
+) -> dict:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    principal.require_step_up("add an organisation signatory")
+    org = _organisation_for_signatories(db, principal, entity_code)
+    cleaned = _checked_signatory(payload.model_dump(exclude_unset=True), creating=True)
+    row = OrganisationSignatory(
+        entity_code=org.entity_code,
+        name=cleaned["name"],
+        title=cleaned["title"],
+        email=cleaned.get("email"),
+        authority_limit_ngn=cleaned.get("authority_limit_ngn"),
+        active=cleaned.get("active", True),
     )
-    return [
-        {
-            "code": c.code,
-            "name": c.name,
-            "purpose": c.purpose,
-            "direction": c.direction,
-            "permitted_data_classes": c.permitted_data_classes,
-            "scopes": c.scopes,
-            "review_date": c.review_date,
-            "owner": owners.get(c.owner_id),
-            "calls": counts.get(c.code, 0),
-            "active": c.active,
-        }
-        for c in db.execute(select(Connector).order_by(Connector.name)).scalars()
-    ]
+    db.add(row)
+    db.flush()
+    _sync_org_signatory(db, org.entity_code)
+    audit.record(
+        db,
+        action="organisation_signatory_created",
+        object_type="organisation_signatory",
+        object_id=str(row.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=org.entity_code,
+        after_state=_signatory_out(row),
+    )
+    db.flush()
+    return _signatory_out(row)
 
 
-@router.get("/connectors/egress")
-def list_egress(
-    db: Db,
-    principal: CurrentUser,
-    connector: str | None = None,
-    limit: int = Query(default=50, le=200),
-) -> list[dict]:
-    """What actually went through the connectors.
+def _signatory_row(db, principal, signatory_id: uuid.UUID) -> OrganisationSignatory:
+    row = db.get(OrganisationSignatory, signatory_id)
+    if row is None or not principal.in_entity(row.entity_code):
+        raise NotFound("That signatory was not found.")
+    return row
 
-    The register says what a route is permitted to carry. This says what it
-    carried. A permitted class nothing has ever travelled under is worth
-    asking about, and so is a route with a review date in the past that is
-    still busy.
-    """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
-    statement = select(EgressLog).order_by(EgressLog.occurred_at.desc()).limit(limit)
-    if connector:
-        statement = statement.where(EgressLog.connector_code == connector)
-    return [
-        {
-            "id": str(row.id),
-            "occurred_at": row.occurred_at,
-            "connector_code": row.connector_code,
-            "purpose": row.purpose,
-            "record_reference": row.record_reference,
-            "data_class": row.data_class,
-            "result": row.result,
-            "detail": row.detail,
-        }
-        for row in db.execute(statement).scalars()
-    ]
+
+@router.patch("/organisations/signatories/{signatory_id}")
+def update_signatory(
+    signatory_id: uuid.UUID, payload: SignatoryIn, db: Db, principal: CurrentUser
+) -> dict:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    principal.require_step_up("change an organisation signatory")
+    row = _signatory_row(db, principal, signatory_id)
+    cleaned = _checked_signatory(payload.model_dump(exclude_unset=True), creating=False)
+    before = {field: getattr(row, field) for field in cleaned}
+    for field, value in cleaned.items():
+        setattr(row, field, value)
+    _sync_org_signatory(db, row.entity_code)
+    audit.record(
+        db,
+        action="organisation_signatory_updated",
+        object_type="organisation_signatory",
+        object_id=str(row.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=row.entity_code,
+        before_state={
+            k: (float(v) if k == "authority_limit_ngn" and v is not None else v)
+            for k, v in before.items()
+        },
+        after_state={
+            k: (float(v) if k == "authority_limit_ngn" and v is not None else v)
+            for k, v in cleaned.items()
+        },
+    )
+    db.flush()
+    return _signatory_out(row)
+
+
+@router.delete("/organisations/signatories/{signatory_id}")
+def deactivate_signatory(
+    signatory_id: uuid.UUID, db: Db, principal: CurrentUser
+) -> dict:
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    principal.require_step_up("deactivate an organisation signatory")
+    row = _signatory_row(db, principal, signatory_id)
+    before = _signatory_out(row)
+    row.active = False
+    _sync_org_signatory(db, row.entity_code)
+    audit.record(
+        db,
+        action="organisation_signatory_deactivated",
+        object_type="organisation_signatory",
+        object_id=str(row.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=row.entity_code,
+        before_state=before,
+        after_state=_signatory_out(row),
+    )
+    db.flush()
+    return _signatory_out(row)
 
 
 @router.get("/retention")
@@ -946,6 +1154,9 @@ def _user_row(user: User) -> dict:
         "mfa_enrolled": user.mfa_enrolled_at is not None,
         "password_must_change": bool(user.password_must_change),
         "last_login": user.last_login,
+        "delegate_id": str(user.delegate_id) if user.delegate_id else None,
+        "delegate_until": user.delegate_until,
+        "delegation_active": user.active_delegate_id is not None,
     }
 
 
@@ -1145,6 +1356,74 @@ def update_user(
     return _user_row(user)
 
 
+MAX_DELEGATION_DAYS = 90
+
+
+def delegation_errors(
+    db, user: User, delegate_id: uuid.UUID | None, until: datetime | None, now: datetime
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    if delegate_id is None:
+        if until is not None:
+            errors["delegate_id"] = "Choose who acts for this person, or clear the end date."
+        return errors
+    delegate = db.get(User, delegate_id)
+    if delegate_id == user.id:
+        errors["delegate_id"] = "Somebody cannot delegate to themselves."
+    elif delegate is None or not delegate.active:
+        errors["delegate_id"] = "Choose an active person."
+    elif not set(delegate.entity_codes) & set(user.entity_codes):
+        errors["delegate_id"] = "The delegate must belong to one of this person's entities."
+    if until is None:
+        errors["delegate_until"] = "Set the date the delegation ends."
+    elif until.tzinfo is None:
+        errors["delegate_until"] = "Give the end date with a time zone."
+    elif until <= now:
+        errors["delegate_until"] = "The end date must be in the future."
+    elif until > now + timedelta(days=MAX_DELEGATION_DAYS):
+        errors["delegate_until"] = (
+            f"A delegation can run for at most {MAX_DELEGATION_DAYS} days from today."
+        )
+    return errors
+
+
+@router.put("/users/{user_id}/delegation")
+def set_delegation(
+    user_id: uuid.UUID, payload: DelegationSet, db: Db, principal: CurrentUser
+) -> dict:
+    """Name who acts for somebody on their approvals, always with an end date."""
+    principal.require_role(*PEOPLE_ADMINS)
+    principal.require_step_up("change a delegation")
+    user = _person(db, user_id)
+    errors = delegation_errors(
+        db, user, payload.delegate_id, payload.delegate_until, datetime.now(UTC)
+    )
+    if errors:
+        raise ValidationFailed("The delegation cannot be saved.", errors)
+    before = {
+        "delegate_id": str(user.delegate_id) if user.delegate_id else None,
+        "delegate_until": user.delegate_until.isoformat() if user.delegate_until else None,
+    }
+    user.delegate_id = payload.delegate_id
+    user.delegate_until = payload.delegate_until if payload.delegate_id else None
+    db.flush()
+    audit.record(
+        db,
+        action="delegation_changed",
+        object_type="app_user",
+        object_id=str(user.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        before_state=before,
+        after_state={
+            "delegate_id": str(user.delegate_id) if user.delegate_id else None,
+            "delegate_until": user.delegate_until.isoformat() if user.delegate_until else None,
+        },
+        reason=payload.reason,
+    )
+    return _user_row(user)
+
+
 @router.post("/users/{user_id}/password")
 def set_user_password(
     user_id: uuid.UUID, payload: PasswordSet, db: Db, principal: CurrentUser
@@ -1291,6 +1570,8 @@ def request_deletion(
             f"{payload.record_class} is under legal hold: {policy.hold_reason}. "
             "No role can delete it while the hold stands."
         )
+    if retention_service.reference_on_hold(db, payload.object_type, payload.object_reference):
+        raise Refused("This record is under a legal hold and cannot be deleted.")
 
     record = DeletionRequest(
         entity=entity,
@@ -1361,6 +1642,10 @@ def decide_deletion(
         raise Conflict(
             f"{record.record_class} came under legal hold after the request was raised."
         )
+    if payload.approve and retention_service.reference_on_hold(
+        db, record.object_type, record.object_reference
+    ):
+        raise Refused("This record is under a legal hold and cannot be deleted.")
 
     record.status = "approved" if payload.approve else "refused"
     record.approver_id = uuid.UUID(principal.user_id)
@@ -1397,6 +1682,10 @@ def issue_deletion_certificate(
             "certificate_reference": record.certificate_reference,
             "certificate": record.certificate,
         }
+    if retention_service.reference_on_hold(
+        db, record.object_type, record.object_reference
+    ):
+        raise Refused("This record is under a legal hold and cannot be deleted.")
 
     executed_at = datetime.now(UTC)
     reference = f"DEL-{executed_at:%Y}-{uuid.uuid4().hex[:8].upper()}"
@@ -1550,6 +1839,21 @@ def decide_export(
             "A bulk export cannot be approved by the person who asked for it."
         )
 
+    built: tuple[str, int] | None = None
+    if payload.approve:
+        from app.services import matter_export, storage
+
+        data, count = matter_export.build_bulk_export(db, record, principal)
+        from app.core.config import settings
+
+        if settings.dsnlai_storage_backend == "azure":
+            from app.services.connectors import ensure_active
+
+            ensure_active(db, "object_storage")
+        file_key = f"exports/{record.entity}/{uuid.uuid4()}.zip"
+        storage.store.put(file_key, data, "application/zip")
+        built = (file_key, count)
+
     record.status = "approved" if payload.approve else "refused"
     record.approver_id = uuid.UUID(principal.user_id)
     record.decided_at = datetime.now(UTC)
@@ -1565,7 +1869,31 @@ def decide_export(
         entity=record.entity,
         after_state={"status": record.status, "reason": payload.reason},
     )
-    return {"id": str(record.id), "status": record.status}
+    if built is not None:
+        file_key, count = built
+        record.file_key = file_key
+        record.row_count = count
+        record.completed_at = datetime.now(UTC)
+        record.expires_at = datetime.now(UTC) + timedelta(minutes=15)
+        record.scope = {**(record.scope or {}), "bulk": True}
+        audit.record(
+            db,
+            action="export_built",
+            object_type="export_request",
+            object_id=str(record.id),
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=record.entity,
+            after_state={"file_key": file_key, "matters": count},
+        )
+    db.flush()
+    return {
+        "id": str(record.id),
+        "status": record.status,
+        "file_key": record.file_key,
+        "expires_at": record.expires_at,
+        "row_count": record.row_count,
+    }
 
 
 @router.get("/exports")
@@ -1580,6 +1908,10 @@ def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
             "status": row.status,
             "created_at": row.created_at,
             "decided_at": row.decided_at,
+            "file_key": row.file_key,
+            "expires_at": row.expires_at,
+            "row_count": row.row_count,
+            "completed_at": row.completed_at,
         }
         for row in db.execute(
             select(ExportRequest)
@@ -1750,7 +2082,9 @@ def _cleanup_preview(db, principal, classes: list[str], older_than_days: int) ->
             db.execute(select(Contract).where(Contract.matter_id == matter.id)).scalars()
         )
         reason: str | None = None
-        if matter.record_class == "live":
+        if retention_service.is_on_hold(db, "matter", matter.id):
+            reason = "Legal hold"
+        elif matter.record_class == "live":
             reason = "This matter is live."
         elif any(c.record_class == "live" for c in contracts):
             reason = "A contract on this matter is live."

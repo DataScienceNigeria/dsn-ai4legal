@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
@@ -92,6 +93,10 @@ class SourceOut(BaseModel):
     kind: str
     detail: str | None = None
     quote: str | None = None
+    document_id: str | None = None
+    document_version: int | None = None
+    clause_code: str | None = None
+    clause_version: str | None = None
 
 
 class AnswerOut(BaseModel):
@@ -176,12 +181,24 @@ class PartyChangeImpact(BaseModel):
     matter_numbers: list[str] = Field(default_factory=list)
 
 
+class CounterpartySignatory(BaseModel):
+    name: str
+    title: str
+    email: str | None = None
+
+
 class CounterpartyOut(ApiModel):
     id: UUID
     reference: str
     legal_name: str
+    short_name: str | None = None
+    former_names: list[str] = Field(default_factory=list)
+    signatories: list[CounterpartySignatory] = Field(default_factory=list)
+    verification_status: str = "unverified"
+    verified_source: str | None = None
+    verified_on: date | None = None
+    verified_by_id: UUID | None = None
     aliases: list[str]
-    trading_names: list[str]
     counterparty_type: str
     registration_number: str | None
     domain: str | None
@@ -200,12 +217,16 @@ class CounterpartyOut(ApiModel):
 
 class CounterpartyUpdate(BaseModel):
     legal_name: str | None = Field(default=None, min_length=2, max_length=255)
+    short_name: str | None = Field(default=None, max_length=128)
+    former_names: list[str] | None = None
+    signatories: list[CounterpartySignatory] | None = None
     counterparty_type: str | None = None
     registration_number: str | None = Field(default=None, max_length=64)
     domain: str | None = Field(default=None, max_length=255)
     jurisdiction: str | None = Field(default=None, min_length=2, max_length=64)
     relationship_class: str | None = None
     negotiation_notes: str | None = None
+    reason: str | None = Field(default=None, max_length=2000)
     #: One line, as it should read in a preamble. Stored on the address list as
     #: the registered entry, which is what an agreement names.
     registered_address: str | None = None
@@ -213,6 +234,9 @@ class CounterpartyUpdate(BaseModel):
 
 class CounterpartyCreate(BaseModel):
     legal_name: str
+    short_name: str | None = Field(default=None, max_length=128)
+    former_names: list[str] = Field(default_factory=list)
+    signatories: list[CounterpartySignatory] = Field(default_factory=list)
     counterparty_type: str = "company"
     registration_number: str | None = None
     registered_address: str | None = None
@@ -255,8 +279,13 @@ class CounterpartyCreateResult(BaseModel):
 
 
 class MergeRequest(BaseModel):
-    into_id: UUID
+    target_id: UUID | None = None
+    into_id: UUID | None = None
     reason: str
+
+    @property
+    def resolved_target_id(self) -> UUID | None:
+        return self.target_id or self.into_id
 
 
 class VendorOut(ApiModel):
@@ -494,6 +523,14 @@ class CapabilityOut(ApiModel):
     gate_enforced: bool = True
     passes_gate: bool = False
     gate_status: str = "not_measured"
+    provider: str | None = None
+    model: str | None = None
+    region: str | None = None
+    retention: str | None = None
+    approved_use: str | None = None
+    permitted_data: str | None = None
+    reviewer_role: str | None = None
+    last_reviewed_on: date | None = None
 
 
 class CapabilityGateUpdate(BaseModel):
@@ -504,6 +541,15 @@ class CapabilityGateUpdate(BaseModel):
     gate_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     gate_enforced: bool = True
     reason: str = Field(min_length=4, max_length=500)
+
+
+class CapabilityRegisterUpdate(BaseModel):
+    approved_use: str | None = Field(default=None, max_length=2000)
+    permitted_data: str | None = Field(default=None, max_length=2000)
+    reviewer_role: str | None = Field(default=None, max_length=32)
+    retention: str | None = Field(default=None, max_length=500)
+    region: str | None = Field(default=None, max_length=64)
+    last_reviewed_on: date | None = None
 
 
 class GoldenCaseCreate(BaseModel):
@@ -642,6 +688,7 @@ class OperationalReport(BaseModel):
     turnaround_median_hours: float | None
     obligations_overdue: int
     reviews_overdue: int
+    meta: dict | None = None
 
 
 class AiQualityRow(BaseModel):
@@ -744,6 +791,18 @@ class UserUpdate(BaseModel):
     reason: str = Field(min_length=4, max_length=500)
 
 
+class DelegationSet(BaseModel):
+    """Who acts for somebody on their approvals, and until when.
+
+    Clearing the delegate clears the end date with it. A delegate always has
+    an end date: a permanent stand-in is a second approver nobody chose.
+    """
+
+    delegate_id: uuid.UUID | None = None
+    delegate_until: datetime | None = None
+    reason: str = Field(min_length=4, max_length=500)
+
+
 class PasswordSet(BaseModel):
     """Setting a password for somebody else.
 
@@ -771,6 +830,8 @@ class OrganisationOut(ApiModel):
     id: UUID
     entity_code: str
     legal_name: str
+    short_name: str | None = None
+    former_names: list[str] = Field(default_factory=list)
     trading_name: str | None = None
     registration_number: str | None = None
     tax_identification_number: str | None = None
@@ -789,6 +850,8 @@ class OrganisationOut(ApiModel):
 
 class OrganisationUpdate(BaseModel):
     legal_name: str | None = Field(default=None, min_length=2, max_length=255)
+    short_name: str | None = Field(default=None, max_length=64)
+    former_names: list[str] | None = None
     trading_name: str | None = Field(default=None, max_length=255)
     registration_number: str | None = Field(default=None, max_length=64)
     tax_identification_number: str | None = Field(default=None, max_length=64)

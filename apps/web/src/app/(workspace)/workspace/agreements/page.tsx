@@ -36,6 +36,7 @@ import {
 import { api, query as queryString, view } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { Contract, Obligation } from "@/lib/types";
+import { AGREEMENT_TYPE_LABELS, labelFor } from "@/lib/copy";
 import { cn, formatDate, titleCase } from "@/lib/utils";
 
 /*
@@ -62,7 +63,7 @@ function ContractPanel({
     <Modal
       open
       title={contract.reference}
-      subtitle={`${titleCase(contract.agreement_type)} with ${contract.counterparty?.legal_name ?? "an unlinked counterparty"}`}
+      subtitle={`${labelFor(AGREEMENT_TYPE_LABELS, contract.agreement_type)} with ${contract.counterparty?.legal_name ?? "an unlinked counterparty"}`}
       width="lg"
       onClose={onClose}
     >
@@ -117,7 +118,7 @@ function ContractPanel({
       <Card>
         <CardHeader
           title="Provenance"
-          subtitle="Which template version, which clause versions, and which hash was signed."
+          subtitle="Which template version and which clause versions were signed."
         />
         <CardBody>
           <DataState
@@ -489,7 +490,7 @@ export default function Agreements() {
                   <div className="min-w-0 truncate">
                     {contract.counterparty?.legal_name ?? "Not linked"}
                   </div>
-                  <div className="text-xs">{titleCase(contract.agreement_type)}</div>
+                  <div className="text-xs">{labelFor(AGREEMENT_TYPE_LABELS, contract.agreement_type)}</div>
                   <div className="text-xs">
                     {contract.executed_at ? (
                       formatDate(contract.executed_at)

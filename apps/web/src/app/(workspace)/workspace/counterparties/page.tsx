@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { CounterpartyDetail } from "@/components/app/counterparty-detail";
+import { CounterpartyMergeRequests } from "@/components/app/counterparty-merge-requests";
 import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { RecordClassTrigger } from "@/components/app/record-class-action";
 import { useRoles, useSession } from "@/components/app/session";
@@ -432,13 +434,15 @@ function MergeCounterparty({
   const [into, setInto] = React.useState("");
   const [reason, setReason] = React.useState("");
 
+  const [proposed, setProposed] = React.useState(false);
   const merge = useAction(async () => {
     await api(`/counterparties/${row.id}/merge`, {
       method: "POST",
-      body: { into_id: into, reason },
+      body: { target_id: into, reason: reason.trim() },
     });
     onDone();
     setOpen(false);
+    setProposed(true);
   });
 
   if (!has("counsel", "head_of_legal")) return null;
@@ -448,10 +452,15 @@ function MergeCounterparty({
       <Button size="sm" variant="destructive" onClick={() => setOpen(true)}>
         Merge
       </Button>
+      {proposed ? (
+        <Notice tone="info" title="Merge proposed">
+          Another Legal person must approve it.
+        </Notice>
+      ) : null}
       <Modal
         open={open}
         title={`Merge ${row.legal_name}`}
-        subtitle="The surviving record keeps its identifier and inherits the matters, contracts and positions of the one being merged."
+        subtitle="Proposing a merge does not change any record. Another Legal person must approve it before the matters, contracts and positions move."
         width="sm"
         onClose={() => setOpen(false)}
         footer={
@@ -459,10 +468,10 @@ function MergeCounterparty({
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               variant="destructive"
-              disabled={!into || reason.trim().length < 5 || merge.busy}
+              disabled={!into || reason.trim().length < 10 || merge.busy}
               onClick={() => void merge.run()}
             >
-              Merge them
+              Propose the merge
             </Button>
           </>
         }
@@ -477,7 +486,12 @@ function MergeCounterparty({
             ))}
           </Select>
         </Field>
-        <Field label="Reason" required>
+        <Field
+          label="Reason"
+          required
+          hint="Between 10 and 2000 characters."
+          error={merge.error?.fieldErrors?.reason ?? null}
+        >
           <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
         {merge.error ? <Refusal title="That merge was refused" reason={merge.error.message} /> : null}
@@ -605,7 +619,8 @@ function PartyRow({
         </div>
       </Row>
       {expanded ? (
-        <div className="border-b bg-muted/30 p-4">
+        <div className="space-y-4 border-b bg-muted/30 p-4">
+          <CounterpartyDetail row={row} onChanged={onChanged} />
           <History id={row.id} />
         </div>
       ) : null}
@@ -803,6 +818,7 @@ export default function Counterparties() {
       <Tabs
         tabs={[
           { id: "counterparties", label: "Counterparties" },
+          { id: "merge-requests", label: "Merge requests" },
           { id: "vendors", label: "Vendors" },
           { id: "positions", label: "Positions" },
         ]}
@@ -811,6 +827,7 @@ export default function Counterparties() {
       />
 
       {tab === "counterparties" ? <Parties entity={entity} /> : null}
+      {tab === "merge-requests" ? <CounterpartyMergeRequests /> : null}
       {tab === "vendors" ? <Vendors entity={entity} /> : null}
       {tab === "positions" ? <Positions /> : null}
     </div>

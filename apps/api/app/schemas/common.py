@@ -95,6 +95,12 @@ class AuditEventOut(ApiModel):
     session_id: str | None
     previous_digest: str | None
     digest: str
+    actor_role: str | None = None
+    reason: str | None = None
+    related_type: str | None = None
+    related_id: str | None = None
+    matter_id: UUID | None = None
+    description: str = ""
 
 
 class DateRange(BaseModel):

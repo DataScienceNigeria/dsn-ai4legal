@@ -390,6 +390,9 @@ def dismiss_finding(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        reason=reason,
         detail=f"{finding.category} on {finding.field or 'document'} dismissed: {reason}",
     )
     db.flush()
@@ -427,6 +430,9 @@ def override_review(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        reason=reason,
         detail=f"{review.stage} review proceeded without the agent: {reason}",
     )
     return _review_out(review)

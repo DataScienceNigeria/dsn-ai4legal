@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from app.ai import retrieval
@@ -21,7 +22,7 @@ from app.ai.gateway import (
 )
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, Refused
+from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
 from app.db.models.ai import AIInteraction
 from app.db.models.contract import Contract, Obligation
 from app.db.models.conversation import Conversation, ConversationTurn
@@ -31,6 +32,7 @@ from app.db.models.governance import Communication, ExtractedValue
 from app.db.models.intake import Attachment
 from app.db.models.library import Clause, Playbook, PlaybookVersion
 from app.db.models.matter import DecisionRecord, Matter
+from app.db.models.organisation import User
 from app.domain.enums import (
     CommunicationClass,
     DataClass,
@@ -294,7 +296,20 @@ def _answer(
         question=question,
         answer=_prose(envelope.output),
         sources=[
-            SourceOut(**source.model_dump(include={"reference", "kind", "detail", "quote"}))
+            SourceOut(
+                **source.model_dump(
+                    include={
+                        "reference",
+                        "kind",
+                        "detail",
+                        "quote",
+                        "document_id",
+                        "document_version",
+                        "clause_code",
+                        "clause_version",
+                    }
+                )
+            )
             for source in envelope.sources
         ],
         note=envelope.output.get("note"),
@@ -1175,14 +1190,30 @@ def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser
         open_items=open_items,
         style_report=style_report,
         consistency_checks=[c.as_dict() for c in checks],
+        ai_proposed=True,
+        input_values={"ai_interaction_id": envelope.interaction_id},
     )
     db.add(document)
     db.flush()
 
-    matter.status = MatterState.DRAFTING.value
+    audit.record(
+        db,
+        action="ai_draft_proposed",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        related_type="document",
+        related_id=str(document.id),
+        after_state={"interaction_id": envelope.interaction_id, "version": document.version},
+    )
 
     return {
         "document_id": str(document.id),
+        "ai_proposed": True,
         "interaction_id": envelope.interaction_id,
         "novel_clause_count": document.novel_clause_count,
         "open_items": open_items,
@@ -1192,6 +1223,153 @@ def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser
         "checks": [c.as_dict() for c in checks],
         "requires_human": True,
         "required_role": envelope.required_role,
+    }
+
+
+class DraftDecision(BaseModel):
+    decision: str
+    reason: str | None = None
+
+
+def _linked_interaction(db, document: Document):
+    stored = (document.input_values or {}).get("ai_interaction_id")
+    if stored:
+        found = db.execute(
+            select(AIInteraction).where(AIInteraction.interaction_id == stored)
+        ).scalar_one_or_none()
+        if found is not None:
+            return found
+    if document.matter_id:
+        return (
+            db.execute(
+                select(AIInteraction)
+                .where(
+                    AIInteraction.matter_id == document.matter_id,
+                    AIInteraction.capability_code == "ai_first_draft",
+                )
+                .order_by(AIInteraction.created_at.desc())
+            )
+            .scalars()
+            .first()
+        )
+    return None
+
+
+@router.post("/drafts/{document_id}/accept")
+def decide_ai_draft(
+    document_id: uuid.UUID, payload: DraftDecision, db: Db, principal: CurrentUser
+) -> dict:
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    document = db.get(Document, document_id)
+    if document is None or not principal.in_entity(document.entity):
+        raise NotFound("That draft was not found.")
+    from app.core import access
+
+    access.ensure_document(db, principal, document, "That draft was not found.")
+
+    decision = (payload.decision or "").strip()
+    if decision not in {"accept", "reject"}:
+        raise ValidationFailed(
+            "A draft decision is required.",
+            {"decision": "Use accept or reject."},
+        )
+    reason = (payload.reason or "").strip()
+    if decision == "reject" and not (10 <= len(reason) <= 2000):
+        raise ValidationFailed(
+            "A reason is required to reject an AI draft.",
+            {"reason": "Give a reason between 10 and 2000 characters."},
+        )
+    if decision == "accept" and len(reason) > 2000:
+        raise ValidationFailed(
+            "That reason is too long.",
+            {"reason": "Use at most 2000 characters."},
+        )
+
+    values = dict(document.input_values or {})
+    if document.accepted_at is not None or values.get("ai_rejected"):
+        raise Conflict("That AI draft has already been decided.")
+
+    now = datetime.now(UTC)
+    actor_id = uuid.UUID(principal.user_id)
+    if db.get(User, actor_id) is None:
+        actor_id = None
+    matter = db.get(Matter, document.matter_id) if document.matter_id else None
+
+    if decision == "accept":
+        document.ai_proposed = False
+        document.accepted_by_id = actor_id
+        document.accepted_at = now
+        if matter is not None:
+            from app.domain.state_machine import can_transition
+
+            current = MatterState(matter.status)
+            previous = (
+                MatterState(matter.state_before_hold) if matter.state_before_hold else None
+            )
+            if can_transition(current, MatterState.DRAFTING, previous):
+                from app.db.models.matter import MatterTransition
+
+                matter.status = MatterState.DRAFTING.value
+                db.add(
+                    MatterTransition(
+                        matter_id=matter.id,
+                        from_state=current.value,
+                        to_state=MatterState.DRAFTING.value,
+                        reason=reason or None,
+                        actor_id=actor_id,
+                        occurred_at=now,
+                        clock_running=True,
+                    )
+                )
+    else:
+        values["ai_rejected"] = True
+        values["ai_rejected_by_id"] = str(principal.user_id)
+        values["ai_rejected_at"] = now.isoformat()
+        values["ai_rejection_reason"] = reason
+        document.input_values = values
+        document.open_items = [
+            *(document.open_items or []),
+            f"AI proposal rejected by {principal.name}: {reason}",
+        ]
+
+    interaction = _linked_interaction(db, document)
+    if interaction is not None:
+        record_human_decision(
+            db,
+            interaction.interaction_id,
+            "accepted" if decision == "accept" else "rejected",
+            actor_id,
+            reason or None,
+        )
+
+    audit.record(
+        db,
+        action="ai_draft_accepted" if decision == "accept" else "ai_draft_rejected",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        matter_id=document.matter_id,
+        principal=principal,
+        reason=reason or None,
+        related_type="document",
+        related_id=str(document.id),
+        after_state={
+            "decision": decision,
+            "matter_status": matter.status if matter is not None else None,
+            "ai_proposed": document.ai_proposed,
+        },
+    )
+
+    return {
+        "document_id": str(document.id),
+        "decision": decision,
+        "ai_proposed": document.ai_proposed,
+        "accepted_by_id": str(document.accepted_by_id) if document.accepted_by_id else None,
+        "accepted_at": document.accepted_at.isoformat() if document.accepted_at else None,
+        "matter_status": matter.status if matter is not None else None,
+        "interaction_id": interaction.interaction_id if interaction is not None else None,
     }
 
 

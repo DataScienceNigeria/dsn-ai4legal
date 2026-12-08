@@ -65,6 +65,15 @@ class Capability(UUIDPrimaryKey, Timestamped, Base):
     prompt_reference: Mapped[str | None] = mapped_column(String(128))
     tools_allowed: Mapped[list[str]] = mapped_column(JSONB, default=list)
 
+    provider: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(128))
+    region: Mapped[str | None] = mapped_column(String(64))
+    retention: Mapped[str | None] = mapped_column(Text)
+    approved_use: Mapped[str | None] = mapped_column(Text)
+    permitted_data: Mapped[str | None] = mapped_column(Text)
+    reviewer_role: Mapped[str | None] = mapped_column(String(32))
+    last_reviewed_on: Mapped[date | None] = mapped_column(Date)
+
     gate_enforced: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     """Whether falling below the gate stops the capability running.
 

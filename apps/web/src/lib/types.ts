@@ -62,6 +62,9 @@ export type Matter = {
   value_amount?: number | null;
   value_currency?: string;
   permitted_transitions?: string[];
+  agreed_completion_date?: string | null;
+  agreed_by_id?: string | null;
+  agreed_at?: string | null;
   created_at?: string;
   record_class?: string;
 };
@@ -264,6 +267,7 @@ export type RequesterStatus =
   | "Under review"
   | "More information required"
   | "In progress"
+  | "On hold"
   | "Awaiting internal approval"
   | "Awaiting signature"
   | "Completed"
@@ -276,7 +280,12 @@ export type RequestStatus = {
   status: RequesterStatus;
   next_action_by: string | null;
   owner_first_name: string | null;
-  expected_date: string | null;
+  requested_date: string | null;
+  agreed_date: string | null;
+  date_state: "not_confirmed" | "on_track" | "overdue";
+  overdue_since: string | null;
+  revised: boolean;
+  revised_at: string | null;
   last_update: string;
   matter_number: string | null;
   timeline: TimelineEntry[];
@@ -337,6 +346,9 @@ export type DocumentRecord = {
   consistency_checks: Check[];
   generated_at: string | null;
   signed_copy_held: boolean;
+  ai_proposed?: boolean;
+  accepted_by_id?: string | null;
+  accepted_at?: string | null;
   drive_url: string | null;
   drive_version: string | null;
   drive_modified_at: string | null;
@@ -840,6 +852,14 @@ export type Capability = {
   gate_enforced: boolean;
   passes_gate: boolean;
   gate_status: string;
+  provider?: string | null;
+  model?: string | null;
+  region?: string | null;
+  retention?: string | null;
+  approved_use?: string | null;
+  permitted_data?: string | null;
+  reviewer_role?: string | null;
+  last_reviewed_on?: string | null;
 };
 
 export type AiInteraction = {
@@ -988,11 +1008,62 @@ export type UserRow = {
   mfa_enrolled: boolean;
   password_must_change: boolean;
   last_login: string | null;
+  delegate_id: string | null;
+  delegate_until: string | null;
+  delegation_active: boolean;
+};
+
+export type EmergencyAccessRow = {
+  id: string;
+  matter_id: string;
+  matter_reference: string | null;
+  entity: string;
+  user_id: string;
+  user_name: string | null;
+  granted_by: string | null;
+  reason: string;
+  expires_at: string;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  live: boolean;
+  created_at: string;
+};
+
+export type ReportMeta = {
+  entity: string;
+  period_start: string | null;
+  period_end: string | null;
+  population: number;
+  excluded: { non_live: number; cancelled: number };
+  generated_at: string;
+  sample_size: number | null;
+};
+
+export type CatalogueEntry = {
+  code: string;
+  name: string;
+  version: number;
+  numerator: string;
+  denominator: string;
+  unit: string;
+  period: string;
+  period_days?: number | null;
+  days?: number | null;
+  start_event: string;
+  end_event: string;
+  inclusions: string;
+  exclusions: string;
+  owner_role: string;
+  source: string;
+  what_this_counts?: string;
+  drill_down?: boolean;
 };
 
 export type ExposureReport = {
   entities: string[];
-  deviations_accepted: number;
+  entity?: string;
+  meta?: ReportMeta;
+  deviations_accepted: number | null;
   by_severity: Record<string, number>;
   by_authority: Record<string, number>;
   clauses_conceded: {
@@ -1023,7 +1094,9 @@ export type DeviationPattern = {
 
 export type InboxAccuracy = {
   window_days: number;
-  messages: number;
+  entity?: string;
+  meta?: ReportMeta;
+  messages: number | null;
   correction_rate: number | null;
   categories: {
     category: string;
@@ -1146,12 +1219,18 @@ export type AuditRow = {
   occurred_at: string;
   actor_id: string | null;
   actor_label: string;
+  actor_role?: string | null;
   entity: string | null;
   object_type: string;
   object_id: string | null;
   action: string;
   result: string;
   detail: string | null;
+  reason?: string | null;
+  related_type?: string | null;
+  related_id?: string | null;
+  matter_id?: string | null;
+  description?: string;
   before_state: Record<string, unknown> | null;
   after_state: Record<string, unknown> | null;
   ip_address: string | null;
@@ -1162,14 +1241,64 @@ export type AuditRow = {
 
 export type QualitySampleRow = {
   id: string;
+  entity?: string;
   period: string;
   object_type: string;
   object_reference: string;
   reason: string;
   reviewed: boolean;
+  status?: string;
+  reviewer_id?: string | null;
+  reviewed_at?: string | null;
+  selection?: string;
+  checklist_id?: string | null;
+  answers?: Record<string, string>;
   outcome: string | null;
   notes: string | null;
   created_at: string;
+};
+
+export type QualityChecklistRow = {
+  id: string;
+  entity: string;
+  name: string;
+  version: number;
+  agreement_type: string | null;
+  stage: string;
+  items: { code: string; question: string }[];
+  active: boolean;
+  created_by_id: string | null;
+  created_at: string | null;
+};
+
+export type QualityFindingRow = {
+  id: string;
+  sample_id: string;
+  entity: string;
+  category: string;
+  severity: string;
+  description: string;
+  action: string;
+  owner_id: string;
+  due_date: string;
+  status: string;
+  action_done_by_id: string | null;
+  action_done_at: string | null;
+  verified_by_id: string | null;
+  verified_at: string | null;
+  created_at: string | null;
+  overdue: boolean;
+};
+
+export type ReportRecord = {
+  id: string;
+  reference: string;
+  title: string;
+  status: string;
+  dates: Record<string, string | null>;
+  link: string;
+  href: string;
+  path: string;
 };
 
 export type NavCounts = {

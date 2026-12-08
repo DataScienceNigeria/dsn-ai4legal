@@ -1115,7 +1115,7 @@ def import_agreement_template(
             proposals.refuse_while_open(db, _template_item(template), open_draft, principal)
     major, minor = _next_version(template, version_label)
 
-    key = storage.upload_key(f"templates/{entity}", filename)
+    key = storage.upload_key(None, f"templates/{entity}", filename)
     storage.store.put(key, data, DOCX_MEDIA_TYPE)
 
     record = TemplateImport(

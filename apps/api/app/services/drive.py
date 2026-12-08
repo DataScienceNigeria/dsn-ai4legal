@@ -204,8 +204,28 @@ META_FIELDS = (
 )
 
 
-def metadata(file_id: str) -> DriveMeta:
+def _guard_and_log(session, entity, file_id: str) -> None:
+    if session is None:
+        return
+    from app.domain.enums import DataClass
+    from app.services import connectors as connector_guard
+    from app.services.notifications import log_egress
+
+    connector_guard.ensure_active(session, "google_drive")
+    log_egress(
+        session,
+        "google_drive",
+        "Google Drive file read",
+        DataClass.CONFIDENTIAL,
+        record_reference=entity,
+        result="success",
+        detail=file_id,
+    )
+
+
+def metadata(file_id: str, session=None, entity=None) -> DriveMeta:
     """Who changed the file last, when, and its revision, without downloading it."""
+    _guard_and_log(session, entity, file_id)
     meta = _get(f"{FILES}/{file_id}", {"supportsAllDrives": "true", "fields": META_FIELDS}).json()
     modifier = meta.get("lastModifyingUser") or {}
     return DriveMeta(
@@ -220,8 +240,9 @@ def metadata(file_id: str) -> DriveMeta:
     )
 
 
-def download(file_id: str, meta: DriveMeta) -> DriveFile:
+def download(file_id: str, meta: DriveMeta, session=None, entity=None) -> DriveFile:
     """The file as it stands now, as a .docx."""
+    _guard_and_log(session, entity, file_id)
     if meta.trashed:
         raise DriveRefused("That file is in the Drive bin. Restore it before pulling.")
 
@@ -242,5 +263,6 @@ def download(file_id: str, meta: DriveMeta) -> DriveFile:
     return DriveFile(data=response.content, meta=meta)
 
 
-def fetch(file_id: str) -> DriveFile:
-    return download(file_id, metadata(file_id))
+def fetch(file_id: str, session=None, entity=None) -> DriveFile:
+    meta = metadata(file_id, session=session, entity=entity)
+    return download(file_id, meta, session=session, entity=entity)

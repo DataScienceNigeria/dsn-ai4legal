@@ -148,7 +148,7 @@ def _store_attachments(db, communication, message, entity: str) -> int:
             )
             continue
 
-        key = storage.upload_key(f"mail/{communication.id}", item.filename)
+        key = storage.upload_key(entity, f"mail/{communication.id}", item.filename)
         storage.store.put(key, data, content_type)
         db.add(
             Attachment(

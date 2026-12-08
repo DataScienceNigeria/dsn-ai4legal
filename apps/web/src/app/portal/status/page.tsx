@@ -6,6 +6,7 @@ import * as React from "react";
 import { ConfirmDraft } from "@/components/app/confirm-draft";
 import {
   NextAction,
+  RequestDateLines,
   RequesterStatusPill,
   RequestTimeline,
 } from "@/components/app/requester-status";
@@ -21,8 +22,8 @@ import {
   Spinner,
 } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
-import type { RequestStatus } from "@/lib/types";
-import { formatDate, formatDateTime } from "@/lib/utils";
+import type { RequestStatus } from "@/lib/types-status";
+import { formatDateTime } from "@/lib/utils";
 
 /*
   Sorting matters here more than on a list Legal reads, because a requester
@@ -53,8 +54,8 @@ function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
       // A request with no date is not the most urgent thing on the page, so it
       // sorts last rather than first, which is where an empty value lands if
       // nobody thinks about it.
-      const left = a.expected_date ? when(a.expected_date) : Number.POSITIVE_INFINITY;
-      const right = b.expected_date ? when(b.expected_date) : Number.POSITIVE_INFINITY;
+      const left = a.agreed_date ? when(a.agreed_date) : Number.POSITIVE_INFINITY;
+      const right = b.agreed_date ? when(b.agreed_date) : Number.POSITIVE_INFINITY;
       return left - right;
     }
     if (order === "raised") {
@@ -128,11 +129,7 @@ export default function MyRequests() {
 
                 <RequestTimeline request={request} />
 
-                {request.expected_date ? (
-                  <div className="text-xs text-muted-foreground">
-                    Expected by {formatDate(request.expected_date)}
-                  </div>
-                ) : null}
+                <RequestDateLines request={request} />
 
                 {/*
                   The one place a requester acts rather than watches. Everything

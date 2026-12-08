@@ -23,7 +23,7 @@ from app.ai import guards
 from app.ai.envelope import AIEnvelope, Cost, EnvelopeBuilder, Route, Source, UngroundedOutput
 from app.ai.providers import PROVIDERS, ModelRequest, ProviderUnavailable, available_routes
 from app.ai.redaction import Masking
-from app.ai.retrieval import RetrievedChunk, render_context
+from app.ai.retrieval import RetrievedChunk, render_context, structured_fields
 from app.ai.routing import RouteRefused, select_route
 from app.core.errors import CapabilityDisabled
 from app.db.models.ai import AIInteraction, Capability
@@ -200,6 +200,11 @@ def invoke(session: Session, call: CapabilityCall) -> AIEnvelope:
             refusal_reason=str(exc),
         )
         return _refusal_envelope(interaction_id, capability, call, str(exc), "none", "none")
+
+    if route.provider != "offline":
+        from app.services.connectors import ensure_active
+
+        ensure_active(session, "ai_self_hosted" if route.self_hosted else "ai_hosted")
 
     user_content, injection_detected, patterns = _build_prompt(call)
 
@@ -482,7 +487,11 @@ def _record(
             input_summary=call.input_summary,
             data_class=call.data_class.value,
             retrieved_sources=[
-                {"reference": c.chunk.source_reference, "kind": c.chunk.source_type}
+                {
+                    "reference": c.chunk.source_reference,
+                    "kind": c.chunk.source_type,
+                    **structured_fields(c.chunk),
+                }
                 for c in call.context
             ],
             output=json.loads(envelope.model_dump_json())["output"] if envelope else {},

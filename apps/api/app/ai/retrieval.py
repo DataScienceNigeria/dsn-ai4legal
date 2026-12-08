@@ -50,6 +50,25 @@ TITLE_TERMS = 2
 def _nudge(weight: float) -> float:
     return 1.0 + (weight - 1.0) * WEIGHT_INFLUENCE
 
+CLAUSE_REFERENCE = re.compile(r"^(.+?)-v(\d+(?:\.\d+)*)$")
+
+
+def structured_fields(chunk: MemoryChunk) -> dict:
+    fields: dict = {
+        "document_id": str(getattr(chunk, "document_id", None))
+        if getattr(chunk, "document_id", None)
+        else None,
+        "document_version": getattr(chunk, "document_version", None),
+        "clause_code": None,
+        "clause_version": None,
+    }
+    match = CLAUSE_REFERENCE.match(chunk.source_reference or "")
+    if match and chunk.source_type in {"approved_clause", "clause", "clause_version"}:
+        fields["clause_code"] = match.group(1)
+        fields["clause_version"] = match.group(2)
+    return fields
+
+
 @dataclass
 class RetrievedChunk:
     chunk: MemoryChunk
@@ -70,6 +89,7 @@ class RetrievedChunk:
             detail=detail,
             quote=self.chunk.body[:400],
             score=round(self.score, 4),
+            **structured_fields(self.chunk),
         )
 
 def embed(texts: list[str]) -> list[list[float]]:

@@ -11,7 +11,12 @@ from app.db.models.contract import (
     SignatureRequest,
 )
 from app.db.models.conversation import Conversation, ConversationTurn
-from app.db.models.counterparty import Counterparty, Vendor
+from app.db.models.counterparty import (
+    Counterparty,
+    CounterpartyMergeRequest,
+    CounterpartyVersion,
+    Vendor,
+)
 from app.db.models.counterparty_round import MarkupOutcome, MarkupResponse
 from app.db.models.document import Document, ReviewFinding
 from app.db.models.evaluation import GoldenCase, GoldenSet
@@ -36,14 +41,22 @@ from app.db.models.library import (
     TemplateVersion,
 )
 from app.db.models.matter import (
+    CompletionDateChange,
     ConsultantReview,
     DecisionRecord,
+    EmergencyAccess,
     Matter,
     MatterAccess,
     MatterLink,
     MatterTransition,
 )
-from app.db.models.organisation import ConfigSetting, Organisation, User, UserEntity
+from app.db.models.organisation import (
+    ConfigSetting,
+    Organisation,
+    OrganisationSignatory,
+    User,
+    UserEntity,
+)
 from app.db.models.platform import (
     AuditEvent,
     Connector,
@@ -51,9 +64,12 @@ from app.db.models.platform import (
     IdempotencyKey,
     MemoryChunk,
     OutboxEvent,
+    QualitySample,
     RetentionPolicy,
 )
+from app.db.models.quality import QualityChecklist, QualityFinding
 from app.db.models.request_draft import RequestDraft
+from app.db.models.retention import DisposalItem, LegalHold
 from app.db.models.review_check import DocumentChange, GenerationFinding, GenerationReview
 
 __all__ = [
@@ -77,6 +93,7 @@ __all__ = [
     "Communication",
     "ComplianceItem",
     "ConfigSetting",
+    "CompletionDateChange",
     "ConsultantReview",
     "Connector",
     "Contract",
@@ -86,7 +103,10 @@ __all__ = [
     "Conversation",
     "ConversationTurn",
     "Counterparty",
+    "CounterpartyMergeRequest",
+    "CounterpartyVersion",
     "DecisionRecord",
+    "DisposalItem",
     "Document",
     "EgressLog",
     "GoldenCase",
@@ -94,18 +114,24 @@ __all__ = [
     "EvaluationRun",
     "ExtractedValue",
     "IdempotencyKey",
+    "LegalHold",
     "Mailbox",
     "Matter",
+    "EmergencyAccess",
     "MatterAccess",
     "MatterLink",
     "MatterTransition",
     "MemoryChunk",
     "Obligation",
     "Organisation",
+    "OrganisationSignatory",
     "OutboxEvent",
     "Playbook",
     "PlaybookVersion",
     "Product",
+    "QualityChecklist",
+    "QualityFinding",
+    "QualitySample",
     "Request",
     "RequestDraft",
     "RequestType",

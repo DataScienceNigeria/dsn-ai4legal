@@ -2623,6 +2623,175 @@ def seed_platform_config(session, owner, mailbox: str = "legal@dsn.example") -> 
                 owner_id=admin.id,
                 review_date=NOW + timedelta(days=90),
             ),
+            Connector(
+                code="google_drive",
+                name="Google Drive",
+                purpose="Reads a reviewed agreement file from a Shared Drive"
+                "through a read only service account.",
+                provider="Google",
+                data_scope="drive.readonly, service account. Files in a Shared"
+                "Drive the service account is a member of.",
+                retention="The original stays in Google Drive. A pulled file is"
+                "stored as a document version.",
+                direction="inbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                ],
+                scopes=["drive.readonly"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="smtp_mail",
+                name="SMTP mail",
+                purpose="Sends administrative notifications by SMTP with STARTTLS.",
+                provider="Configured SMTP server",
+                data_scope="SMTP submission. Recipient addresses, subject and"
+                "templated administrative body.",
+                retention="Delivered mail is held by the receiving server. The"
+                "platform keeps the outbox and egress log.",
+                direction="outbound",
+                permitted_data_classes=[DataClass.PUBLIC.value, DataClass.INTERNAL.value],
+                scopes=["smtp"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="outbound_webhook",
+                name="Outbound webhook",
+                purpose="Delivers signed notification events to a configured webhook endpoint.",
+                provider="Configured webhook endpoint",
+                data_scope="Signed HTTP POST. Connector code, recipient"
+                "addresses, subject and templated body.",
+                retention="The receiving endpoint holds what it receives. The"
+                "platform keeps the outbox and egress log.",
+                direction="outbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                ],
+                scopes=["webhook"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="ai_hosted",
+                name="Hosted AI",
+                purpose="Calls an OpenAI compatible hosted model through the AI gateway.",
+                provider="OpenAI compatible provider",
+                data_scope="Hosted model API. Capability prompts and inputs"
+                "permitted for the route data class.",
+                retention="zero_retention on the hosted enterprise route in"
+                "app/ai/routing.py. The platform keeps AIInteraction "
+                "records.",
+                direction="outbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                ],
+                scopes=["model.invoke"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="ai_self_hosted",
+                name="Self hosted AI",
+                purpose="Calls a self hosted model route through the AI gateway.",
+                provider="Self hosted",
+                data_scope="Self hosted model API. Capability prompts and inputs"
+                "permitted for the route data class.",
+                retention="zero_retention on self hosted routes in"
+                "app/ai/routing.py. The platform keeps AIInteraction "
+                "records.",
+                direction="outbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                    DataClass.RESTRICTED.value,
+                ],
+                scopes=["model.invoke"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="object_storage",
+                name="Object storage",
+                purpose="Stores document bytes in the configured local folder or"
+                "Azure Blob Storage.",
+                provider="Local file system or Azure Blob Storage",
+                data_scope="Blob read and write. Document and export file bytes.",
+                retention="Executed copies are written immutable for their"
+                "retention period where the store supports it.",
+                direction="outbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                    DataClass.RESTRICTED.value,
+                ],
+                scopes=["object.read", "object.write"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="malware_scan",
+                name="Malware scan",
+                purpose="Scans uploaded files with ClamAV before they are stored.",
+                provider="ClamAV",
+                data_scope="ClamAV daemon. Uploaded file bytes sent for scanning.",
+                retention="Scan verdict is recorded on the upload. Infected files"
+                "are quarantined by the caller.",
+                direction="outbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                    DataClass.RESTRICTED.value,
+                ],
+                scopes=["clamav.scan"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="scim_provisioning",
+                name="SCIM provisioning",
+                purpose="Provisions and deprovisions accounts from the identity directory by SCIM.",
+                provider="Configured identity directory",
+                data_scope="SCIM 2.0. Names, work emails, roles and entity memberships.",
+                retention="Provisioned accounts remain platform user records held"
+                "under retention policy.",
+                direction="inbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                ],
+                scopes=["scim.provision"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
+            Connector(
+                code="n8n_mailbox",
+                name="n8n mailbox",
+                purpose="Hands approved mailbox messages from n8n into the platform inbox.",
+                provider="n8n",
+                data_scope="Webhook hand off. Approved named mailbox messages and attachments.",
+                retention="Messages are stored as platform communications under retention policy.",
+                direction="inbound",
+                permitted_data_classes=[
+                    DataClass.PUBLIC.value,
+                    DataClass.INTERNAL.value,
+                    DataClass.CONFIDENTIAL.value,
+                ],
+                scopes=["mailbox.ingest"],
+                owner_id=admin.id,
+                review_date=NOW + timedelta(days=90),
+            ),
         ]
     )
 

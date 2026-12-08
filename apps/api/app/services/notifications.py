@@ -217,6 +217,13 @@ def notify(
     if link:
         body = f"{body}\n\nOpen it here: {link}"
     connector = assert_connector_permitted(session, connector_code, data_class)
+    from app.core.config import settings
+    from app.services.connectors import ensure_active
+
+    if settings.dsnlai_notify_transport == "smtp":
+        ensure_active(session, "smtp_mail")
+    elif settings.dsnlai_notify_transport == "webhook":
+        ensure_active(session, "outbound_webhook")
     log_egress(
         session, connector.code, subject, data_class, record_reference, "queued"
     )

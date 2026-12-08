@@ -191,7 +191,7 @@ def add_evidence(
         )
 
     name = file.filename or "evidence"
-    key = storage.upload_key(f"contracts/{contract.reference}/evidence", name)
+    key = storage.upload_key(contract.entity, f"contracts/{contract.reference}/evidence", name)
     storage.store.put(key, data, content_type)
 
     document = Document(

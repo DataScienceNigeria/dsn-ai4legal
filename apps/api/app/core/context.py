@@ -34,7 +34,8 @@ class RequestContext:
     entities: list[str] | None = None
 
 
-_current: ContextVar[RequestContext] = ContextVar("request_context", default=RequestContext())
+_OUTSIDE_A_REQUEST = RequestContext()
+_current: ContextVar[RequestContext] = ContextVar("request_context", default=_OUTSIDE_A_REQUEST)
 
 
 def set_context(context: RequestContext):
@@ -62,5 +63,11 @@ def attach_session(session_id: str | None) -> None:
 
 
 def attach_entities(entities: list[str]) -> None:
-    """Record which entities the caller belongs to, for the object store."""
-    _current.get().entities = list(entities)
+    """Record which entities the caller belongs to, for the object store.
+
+    Outside a request there is no caller, and the shared default must not
+    start refusing background work because one direct call wrote into it.
+    """
+    held = _current.get()
+    if held is not _OUTSIDE_A_REQUEST:
+        held.entities = list(entities)

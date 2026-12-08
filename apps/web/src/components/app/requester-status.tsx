@@ -1,22 +1,12 @@
 "use client";
 
-import { Pill, type Tone } from "@/components/ui";
-import type { RequestStatus, RequesterStatus } from "@/lib/types";
-import { cn } from "@/lib/utils";
-
-const TONE: Record<RequesterStatus, Tone> = {
-  Received: "neutral",
-  "Under review": "info",
-  "More information required": "warn",
-  "In progress": "info",
-  "Awaiting internal approval": "info",
-  "Awaiting signature": "info",
-  Completed: "good",
-  Closed: "neutral",
-};
+import { Pill } from "@/components/ui";
+import { REQUESTER_STATUS_TONE } from "@/lib/copy";
+import type { RequestStatus, RequesterStatus } from "@/lib/types-status";
+import { cn, formatDate } from "@/lib/utils";
 
 export function RequesterStatusPill({ status }: Readonly<{ status: RequesterStatus }>) {
-  return <Pill tone={TONE[status] ?? "neutral"}>{status}</Pill>;
+  return <Pill tone={REQUESTER_STATUS_TONE[status] ?? "neutral"}>{status}</Pill>;
 }
 
 export function NextAction({ request }: Readonly<{ request: RequestStatus }>) {
@@ -26,6 +16,28 @@ export function NextAction({ request }: Readonly<{ request: RequestStatus }>) {
     <span className={cn("text-xs", yours ? "font-medium text-warning-foreground dark:text-warning" : "text-muted-foreground")}>
       Next action by: {request.next_action_by}
     </span>
+  );
+}
+
+export function RequestDateLines({ request }: Readonly<{ request: RequestStatus }>) {
+  return (
+    <div className="space-y-1 text-xs">
+      {request.date_state === "overdue" && request.overdue_since ? (
+        <p className="flex items-center gap-1.5 font-medium text-destructive">
+          <span aria-hidden>▲</span> Overdue since {formatDate(request.overdue_since)}
+        </p>
+      ) : request.agreed_date ? (
+        <p className="text-muted-foreground">Agreed completion date: {formatDate(request.agreed_date)}</p>
+      ) : (
+        <p className="text-muted-foreground">Completion date not yet confirmed</p>
+      )}
+      {request.revised && request.revised_at ? (
+        <p className="text-muted-foreground">Revised on {formatDate(request.revised_at)}</p>
+      ) : null}
+      {request.requested_date ? (
+        <p className="text-muted-foreground">Your requested date: {formatDate(request.requested_date)}</p>
+      ) : null}
+    </div>
   );
 }
 

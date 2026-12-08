@@ -269,7 +269,7 @@ export function HistoricalImport({
 
         {rows.length > 0 ? (
           <Notice title="What filing does">
-            Each file is scanned, hashed and stored unchanged and immutable. It is recorded as signed
+            Each file is scanned and stored unchanged so that it cannot be changed. It is recorded as signed
             before the platform, with no matter, approvals or signature record behind it, and its
             text is indexed so Memory can answer from it and cite the page.
           </Notice>

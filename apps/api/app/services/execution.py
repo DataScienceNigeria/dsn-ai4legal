@@ -75,7 +75,10 @@ def _notify(db: Session, contract: Contract, matter: Matter) -> None:
             entity=matter.entity,
             kind="execution_verification_required",
             title=f"Execution verification required for {contract.reference}",
-            body=f"{contract.reference} needs execution verification by counsel or the Head of Legal.",
+            body=(
+                f"{contract.reference} needs execution verification by counsel "
+                "or the Head of Legal."
+            ),
             target=target,
             reference=contract.reference,
             matter_id=matter.id,
@@ -150,7 +153,9 @@ def create_executed_record(
 
     if executed_file:
         ext = _extension(executed_filename, executed_mime)
-        key = f"executed/{matter.number}/{content_hash[:16]}.{ext}"
+        key = storage.entity_key(
+            matter.entity, f"executed/{matter.number}/{content_hash[:16]}.{ext}"
+        )
         storage.store.put_immutable(key, executed_file, executed_mime or "application/pdf")
         executed_document = Document(
             entity=matter.entity,
@@ -224,6 +229,10 @@ def create_executed_record(
         actor_id=recorded_by.user_id if recorded_by else None,
         actor_label=recorded_by.name if recorded_by else "signature service",
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=recorded_by,
+        related_type="contract",
+        related_id=str(contract.id) if contract.id else reference,
         after_state={
             "source": source,
             "matter": matter.number,
@@ -259,6 +268,9 @@ def expire_due(db: Session, today: date) -> list[str]:
             object_id=contract.reference,
             actor_label="system",
             entity=contract.entity,
+            matter_id=contract.matter_id,
+            related_type="contract",
+            related_id=str(contract.id),
             before_state={"status": before},
             after_state={"status": "expired", "end_date": str(contract.end_date)},
         )

@@ -2,7 +2,10 @@
 
 import * as React from "react";
 
+import { Delegation, EmergencyAccessSection } from "@/components/app/access-admin";
+import { ConnectorsSection } from "@/components/app/connector-admin";
 import { Icon, type IconName } from "@/components/app/icons";
+import { DisposalQueueSection, LegalHoldsSection } from "@/components/app/legal-hold-admin";
 import { MfaEnrolment } from "@/components/app/mfa-enrolment";
 import { RetiredLibrary } from "@/components/app/retired-library";
 import { useRoles, useSession } from "@/components/app/session";
@@ -34,22 +37,19 @@ import { api, download, query } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type {
   AuditRow,
-  ConnectorRow,
   DeletionRow,
-  EgressRow,
   ExportRow,
   OrganisationRow,
   QualitySampleRow,
   RetentionRow,
   UserRow,
 } from "@/lib/types";
+import type { OrganisationSignatoryRow } from "@/lib/types-master";
 import { cn, decisionTone, entityTone, formatDateTime, titleCase } from "@/lib/utils";
 
 const RETENTION_COLS = "minmax(10rem,1fr) 6.875rem 8.75rem 8.125rem minmax(20rem,1.6fr)";
-const EXPORT_COLS = "9.375rem minmax(0,1.4fr) 7.5rem 10rem";
+const EXPORT_COLS = "9.375rem minmax(0,1.4fr) 7.5rem 10rem 11rem";
 const DELETION_COLS = "8.75rem minmax(0,1.2fr) 7.5rem 11.25rem 10rem";
-const CONNECTOR_COLS =
-  "minmax(0,1.5fr) 6.25rem 12.5rem 8.75rem 10rem 4.375rem";
 const PEOPLE_COLS = "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem";
 const PEOPLE_COLS_WRITE =
   "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem 9.375rem";
@@ -57,7 +57,7 @@ const SAMPLE_COLS = "7.5rem 9.375rem minmax(0,1fr) 8.125rem 9.375rem";
 
 
 const SAMPLE_OUTCOMES = ["sound", "minor_issue", "material_issue"];
-const AUDIT_COLS = "10.625rem 10rem minmax(0,1fr) minmax(0,13rem) 5.625rem";
+const AUDIT_COLS = "10.625rem 10rem minmax(0,1fr) 5.625rem";
 
 const RECORD_CLASSES = [
   "matter",
@@ -239,6 +239,9 @@ function Retention() {
           </div>
         </div>
       </Card>
+
+      <LegalHoldsSection />
+      <DisposalQueueSection />
     </div>
   );
 }
@@ -274,6 +277,11 @@ function Boundary() {
     approve: boolean;
   } | null>(null);
 
+  const downloadExport = useAction(async (id: string) => {
+    const link = await api<{ download_url: string }>(`/exports/${id}/download-link`);
+    await download(link.download_url, `export-${id}.zip`);
+  });
+
   const issueCertificate = useAction(async (id: string) => {
     const result = await api<{ certificate_reference: string }>(
       `/deletions/${id}/certificate`,
@@ -284,7 +292,11 @@ function Boundary() {
   });
 
   const error =
-    requestExport.error ?? decideExport.error ?? decideDeletion.error ?? issueCertificate.error;
+    requestExport.error ??
+    decideExport.error ??
+    decideDeletion.error ??
+    issueCertificate.error ??
+    downloadExport.error;
   const exportRows = exports.data ?? [];
   const deletionRows = deletions.data ?? [];
 
@@ -298,6 +310,7 @@ function Boundary() {
 
       <StepUpGate action="Approving a bulk export" state={decideExport} />
       <StepUpGate action="Approving a deletion" state={decideDeletion} />
+      <StepUpGate action="Downloading a bulk export" state={downloadExport} />
       <Confirm
         open={deciding !== null}
         title={
@@ -378,6 +391,7 @@ function Boundary() {
               <div>Reason</div>
               <div>Status</div>
               <div>Second approval</div>
+              <div>Download</div>
             </Row>
             <DataState
               loading={exports.loading}
@@ -400,6 +414,29 @@ function Boundary() {
                       busy={decideExport.busy}
                       onDecide={(approve) => setDeciding({ kind: "export", id: row.id, approve })}
                     />
+                  </div>
+                  <div>
+                    {(row as unknown as { file_key?: string | null }).file_key ? (
+                      <div className="space-y-1">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={downloadExport.busy}
+                          onClick={() => void downloadExport.run(row.id)}
+                        >
+                          Download
+                        </Button>
+                        <div className="text-xs text-muted-foreground">
+                          {(row as unknown as { expires_at?: string | null }).expires_at
+                            ? `Link expires ${formatDateTime(
+                                (row as unknown as { expires_at?: string | null }).expires_at as string,
+                              )}`
+                            : "Link valid 15 minutes"}
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Not built</span>
+                    )}
                   </div>
                 </Row>
               ))}
@@ -485,8 +522,6 @@ function Boundary() {
   );
 }
 
-const EGRESS_COLS = "11.25rem 10rem minmax(0,1fr) 8.125rem 7.5rem";
-
 function ReviewDate({ value }: Readonly<{ value: string | null }>) {
   if (value === null) {
     return <span className="text-xs text-muted-foreground">Never reviewed</span>;
@@ -507,139 +542,7 @@ function ReviewDate({ value }: Readonly<{ value: string | null }>) {
   carry, when somebody last looked at it, and what has actually gone through.
 */
 function Connectors() {
-  const connectors = useApi<ConnectorRow[]>("/connectors");
-  const [chosen, setChosen] = React.useState("");
-  const egress = useApi<EgressRow[]>(
-    `/connectors/egress${chosen ? `?connector=${encodeURIComponent(chosen)}` : ""}`,
-    [chosen],
-  );
-  const rows = connectors.data ?? [];
-  const sent = egress.data ?? [];
-
-  return (
-    <div className="space-y-4">
-      <Notice tone="info" title="Connected services">
-        Review approved connections and the data each connection may access or send.
-      </Notice>
-
-      <Card>
-        <CardHeader title="Connection register" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[68rem]">
-            <Row cols={CONNECTOR_COLS} head>
-              <div>Connector</div>
-              <div>Direction</div>
-              <div>Permitted classes</div>
-              <div>Owner</div>
-              <div>Next review</div>
-              <div>Calls</div>
-            </Row>
-            <DataState
-              loading={connectors.loading}
-              errorMessage={connectors.error?.message}
-              errorTitle="Connectors are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No connector is registered"
-            >
-              {rows.map((row) => (
-                <Row key={row.code} cols={CONNECTOR_COLS}>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">{row.name}</span>
-                      {row.active ? null : <Pill tone="neutral">Off</Pill>}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">{row.purpose}</div>
-                    {row.scopes.length > 0 ? (
-                      <div className="mt-1 truncate text-xs text-muted-foreground/80">
-                        {row.scopes.join(", ")}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="text-sm">{titleCase(row.direction)}</div>
-                  <div className="flex flex-wrap gap-1">
-                    {row.permitted_data_classes.map((value) => (
-                      <Pill key={value} tone={value === "restricted" ? "bad" : "neutral"}>
-                        {titleCase(value)}
-                      </Pill>
-                    ))}
-                  </div>
-                  <div className="truncate text-sm">
-                    {row.owner ?? <span className="text-muted-foreground">Unowned</span>}
-                  </div>
-                  <div>
-                    <ReviewDate value={row.review_date} />
-                  </div>
-                  <div>
-                    <button
-                      type="button"
-                      className="text-sm tabular-nums underline-offset-2 hover:underline"
-                      onClick={() => setChosen(chosen === row.code ? "" : row.code)}
-                    >
-                      {row.calls}
-                    </button>
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader
-          title="Recent connection activity"
-          actions={
-            <Select value={chosen} onChange={(event) => setChosen(event.target.value)}>
-              <option value="">All connectors</option>
-              {rows.map((row) => (
-                <option key={row.code} value={row.code}>
-                  {row.name}
-                </option>
-              ))}
-            </Select>
-          }
-        />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56rem]">
-            <Row cols={EGRESS_COLS} head>
-              <div>When</div>
-              <div>Connector</div>
-              <div>Purpose</div>
-              <div>Class</div>
-              <div>Result</div>
-            </Row>
-            <DataState
-              loading={egress.loading}
-              errorMessage={egress.error?.message}
-              errorTitle="The egress log is not available to you"
-              isEmpty={sent.length === 0}
-              emptyTitle="Nothing has travelled this route"
-              emptyDetail="Every outbound call writes a line here as it is made."
-            >
-              {sent.map((row) => (
-                <Row key={row.id} cols={EGRESS_COLS}>
-                  <div className="text-xs text-muted-foreground">
-                    {formatDateTime(row.occurred_at)}
-                  </div>
-                  <Mono>{row.connector_code}</Mono>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm">{row.purpose}</div>
-                    {row.record_reference ? <Mono>{row.record_reference}</Mono> : null}
-                  </div>
-                  <div className="text-sm">{titleCase(row.data_class)}</div>
-                  <div>
-                    <Pill tone={row.result === "success" ? "good" : "bad"}>
-                      {titleCase(row.result)}
-                    </Pill>
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
-      </Card>
-    </div>
-  );
+  return <ConnectorsSection />;
 }
 
 /*
@@ -1285,6 +1188,11 @@ function People() {
                       <SetPassword user={user} onDone={() => users.reload()} />
                       <ResetSecondFactor user={user} onDone={() => users.reload()} />
                       <Suspend user={user} onDone={() => users.reload()} />
+                      <Delegation
+                        user={user}
+                        people={users.data ?? []}
+                        onDone={() => users.reload()}
+                      />
                     </div>
                   ) : null}
                 </Row>
@@ -1372,6 +1280,8 @@ function AuditDetail({ event }: Readonly<{ event: AuditRow }>) {
               ["Session", event.session_id ?? "Not recorded"],
               ["Entity", event.entity ?? "None"],
               ["Position", `#${event.sequence}`],
+              ["Action", event.action.replaceAll("_", " ")],
+              ["Object", `${event.object_type}${event.object_id ? ` ${event.object_id}` : ""}`],
             ]}
           />
           <div>
@@ -1503,8 +1413,7 @@ function Audit() {
             <Row cols={AUDIT_COLS} head>
               <div>When</div>
               <div>Actor</div>
-              <div>Action</div>
-              <div>Object</div>
+              <div>Event</div>
               <div>Result</div>
             </Row>
             <DataState
@@ -1527,19 +1436,13 @@ function Audit() {
                     </button>
                     <div className="truncate text-sm">{event.actor_label}</div>
                     <div className="min-w-0">
-                      <div className="truncate text-sm">{event.action.replaceAll("_", " ")}</div>
+                      <div className="text-sm leading-snug">
+                        {event.description || event.action.replaceAll("_", " ")}
+                      </div>
                       {event.detail ? (
                         <div className="truncate text-xs text-muted-foreground">
                           {event.detail}
                         </div>
-                      ) : null}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs">{event.object_type}</div>
-                      {event.object_id ? (
-                        <Mono className="block truncate" title={event.object_id}>
-                          {event.object_id}
-                        </Mono>
                       ) : null}
                     </div>
                     <div>
@@ -1583,10 +1486,25 @@ function OrganisationCard({
   record,
   onSaved,
 }: Readonly<{ record: OrganisationRow; onSaved: () => void }>) {
+  const master = record as OrganisationRow & {
+    short_name?: string | null;
+    former_names?: string[];
+  };
+  const initialShortName = master.short_name ?? "";
+  const initialFormerNames = (master.former_names ?? []).join("\n");
   const [draft, setDraft] = React.useState<Record<string, string>>({});
+  const [shortName, setShortName] = React.useState(initialShortName);
+  const [formerText, setFormerText] = React.useState(initialFormerNames);
 
   const save = useAction(async () => {
-    await api(`/organisations/${record.entity_code}`, { method: "PATCH", body: draft });
+    await api(`/organisations/${record.entity_code}`, {
+      method: "PATCH",
+      body: {
+        ...draft,
+        short_name: shortName.trim() || null,
+        former_names: formerText.split("\n").map((v) => v.trim()).filter(Boolean),
+      },
+    });
     setDraft({});
     onSaved();
   });
@@ -1596,7 +1514,10 @@ function OrganisationCard({
   const value = (name: keyof OrganisationRow) =>
     draft[name] ?? (record[name] as string | null) ?? "";
 
-  const changed = Object.keys(draft).length > 0;
+  const changed =
+    Object.keys(draft).length > 0 ||
+    shortName !== initialShortName ||
+    formerText !== initialFormerNames;
   const tone = entityTone(record.entity_code);
   const renaming =
     typeof draft.legal_name === "string" &&
@@ -1657,6 +1578,19 @@ function OrganisationCard({
           ))}
         </div>
 
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Short name" error={save.error?.fieldErrors?.short_name}>
+            <Input value={shortName} onChange={(event) => setShortName(event.target.value)} />
+          </Field>
+          <Field
+            label="Former names"
+            hint="One name per line."
+            error={save.error?.fieldErrors?.former_names}
+          >
+            <Textarea rows={2} value={formerText} onChange={(event) => setFormerText(event.target.value)} />
+          </Field>
+        </div>
+
         <StepUpGate action="Changing an organisation's particulars" state={save} />
         <Confirm
           open={confirmingSave}
@@ -1682,10 +1616,164 @@ function OrganisationCard({
           <Button variant="primary" disabled={!changed || save.busy} onClick={() => setConfirmingSave(true)}>
             {save.busy ? "Saving" : "Save organisation details"}
           </Button>
-          {changed ? <Button variant="destructive" onClick={() => setDraft({})}>Discard changes</Button> : null}
+          {changed ? (
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setDraft({});
+                setShortName(initialShortName);
+                setFormerText(initialFormerNames);
+              }}
+            >
+              Discard changes
+            </Button>
+          ) : null}
         </Actions>
+
+        <OrganisationSignatories entityCode={record.entity_code} />
       </CardBody>
     </Card>
+  );
+}
+
+function OrganisationSignatories({ entityCode }: Readonly<{ entityCode: string }>) {
+  const { has } = useRoles();
+  const signatories = useApi<OrganisationSignatoryRow[]>(
+    `/organisations/${entityCode}/signatories`,
+    [entityCode],
+  );
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [adding, setAdding] = React.useState(false);
+  const [form, setForm] = React.useState({ name: "", title: "", email: "", limit: "" });
+
+  const body = () => ({
+    name: form.name.trim(),
+    title: form.title.trim(),
+    email: form.email.trim() || null,
+    authority_limit_ngn: form.limit.trim() === "" ? null : Number(form.limit),
+  });
+
+  const save = useAction(async () => {
+    if (editingId) {
+      await api(`/organisations/signatories/${editingId}`, { method: "PATCH", body: body() });
+    } else {
+      await api(`/organisations/${entityCode}/signatories`, { method: "POST", body: body() });
+    }
+    setEditingId(null);
+    setAdding(false);
+    setForm({ name: "", title: "", email: "", limit: "" });
+    signatories.reload();
+  });
+
+  const deactivate = useAction(async (id: string) => {
+    await api(`/organisations/signatories/${id}`, { method: "DELETE" });
+    signatories.reload();
+  });
+
+  if (!has("head_of_legal")) return null;
+  const rows = signatories.data ?? [];
+  const showForm = adding || editingId !== null;
+  const errorFor = (name: string) => save.error?.fieldErrors?.[name] ?? null;
+
+  return (
+    <div className="space-y-3 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-medium">Signatories</div>
+        <Button
+          size="sm"
+          onClick={() => {
+            setEditingId(null);
+            setAdding(true);
+            setForm({ name: "", title: "", email: "", limit: "" });
+          }}
+        >
+          Add a signatory
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        The first active signatory is copied into agreements as the default signatory.
+      </p>
+      <StepUpGate action="Changing an organisation signatory" state={save} />
+      <StepUpGate action="Deactivating an organisation signatory" state={deactivate} />
+      {save.error ? <Refusal title="That signatory was not saved" reason={save.error.message} /> : null}
+      {deactivate.error ? (
+        <Refusal title="That signatory was not deactivated" reason={deactivate.error.message} />
+      ) : null}
+      <DataState
+        loading={signatories.loading}
+        errorMessage={signatories.error?.message}
+        errorTitle="Signatories are not available to you"
+        isEmpty={rows.length === 0}
+        emptyTitle="No signatories recorded for this entity"
+      >
+        <ul className="space-y-2">
+          {rows.map((row) => (
+            <li key={row.id} className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm">
+              <span className="font-medium">{row.name}</span>
+              <span className="text-muted-foreground">{row.title}</span>
+              {row.email ? <span className="text-muted-foreground">{row.email}</span> : null}
+              {row.authority_limit_ngn !== null ? (
+                <span className="text-muted-foreground">{`Limit NGN ${row.authority_limit_ngn}`}</span>
+              ) : null}
+              <Pill tone={row.active ? "good" : "neutral"}>{row.active ? "Active" : "Inactive"}</Pill>
+              <span className="ml-auto flex gap-1">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setAdding(false);
+                    setEditingId(row.id);
+                    setForm({
+                      name: row.name,
+                      title: row.title,
+                      email: row.email ?? "",
+                      limit: row.authority_limit_ngn !== null ? String(row.authority_limit_ngn) : "",
+                    });
+                  }}
+                >
+                  Edit
+                </Button>
+                {row.active ? (
+                  <Button size="sm" variant="destructive" loading={deactivate.busy} onClick={() => void deactivate.run(row.id)}>
+                    Deactivate
+                  </Button>
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </DataState>
+      {showForm ? (
+        <div className="space-y-3 rounded-md border p-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Name" required error={errorFor("name")}>
+              <Input value={form.name} onChange={(event) => setForm((p) => ({ ...p, name: event.target.value }))} />
+            </Field>
+            <Field label="Title" required error={errorFor("title")}>
+              <Input value={form.title} onChange={(event) => setForm((p) => ({ ...p, title: event.target.value }))} />
+            </Field>
+            <Field label="Email" error={errorFor("email")}>
+              <Input value={form.email} onChange={(event) => setForm((p) => ({ ...p, email: event.target.value }))} />
+            </Field>
+            <Field label="Authority limit (NGN)" hint="Leave empty for no limit." error={errorFor("authority_limit_ngn")}>
+              <Input inputMode="decimal" value={form.limit} onChange={(event) => setForm((p) => ({ ...p, limit: event.target.value }))} />
+            </Field>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="primary" disabled={save.busy} onClick={() => void save.run()}>
+              {editingId ? "Save signatory" : "Add signatory"}
+            </Button>
+            <Button
+              onClick={() => {
+                setAdding(false);
+                setEditingId(null);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1835,6 +1923,7 @@ export default function Administration() {
   const [tab, setTab] = React.useState("retention");
   const { has } = useRoles();
   const seesRetired = has("head_of_legal", "admin");
+  const breaksGlass = has("head_of_legal");
 
   return (
     <div className="space-y-6">
@@ -1854,6 +1943,7 @@ export default function Administration() {
           { id: "quality", label: "Quality sample" },
           ...(seesRetired ? [{ id: "cleanup", label: "Test data" }] : []),
           ...(seesRetired ? [{ id: "retired", label: "Retired library" }] : []),
+          ...(breaksGlass ? [{ id: "emergency", label: "Emergency access" }] : []),
           { id: "audit", label: "Audit" },
         ]}
         active={tab}
@@ -1869,6 +1959,7 @@ export default function Administration() {
       {tab === "quality" ? <QualitySamples /> : null}
       {tab === "cleanup" && seesRetired ? <TestDataCleanup /> : null}
       {tab === "retired" && seesRetired ? <RetiredLibrary /> : null}
+      {tab === "emergency" && breaksGlass ? <EmergencyAccessSection /> : null}
       {tab === "audit" ? <Audit /> : null}
     </div>
   );

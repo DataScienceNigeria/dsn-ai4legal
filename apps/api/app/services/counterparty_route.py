@@ -489,7 +489,7 @@ def create_revision(db: Session, base: Document, principal) -> Document:
     matter = db.get(Matter, base.matter_id)
     data = revision_file(storage.store.get(base.storage_key), f"DSN revision of {base.name}")
     digest = file_hash(data)
-    key = storage.upload_key(f"matters/{matter.number}/dsn-revision", f"{base.name}.docx")
+    key = storage.upload_key(matter.entity, f"matters/{matter.number}/dsn-revision", f"{base.name}.docx")
     storage.store.put(key, data, DOCX)
     revision = Document(
         matter_id=base.matter_id,

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { Icon } from "@/components/app/icons";
+import { AiSourceLine } from "@/components/app/ai-source";
 import { AnswerBody as AnswerProse } from "@/components/app/answer";
 import { useSession } from "@/components/app/session";
 import {
@@ -106,13 +107,7 @@ function AnswerBody({ answer }: Readonly<{ answer: Answer }>) {
             </summary>
             <div className="mt-2.5 space-y-1.5">
               {answer.sources.map((source) => (
-                <div key={source.reference} className="flex items-baseline gap-2 text-sm">
-                  <Mono>{source.reference}</Mono>
-                  <span className="text-muted-foreground">
-                    {titleCase(source.kind)}
-                    {source.detail ? `, ${source.detail}` : ""}
-                  </span>
-                </div>
+                <AiSourceLine key={source.reference} source={source} />
               ))}
               {answer.interaction_id ? (
                 <div className="pt-1.5">

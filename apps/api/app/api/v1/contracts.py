@@ -21,6 +21,7 @@ from app.core.config import settings
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
 from app.core.portal import is_legal, shaped
+from app.db import search as like
 from app.db.models.contract import Approval, Contract, Obligation
 from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
@@ -139,12 +140,12 @@ def search_contracts(
             )
         )
     if q:
-        pattern = f"%{q}%"
+        pattern = like.contains(q)
         matching_counterparties = select(Counterparty.id).where(
-            Counterparty.legal_name.ilike(pattern)
+            Counterparty.legal_name.ilike(pattern, escape=like.ESCAPE)
         )
         matching_documents = select(Document.contract_id).where(
-            Document.blocks.cast(__import__("sqlalchemy").Text).ilike(pattern)
+            Document.blocks.cast(__import__("sqlalchemy").Text).ilike(pattern, escape=like.ESCAPE)
         )
         # An agreement filed from before the platform has no blocks to search,
         # only the passages its text was read into, so those are searched too.
@@ -152,14 +153,14 @@ def search_contracts(
             select(MemoryChunk.id)
             .where(
                 MemoryChunk.source_type == "contract",
-                MemoryChunk.body.ilike(pattern),
+                MemoryChunk.body.ilike(pattern, escape=like.ESCAPE),
                 MemoryChunk.source_reference.like(Contract.reference + " %"),
             )
             .exists()
         )
         stmt = stmt.where(
             or_(
-                Contract.reference.ilike(pattern),
+                Contract.reference.ilike(pattern, escape=like.ESCAPE),
                 Contract.counterparty_id.in_(matching_counterparties),
                 Contract.id.in_(matching_documents),
                 matching_passages,
@@ -523,6 +524,10 @@ def verify_execution(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=contract.entity,
+        matter_id=contract.matter_id,
+        principal=principal,
+        related_type="contract",
+        related_id=str(contract.id),
         before_state=before,
         after_state=after,
     )
@@ -545,6 +550,10 @@ def verify_execution(
                     actor_id=principal.user_id,
                     actor_label=principal.name,
                     entity=old.entity,
+                    matter_id=old.matter_id,
+                    principal=principal,
+                    related_type="contract",
+                    related_id=str(contract.id),
                     before_state={"status": old_before},
                     after_state={"status": "superseded", "superseded_by": contract.reference},
                 )
@@ -606,7 +615,7 @@ def attach_signed_file(
     digest = hashlib.sha256(data).hexdigest()
     ext = "pdf" if sniffed == "application/pdf" else "docx"
     scope = matter.number if matter else contract.reference
-    key = f"executed/{scope}/{digest[:16]}.{ext}"
+    key = storage.entity_key(contract.entity, f"executed/{scope}/{digest[:16]}.{ext}")
     storage.store.put_immutable(key, data, sniffed)
     executed = Document(
         entity=contract.entity,

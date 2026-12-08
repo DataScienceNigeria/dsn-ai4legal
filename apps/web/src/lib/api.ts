@@ -112,15 +112,36 @@ async function readProblem(response: Response): Promise<ProblemDetail> {
   try {
     const parsed = await response.json();
     if (parsed && typeof parsed === "object" && "code" in parsed) return parsed as ProblemDetail;
-    if (parsed?.detail) return { code: "error", message: String(parsed.detail) };
+    if (parsed?.detail) {
+      const detail = String(parsed.detail);
+      if (response.status >= 500 || detail === "Internal Server Error") {
+        return {
+          code: "unexpected",
+          message:
+            "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
+        };
+      }
+      return { code: "error", message: detail };
+    }
   } catch {
     // The response carried no JSON body.
   }
+  if (response.status >= 500) {
+    return {
+      code: "unexpected",
+      message:
+        "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
+    };
+  }
   return {
     code: "unexpected",
-    message: `The request failed with status ${response.status}.`,
+    message:
+      "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
   };
 }
+
+const NETWORK_MESSAGE =
+  "We could not reach the platform. Check your connection and try again. Nothing was sent.";
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { "X-Entity": options.entity ?? getEntity() };
@@ -128,12 +149,17 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (token) headers.Authorization = `Bearer ${token}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
-  const response = await fetch(`${BASE}/api/v1${path}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/api/v1${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, { code: "network", message: NETWORK_MESSAGE });
+  }
 
   if (!response.ok) {
     const problem = await readProblem(response);
@@ -236,17 +262,23 @@ export async function postForm<T>(
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const response = await fetch(`${BASE}/api/v1${path}`, {
-    method,
-    headers,
-    body: form,
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/api/v1${path}`, {
+      method,
+      headers,
+      body: form,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, { code: "network", message: NETWORK_MESSAGE });
+  }
 
   if (!response.ok) {
     let problem: ProblemDetail = {
       code: "request_failed",
-      message: `The request failed with status ${response.status}.`,
+      message:
+        "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
     };
     try {
       problem = (await response.json()) as ProblemDetail;
@@ -272,17 +304,23 @@ export async function upload<T>(
   const form = new FormData();
   form.append(field, file);
 
-  const response = await fetch(`${BASE}/api/v1${path}`, {
-    method,
-    headers,
-    body: form,
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/api/v1${path}`, {
+      method,
+      headers,
+      body: form,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, { code: "network", message: NETWORK_MESSAGE });
+  }
 
   if (!response.ok) {
     let problem: ProblemDetail = {
       code: "unexpected",
-      message: `The upload failed with status ${response.status}.`,
+      message:
+        "Something went wrong on our side. Your work has not been sent. Try again in a minute; if it keeps happening, contact the Legal team.",
     };
     try {
       const parsed = await response.json();

@@ -3,11 +3,10 @@
 import { useRouter } from "next/navigation";
 
 import { Attachments } from "@/components/app/attachments";
-import { RequesterStatusPill } from "@/components/app/requester-status";
+import { RequestDateLines, RequesterStatusPill } from "@/components/app/requester-status";
 import { Button, Card, CardBody, Mono, Notice, PageTitle, Spinner } from "@/components/ui";
 import { useApi, useQueryParams, useRouteParams } from "@/lib/hooks";
-import type { RequestStatus } from "@/lib/types";
-import { formatDate } from "@/lib/utils";
+import type { RequestStatus } from "@/lib/types-status";
 
 export default function Submitted() {
   const { requestId } = useRouteParams<{ requestId: string }>();
@@ -38,12 +37,7 @@ export default function Submitted() {
               <span className="text-sm">{data.next_action_by}</span>
             </div>
           ) : null}
-          {data.expected_date ? (
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="text-sm text-muted-foreground">Expected by</span>
-              <span className="text-sm">{formatDate(data.expected_date)}</span>
-            </div>
-          ) : null}
+          <RequestDateLines request={data} />
         </CardBody>
       </Card>
 

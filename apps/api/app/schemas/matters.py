@@ -60,6 +60,9 @@ class MatterOut(MatterListItem):
     related_contract_id: UUID | None = None
     contract_unlisted_reason: str | None = None
     permitted_transitions: list[str] = Field(default_factory=list)
+    agreed_completion_date: date | None = None
+    agreed_by_id: UUID | None = None
+    agreed_at: datetime | None = None
     created_at: datetime
 
 
@@ -388,6 +391,9 @@ class DocumentOut(ApiModel):
     sent_at: datetime | None = None
     sent_how: str | None = None
     record_class: str = "live"
+    ai_proposed: bool = False
+    accepted_by_id: UUID | None = None
+    accepted_at: datetime | None = None
 
 
 class DriveStatusOut(BaseModel):

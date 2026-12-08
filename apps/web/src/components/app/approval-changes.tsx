@@ -3,6 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { useRoles } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import {
   Button,
@@ -96,17 +97,31 @@ function ChangedParagraphs({
 }
 
 function VersionsLine({ change }: Readonly<{ change: DocumentChange }>) {
+  const { has } = useRoles();
+  const showTechnical = has("head_of_legal", "auditor");
   return (
     <p className="text-xs text-muted-foreground">
       Compared{" "}
       <Link className="text-brand underline-offset-2 hover:underline" href={`/workspace/documents/${change.from_document_id}`}>
         version {change.from_version}
-      </Link>{" "}
-      <Mono>{change.from_hash.slice(0, 12)}</Mono> with{" "}
+      </Link>
+      {showTechnical ? (
+        <>
+          {" "}
+          <Mono>{change.from_hash.slice(0, 12)}</Mono>
+        </>
+      ) : null}{" "}
+      with{" "}
       <Link className="text-brand underline-offset-2 hover:underline" href={`/workspace/documents/${change.to_document_id}`}>
         version {change.to_version}
-      </Link>{" "}
-      <Mono>{change.to_hash.slice(0, 12)}</Mono>. {TRIGGERS[change.trigger] ?? titleCase(change.trigger)}
+      </Link>
+      {showTechnical ? (
+        <>
+          {" "}
+          <Mono>{change.to_hash.slice(0, 12)}</Mono>
+        </>
+      ) : null}
+      . {TRIGGERS[change.trigger] ?? titleCase(change.trigger)}
       {change.created_by_name ? ` by ${change.created_by_name}` : ""} {formatDateTime(change.created_at)}.
     </p>
   );

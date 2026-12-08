@@ -199,7 +199,7 @@ function GenerateDialog({
       open={open}
       dismissible={!generate.busy}
       title="Generate a document"
-      subtitle="Assembly is deterministic. The same template, the same facts and the same clause versions always produce the same bytes and the same hash."
+      subtitle="The same template, the same facts and the same clause versions always produce the same document."
       onClose={onClose}
       footer={
         <>
@@ -506,6 +506,7 @@ function ApprovalDialog({
   onClose: () => void;
   onDone: () => void;
 }>) {
+  const { has } = useRoles();
   const [documentId, setDocumentId] = React.useState("");
   const gate = useReviewGate(documentId, "route this document for approval");
 
@@ -553,7 +554,7 @@ function ApprovalDialog({
         <Field
           label="Document"
           required
-          hint="Approval binds to this document's exact content hash."
+          hint="Approval binds to this exact document."
         >
           <Select value={documentId} onChange={(event) => setDocumentId(event.target.value)}>
             <option value="">Choose the document</option>
@@ -568,9 +569,14 @@ function ApprovalDialog({
 
       {chosen ? (
         <Notice tone="info" title="What routing does">
-          Every approver decides against{" "}
-          <span className="font-mono text-xs">{chosen.content_hash.slice(0, 12)}</span>.
-          Regenerating or editing the document changes that hash and invalidates every approval
+          Every approver decides against this exact document.
+          {has("head_of_legal", "auditor") ? (
+            <>
+              {" "}
+              <span className="font-mono text-xs">{chosen.content_hash.slice(0, 12)}</span>
+            </>
+          ) : null}{" "}
+          Regenerating or editing the document changes it and invalidates every approval
           already given, so nobody can approve one version and issue another.
           {chosen.drive_url
             ? " This draft is reviewed in Google Drive, so the latest Drive version is pulled, frozen and checked first. If Drive has changed, that becomes a new version and the chain binds to it."
@@ -786,7 +792,7 @@ function SignatureDialog({
     <Modal
       open={open}
       title="Request signature"
-      subtitle="A signature request binds to an approved hash. If the document changes afterwards, the request is void."
+      subtitle="A signature request is tied to the approved document. If the document changes afterwards, the request is void."
       onClose={onClose}
       footer={
         <>

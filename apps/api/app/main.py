@@ -66,6 +66,12 @@ async def lifespan(_: FastAPI):
             "API. Set it to the address the interface is served from, unless one "
             "address fronts both."
         )
+
+    if settings.dsnlai_env == "production":
+        from app.services.connectors import check_production_settings
+
+        for problem in check_production_settings(settings):
+            log.warning("Production settings: %s", problem)
     yield
 
 
@@ -136,8 +142,86 @@ app.add_middleware(
 )
 
 
+_REFUSAL_LOG: dict[tuple[str, str], float] = {}
+
+
+def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
+    try:
+        from app.core.errors import Forbidden, NotFound
+
+        if not isinstance(exc, (Forbidden, NotFound)):
+            return
+        path = request.url.path
+        if not path.startswith("/api/v1/"):
+            return
+        import re
+        import time
+
+        segments = [part for part in path.split("/") if part]
+        uuid_re = re.compile(
+            r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        )
+        object_type = None
+        object_id = None
+        matter_id = None
+        template_parts: list[str] = []
+        for index, part in enumerate(segments):
+            if uuid_re.match(part):
+                template_parts.append("{id}")
+                previous = segments[index - 1] if index else ""
+                if previous == "matters":
+                    object_type, object_id, matter_id = "matter", part, part
+                elif previous == "documents":
+                    object_type, object_id = "document", part
+                elif previous == "contracts":
+                    object_type, object_id = "contract", part
+            else:
+                template_parts.append(part)
+        if object_type is None:
+            return
+        template = "/" + "/".join(template_parts)
+
+        header = request.headers.get("authorization") or ""
+        token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        if not token:
+            return
+        from app.core import audit
+        from app.core.security import decode_token
+
+        try:
+            principal = decode_token(token)
+        except Exception:
+            return
+        if not principal.user_id:
+            return
+
+        key = (str(principal.user_id), template)
+        now = time.monotonic()
+        if now - _REFUSAL_LOG.get(key, -60.0) < 60:
+            return
+        _REFUSAL_LOG[key] = now
+
+        audit.record_refusal(
+            action="access_refused",
+            object_type=object_type,
+            object_id=object_id,
+            actor_id=principal.user_id,
+            actor_label=principal.name or "system",
+            entity=principal.entities[0] if principal.entities else None,
+            result="failure",
+            detail=f"{request.method} {template}",
+            matter_id=matter_id,
+            principal=principal,
+        )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "The access refusal audit write failed.", exc_info=True
+        )
+
+
 @app.exception_handler(PlatformError)
 def platform_error_handler(request: Request, exc: PlatformError) -> JSONResponse:
+    _audit_access_refusal(request, exc)
     return JSONResponse(status_code=exc.status_code, content=exc.payload())
 
 
@@ -174,20 +258,26 @@ def register_routers() -> None:
         approvals,
         assessments,
         auth,
+        connectors,
         consultants,
         contracts,
         counterparties,
         counterparty_paper,
         document_review,
         documents,
+        emergency_access,
+        exports,
+        history,
         library,
         library_imports,
         lifecycle,
         matters,
         obligations,
+        quality,
         reports,
         request_drafts,
         requests,
+        retention,
         scim,
         terms,
         webhooks,
@@ -204,6 +294,8 @@ def register_routers() -> None:
         library,
         library_imports,
         documents,
+        emergency_access,
+        history,
         document_review,
         counterparty_paper,
         approvals,
@@ -212,8 +304,12 @@ def register_routers() -> None:
         lifecycle,
         consultants,
         counterparties,
+        connectors,
+        retention,
+        exports,
         ai,
         assessments,
+        quality,
         reports,
         admin,
         workspace,

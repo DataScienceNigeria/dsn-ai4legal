@@ -21,6 +21,7 @@ import {
   Pill,
   Refusal,
   Row,
+  Select,
   Spinner,
   Textarea,
 } from "@/components/ui";
@@ -28,7 +29,7 @@ import { api } from "@/lib/api";
 import { useRoles } from "@/components/app/session";
 import { useAction, useApi } from "@/lib/hooks";
 import type { AiInteraction, Capability } from "@/lib/types";
-import { formatDate, titleCase } from "@/lib/utils";
+import { ROLE_LABELS, formatDate, titleCase } from "@/lib/utils";
 
 type QualityRow = {
   capability: string;
@@ -555,6 +556,149 @@ function GateEditor({
   );
 }
 
+function RegisterDetails({
+  capability,
+  canEdit,
+  onChanged,
+}: Readonly<{ capability: Capability; canEdit: boolean; onChanged: () => void }>) {
+  const [open, setOpen] = React.useState(false);
+  const [region, setRegion] = React.useState(capability.region ?? "");
+  const [retention, setRetention] = React.useState(capability.retention ?? "");
+  const [approvedUse, setApprovedUse] = React.useState(capability.approved_use ?? "");
+  const [permittedData, setPermittedData] = React.useState(capability.permitted_data ?? "");
+  const [reviewerRole, setReviewerRole] = React.useState(capability.reviewer_role ?? "");
+  const [reviewedOn, setReviewedOn] = React.useState(
+    capability.last_reviewed_on ? capability.last_reviewed_on.slice(0, 10) : "",
+  );
+
+  const save = useAction(async () => {
+    await api(`/capabilities/${capability.code}`, {
+      method: "PATCH",
+      body: {
+        region: region.trim() || null,
+        retention: retention.trim() || null,
+        approved_use: approvedUse.trim() || null,
+        permitted_data: permittedData.trim() || null,
+        reviewer_role: reviewerRole || null,
+        last_reviewed_on: reviewedOn || null,
+      },
+    });
+    onChanged();
+    setOpen(false);
+  });
+
+  const rows: [string, string][] = [
+    ["Provider", capability.provider ?? "Not recorded"],
+    ["Model", capability.model ?? "Not recorded"],
+    ["Region", capability.region ?? "Not recorded"],
+    ["Retention", capability.retention ?? "Not recorded"],
+    ["Approved use", capability.approved_use ?? "Not recorded"],
+    ["Permitted data", capability.permitted_data ?? "Not recorded"],
+    [
+      "Reviewer role",
+      capability.reviewer_role
+        ? (ROLE_LABELS[capability.reviewer_role] ?? titleCase(capability.reviewer_role))
+        : "Not recorded",
+    ],
+    [
+      "Last reviewed",
+      capability.last_reviewed_on ? formatDate(capability.last_reviewed_on) : "Not recorded",
+    ],
+    [
+      "Last evaluation",
+      capability.last_evaluated_at
+        ? `${capability.last_score_label ?? capability.last_score ?? "Measured"} on ${formatDate(capability.last_evaluated_at)}`
+        : "Never measured",
+    ],
+  ];
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          setRegion(capability.region ?? "");
+          setRetention(capability.retention ?? "");
+          setApprovedUse(capability.approved_use ?? "");
+          setPermittedData(capability.permitted_data ?? "");
+          setReviewerRole(capability.reviewer_role ?? "");
+          setReviewedOn(capability.last_reviewed_on ? capability.last_reviewed_on.slice(0, 10) : "");
+          setOpen(true);
+        }}
+      >
+        Register
+      </Button>
+      <Modal
+        open={open}
+        title={`${capability.name}, register`}
+        subtitle="Who provides this capability, where it runs, what it may be used for and who reviewed it."
+        onClose={() => setOpen(false)}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>Close</Button>
+            {canEdit ? (
+              <Button variant="primary" disabled={save.busy} loading={save.busy} onClick={() => void save.run()}>
+                {save.busy ? "Saving" : "Save the register"}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        {save.error ? (
+          <Refusal
+            title="That change was refused"
+            reason={save.error.message}
+            reasons={Object.values(save.error.fieldErrors)}
+          />
+        ) : null}
+        <dl className="space-y-1.5 text-sm">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex gap-3">
+              <dt className="w-36 shrink-0 text-muted-foreground">{label}</dt>
+              <dd className="min-w-0">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {canEdit ? (
+          <>
+            <Field label="Region" hint="Where the provider processes this capability.">
+              <Input maxLength={64} value={region} onChange={(event) => setRegion(event.target.value)} />
+            </Field>
+            <Field label="Retention" hint="How long the provider keeps what it is sent.">
+              <Textarea maxLength={500} value={retention} onChange={(event) => setRetention(event.target.value)} />
+            </Field>
+            <Field label="Approved use">
+              <Textarea maxLength={2000} value={approvedUse} onChange={(event) => setApprovedUse(event.target.value)} />
+            </Field>
+            <Field label="Permitted data">
+              <Textarea maxLength={2000} value={permittedData} onChange={(event) => setPermittedData(event.target.value)} />
+            </Field>
+            <Field label="Reviewer role">
+              <Select value={reviewerRole} onChange={(event) => setReviewerRole(event.target.value)}>
+                <option value="">Not recorded</option>
+                {Object.entries(ROLE_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Last reviewed on">
+              <Input type="date" value={reviewedOn} onChange={(event) => setReviewedOn(event.target.value)} />
+            </Field>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Only the legal lead can edit the register.
+          </p>
+        )}
+      </Modal>
+      <StepUpGate action="Changing an AI capability" state={save} />
+    </>
+  );
+}
+
 /*
   The kill switch. A capability below its gate cannot be turned back on from
   here, because the gate is the thing that decides, not the administrator.
@@ -617,6 +761,7 @@ const GATE_TONE: Record<string, "good" | "warn" | "novel"> = {
 export default function Capabilities() {
   const { has } = useRoles();
   const canToggle = has("admin", "head_of_legal");
+  const canEditRegister = has("head_of_legal");
   const capabilities = useApi<Capability[]>("/capabilities");
   const quality = useApi<QualityRow[]>("/reports/ai-quality");
   const interactions = useApi<AiInteraction[]>("/ai/interactions?limit=25");
@@ -754,6 +899,14 @@ export default function Capabilities() {
                     <Evaluation
                       capability={capability}
                       canImport={canToggle}
+                      onChanged={() => {
+                        capabilities.reload();
+                        quality.reload();
+                      }}
+                    />
+                    <RegisterDetails
+                      capability={capability}
+                      canEdit={canEditRegister}
                       onChanged={() => {
                         capabilities.reload();
                         quality.reload();

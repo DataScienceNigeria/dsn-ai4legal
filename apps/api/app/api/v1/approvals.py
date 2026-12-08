@@ -277,6 +277,10 @@ def open_approvals(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity,
+        matter_id=matter.id,
+        principal=principal,
+        related_type="document",
+        related_id=str(document.id),
         after_state={
             "chain": name,
             "steps": [step["name"] for step in steps],
@@ -370,7 +374,7 @@ def awaiting_me(db: Db, principal: CurrentUser) -> list[AwaitingDecision]:
     """
     caller = uuid.UUID(principal.user_id)
     for_whom = {caller} | set(
-        db.execute(select(User.id).where(User.delegate_id == caller)).scalars()
+        db.execute(select(User.id).where(User.delegating_to(caller))).scalars()
     )
     pending = list(
         db.execute(
@@ -531,7 +535,7 @@ def decide(
     is_delegate = False
     if approval.approver_id:
         named = db.get(User, approval.approver_id)
-        is_delegate = bool(named and named.delegate_id == caller)
+        is_delegate = bool(named and named.active_delegate_id == caller)
     if not (is_named or is_delegate):
         raise Forbidden("This approval step is assigned to someone else.")
 
@@ -621,6 +625,9 @@ def decide(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=matter.entity if matter else None,
+        matter_id=matter.id if matter else approval.matter_id,
+        principal=principal,
+        reason=payload.comments,
         after_state={
             "decision": payload.decision,
             "hash": approval.document_hash,
@@ -938,7 +945,9 @@ def _archive(db, request: SignatureRequest, certificate: dict) -> Contract:
         )
 
     if completion:
-        key = f"executed/{matter.number}/{document.content_hash[:16]}-certificate.pdf"
+        key = storage.entity_key(
+            matter.entity, f"executed/{matter.number}/{document.content_hash[:16]}-certificate.pdf"
+        )
         storage.store.put_immutable(key, completion, "application/pdf")
         certificate = {**certificate, "certificate_key": key}
 

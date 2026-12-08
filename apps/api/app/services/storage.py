@@ -14,6 +14,10 @@ that needed it and, for Azure, stops the platform starting at all.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import logging
 import pathlib
 import uuid
@@ -300,13 +304,19 @@ def sanitize_filename(filename: str | None, fallback: str = "file") -> str:
     return name
 
 
-def upload_key(entity: str, prefix: str, filename: str | None, fallback: str = "file") -> str:
+def upload_key(
+    entity: str | None, prefix: str, filename: str | None, fallback: str = "file"
+) -> str:
     """Where an uploaded file is kept: under its prefix, behind a fresh id.
 
     The id makes every key unique, so two uploads with the same name, or the
-    same bytes, can never overwrite one another in the store.
+    same bytes, can never overwrite one another in the store. Library content
+    is shared by every entity by design and passes no entity, so it is filed
+    without an entity segment; everything belonging to a deal is filed under
+    its entity.
     """
-    return entity_key(entity, f"{prefix}/{uuid.uuid4().hex}-{sanitize_filename(filename, fallback)}")
+    key = f"{prefix}/{uuid.uuid4().hex}-{sanitize_filename(filename, fallback)}"
+    return key if entity is None else entity_key(entity, key)
 
 
 def validate_upload(filename: str, content_type: str, data: bytes) -> str:
@@ -357,6 +367,52 @@ def sniff(data: bytes) -> str | None:
             else None
         )
     return None
+
+
+def make_signed_link(
+    export_id: str,
+    user_id: str,
+    expires_minutes: int = 15,
+    now: datetime | None = None,
+) -> str:
+    issued = now or datetime.now(UTC)
+    payload = {
+        "export_id": str(export_id),
+        "user_id": str(user_id),
+        "exp": int((issued + timedelta(minutes=expires_minutes)).timestamp()),
+    }
+    body = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    ).decode().rstrip("=")
+    signature = hmac.new(
+        settings.dsnlai_secret_key.encode(), body.encode(), hashlib.sha256
+    ).hexdigest()
+    return f"{body}.{signature}"
+
+
+def verify_signed_link(
+    token: str, user_id: str, now: datetime | None = None
+) -> dict | None:
+    try:
+        body, signature = str(token).split(".", 1)
+    except ValueError:
+        return None
+    expected = hmac.new(
+        settings.dsnlai_secret_key.encode(), body.encode(), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return None
+    try:
+        padded = body + "=" * (-len(body) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    except Exception:
+        return None
+    if str(payload.get("user_id")) != str(user_id):
+        return None
+    moment = now or datetime.now(UTC)
+    if int(payload.get("exp", 0)) <= int(moment.timestamp()):
+        return None
+    return payload
 
 
 def scan_upload(data: bytes) -> tuple[bool, str]:

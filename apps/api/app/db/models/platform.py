@@ -70,6 +70,11 @@ class AuditEvent(UUIDPrimaryKey, Base):
     detail: Mapped[str | None] = mapped_column(Text)
     previous_digest: Mapped[str | None] = mapped_column(String(64))
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_role: Mapped[str | None] = mapped_column(String(32))
+    reason: Mapped[str | None] = mapped_column(Text)
+    related_type: Mapped[str | None] = mapped_column(String(32))
+    related_id: Mapped[str | None] = mapped_column(String(64))
+    matter_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), index=True)
 
 class OutboxEvent(UUIDPrimaryKey, Timestamped, Base):
     """A durable outbox. Nothing that matters is delivered best-effort."""
@@ -111,6 +116,14 @@ class Connector(UUIDPrimaryKey, Timestamped, Base):
     code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(128))
+    data_scope: Mapped[str | None] = mapped_column(Text)
+    retention: Mapped[str | None] = mapped_column(Text)
+    sub_processors: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    environment: Mapped[str] = mapped_column(String(16), default="all", nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    revocation_reason: Mapped[str | None] = mapped_column(Text)
     direction: Mapped[str] = mapped_column(String(16), default="outbound")
     permitted_data_classes: Mapped[list[str]] = mapped_column(JSONB, default=list)
     scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
@@ -141,6 +154,7 @@ class RetentionPolicy(UUIDPrimaryKey, Timestamped, Base):
     __tablename__ = "retention_policy"
 
     record_class: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    trigger_event: Mapped[str] = mapped_column(String(32), default="closed", nullable=False)
     retain_years: Mapped[int] = mapped_column(Integer, default=7)
     legal_hold: Mapped[bool] = mapped_column(Boolean, default=False)
     hold_reason: Mapped[str | None] = mapped_column(Text)
@@ -203,6 +217,13 @@ class QualitySample(UUIDPrimaryKey, Timestamped, Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     outcome: Mapped[str | None] = mapped_column(String(24))
     notes: Mapped[str | None] = mapped_column(Text)
+    selection: Mapped[str] = mapped_column(
+        String(16), default="random", nullable=False, server_default="random"
+    )
+    checklist_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("quality_checklist.id", ondelete="SET NULL")
+    )
+    answers: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
 class ExportRequest(UUIDPrimaryKey, Timestamped, Base):
     """Bulk export requires approval by a second authorised user, LOP-M15-US-05.
@@ -229,6 +250,8 @@ class ExportRequest(UUIDPrimaryKey, Timestamped, Base):
     decision_reason: Mapped[str | None] = mapped_column(Text)
     row_count: Mapped[int | None] = mapped_column(Integer)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file_key: Mapped[str | None] = mapped_column(String(512))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class DeletionRequest(UUIDPrimaryKey, Timestamped, Base):
     """Defensible deletion, LOP-M15-US-04.

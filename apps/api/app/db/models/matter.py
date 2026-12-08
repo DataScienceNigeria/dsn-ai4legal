@@ -5,7 +5,7 @@ communication, approval and obligation attaches to it.
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -66,6 +66,11 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     state_before_hold: Mapped[str | None] = mapped_column(String(40))
     next_action: Mapped[str | None] = mapped_column(String(255))
     due_date: Mapped[date | None] = mapped_column(Date)
+    agreed_completion_date: Mapped[date | None] = mapped_column(Date)
+    agreed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    agreed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sla_target_hours: Mapped[int | None] = mapped_column()
     sla_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     blocker: Mapped[str | None] = mapped_column(String(255))
@@ -132,6 +137,7 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
         back_populates="matter", cascade="all, delete-orphan"
     )
 
+
 class MatterTransition(UUIDPrimaryKey, Base):
     """Every transition records actor, timestamp and reason where required.
 
@@ -157,6 +163,7 @@ class MatterTransition(UUIDPrimaryKey, Base):
     clock_running: Mapped[bool] = mapped_column(Boolean, default=True)
 
     matter: Mapped[Matter] = relationship(back_populates="transitions")
+
 
 class DecisionRecord(UUIDPrimaryKey, Timestamped, Base):
     """A decision and its reason, so the memory survives the individual.
@@ -195,6 +202,7 @@ class DecisionRecord(UUIDPrimaryKey, Timestamped, Base):
 
     matter: Mapped[Matter | None] = relationship(back_populates="decisions")
 
+
 class MatterAccess(UUIDPrimaryKey, Base):
     """Explicit naming for restricted matters."""
 
@@ -213,6 +221,37 @@ class MatterAccess(UUIDPrimaryKey, Base):
 
     matter: Mapped[Matter] = relationship(back_populates="access_grants")
 
+
+class EmergencyAccess(UUIDPrimaryKey, Timestamped, Base):
+    """Time-limited break-glass access to a restricted matter, granted by the Head of Legal."""
+
+    __tablename__ = "emergency_access"
+
+    entity: Mapped[str] = mapped_column(String(3), nullable=False, index=True)
+    matter_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("matter.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False, index=True
+    )
+    granted_by_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id")
+    )
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+    def live(self, now: datetime | None = None) -> bool:
+        return self.revoked_at is None and self.expires_at > (now or datetime.now(UTC))
+
+
 class MatterLink(UUIDPrimaryKey, Base):
     """Related work grouped, not duplicated (PRD LOP-M02-US-06)."""
 
@@ -226,6 +265,29 @@ class MatterLink(UUIDPrimaryKey, Base):
         PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="CASCADE"), nullable=False
     )
     link_type: Mapped[str] = mapped_column(String(32), default="related")
+
+
+class CompletionDateChange(UUIDPrimaryKey, Base):
+    __tablename__ = "completion_date_change"
+
+    matter_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("matter.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    entity: Mapped[str] = mapped_column(String(3), nullable=False, index=True)
+    old_date: Mapped[date | None] = mapped_column(Date)
+    new_date: Mapped[date | None] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    changed_by_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    matter: Mapped[Matter] = relationship(viewonly=True)
 
 
 class ConsultantReview(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
@@ -250,14 +312,18 @@ class ConsultantReview(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     __tablename__ = "consultant_review"
 
     matter_id: Mapped[uuid.UUID] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="CASCADE"), nullable=False,
+        PgUUID(as_uuid=True),
+        ForeignKey("matter.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     document_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("document.id", ondelete="SET NULL")
     )
     consultant_id: Mapped[uuid.UUID] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False,
+        PgUUID(as_uuid=True),
+        ForeignKey("app_user.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     requested_by_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -271,9 +337,7 @@ class ConsultantReview(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
     whole agreement to answer a question about one clause."""
 
     due_date: Mapped[date | None] = mapped_column(Date)
-    status: Mapped[str] = mapped_column(
-        String(24), default="requested", nullable=False, index=True
-    )
+    status: Mapped[str] = mapped_column(String(24), default="requested", nullable=False, index=True)
     comments: Mapped[str | None] = mapped_column(Text)
     returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

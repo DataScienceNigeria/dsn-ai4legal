@@ -1,9 +1,9 @@
 """Counterparty and vendor governance, M13."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, ForeignKey, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -32,6 +32,17 @@ class Counterparty(UUIDPrimaryKey, Timestamped, Base):
     addresses: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     contacts: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     relationship_class: Mapped[str] = mapped_column(String(64), default="commercial")
+    short_name: Mapped[str | None] = mapped_column(String(128))
+    former_names: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    signatories: Mapped[list[dict]] = mapped_column(JSONB, default=list, nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(16), default="unverified", nullable=False
+    )
+    verified_source: Mapped[str | None] = mapped_column(String(255))
+    verified_on: Mapped[date | None] = mapped_column(Date)
+    verified_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
     risk_class: Mapped[str] = mapped_column(String(32), default="standard")
     negotiation_notes: Mapped[str | None] = mapped_column(Text)
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -44,6 +55,50 @@ class Counterparty(UUIDPrimaryKey, Timestamped, Base):
     vendor: Mapped["Vendor | None"] = relationship(
         back_populates="counterparty", uselist=False, cascade="all, delete-orphan"
     )
+
+class CounterpartyVersion(UUIDPrimaryKey, Base):
+    __tablename__ = "counterparty_version"
+
+    counterparty_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("counterparty.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    changed_by_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class CounterpartyMergeRequest(UUIDPrimaryKey, Base):
+    __tablename__ = "counterparty_merge_request"
+
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("counterparty.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("counterparty.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    proposed_by_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    decided_by_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
 
 class Vendor(UUIDPrimaryKey, Timestamped, Base):
     """Vendor governance in one record, PRD LOP-M13-US-03."""

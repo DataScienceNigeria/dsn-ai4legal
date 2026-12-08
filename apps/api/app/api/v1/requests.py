@@ -21,7 +21,7 @@ from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
 from app.db.models.intake import Attachment, RequestType
 from app.db.models.intake import Request as RequestRecord
-from app.db.models.matter import Matter
+from app.db.models.matter import CompletionDateChange, Matter
 from app.db.models.organisation import User
 from app.domain import brief, intake_form, requester_status
 from app.domain.enums import ApprovalDecision, MatterState, Role
@@ -273,7 +273,7 @@ def _scan_files(accepted: dict, principal, entity: str, reference: str) -> None:
 def _store_files(db, record: RequestRecord, accepted: dict, principal) -> None:
     for name, files in accepted.items():
         for filename, content_type, data in files:
-            key = storage.upload_key(f"requests/{record.reference}", filename)
+            key = storage.upload_key(record.entity, f"requests/{record.reference}", filename)
             storage.store.put(key, data, content_type)
             db.add(
                 Attachment(
@@ -743,7 +743,7 @@ def add_attachment(
             "This file was refused and has been quarantined.", {"file": scan_detail}
         )
 
-    key = storage.upload_key(f"requests/{record.reference}", file.filename)
+    key = storage.upload_key(record.entity, f"requests/{record.reference}", file.filename)
     storage.store.put(key, data, content_type)
 
     attachment = Attachment(
@@ -1058,10 +1058,27 @@ def _status_for(db, record: RequestRecord) -> RequestStatusOut:
         owner_first_name = owner.name.split()[0] if owner else None
 
     pending = _pending_confirmation(db, record, matter)
+    change_count = 0
+    revised_at = None
+    if matter:
+        changes = list(
+            db.execute(
+                select(CompletionDateChange)
+                .where(CompletionDateChange.matter_id == matter.id)
+                .order_by(CompletionDateChange.created_at)
+            ).scalars()
+        )
+        change_count = len(changes)
+        revised_at = changes[-1].created_at if changes else None
     view = requester_status.resolve(
         record.status,
         matter.status if matter else None,
         waiting_on_requester=pending is not None,
+        requested_date=record.required_date
+        or (matter.requested_completion_date if matter else None),
+        agreed_date=matter.agreed_completion_date if matter else None,
+        change_count=change_count,
+        revised_at=revised_at,
     )
     return RequestStatusOut(
         id=record.id,
@@ -1070,7 +1087,12 @@ def _status_for(db, record: RequestRecord) -> RequestStatusOut:
         status=view.status,
         next_action_by=view.next_action_by,
         owner_first_name=owner_first_name,
-        expected_date=matter.due_date if matter else record.required_date,
+        requested_date=view.requested_date,
+        agreed_date=view.agreed_date,
+        date_state=view.date_state,
+        overdue_since=view.overdue_since,
+        revised=view.revised,
+        revised_at=view.revised_at,
         last_update=matter.updated_at if matter else record.updated_at,
         matter_number=matter.number if matter else None,
         awaiting_confirmation=(
@@ -1102,6 +1124,8 @@ def _timeline(
     path = list(requester_status.PATH)
     if status == requester_status.INFORMATION_REQUIRED:
         path.insert(1, status)
+    elif status == requester_status.ON_HOLD:
+        path.insert(path.index(requester_status.IN_PROGRESS) + 1, status)
     elif status == requester_status.CLOSED:
         path = path[:2] + [status] if closed_early else path + [status]
     current = path.index(status)

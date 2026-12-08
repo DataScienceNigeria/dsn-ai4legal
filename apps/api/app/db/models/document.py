@@ -80,6 +80,11 @@ class Document(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
         String(16), default=RecordClass.LIVE.value, nullable=False, index=True
     )
     playbook_version_ref: Mapped[str | None] = mapped_column(String(64))
+    ai_proposed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    accepted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class ReviewFinding(UUIDPrimaryKey, Timestamped, Base):
     """A deviation between counterparty paper and the playbook, M06."""
