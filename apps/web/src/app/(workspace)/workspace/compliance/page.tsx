@@ -8,24 +8,27 @@ import {
   Card,
   CardHeader,
   DataState,
+  DataTable,
   Field,
   Input,
   Modal,
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Tabs,
+  usePaged,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { ComplianceItem, UserRow } from "@/lib/types";
 import { cn, formatDate, titleCase } from "@/lib/utils";
 
-const COLS = "minmax(0,2.2fr) 6.5rem 9.5rem minmax(0,1fr) minmax(0,1.1fr) 13rem";
+const COLS = "minmax(16rem,3fr) 6.5rem 9rem minmax(0,1fr) 10rem 12rem";
 
 const RECURRENCES = ["annual", "biannual", "quarterly", "monthly", "one_off", "event_driven"];
 
@@ -112,10 +115,10 @@ function DueCell({ item }: Readonly<{ item: ComplianceItem }>) {
   const soon = days > 0 && days <= item.due_soon_days;
   return (
     <div className="min-w-0">
-      <div className={cn("text-sm", late && "font-medium text-destructive")}>{when}</div>
+      <div className={cn("whitespace-nowrap text-sm", late && "font-medium text-destructive")}>{when}</div>
       <div
         className={cn(
-          "text-xs",
+          "whitespace-nowrap text-xs",
           late ? "text-destructive" : soon ? "text-warning" : "text-muted-foreground",
         )}
       >
@@ -139,7 +142,7 @@ function DueCell({ item }: Readonly<{ item: ComplianceItem }>) {
 function EvidenceCell({ item }: Readonly<{ item: ComplianceItem }>) {
   if (item.status === "open") {
     return (
-      <span className="text-xs text-muted-foreground">
+      <span className="whitespace-nowrap text-xs text-muted-foreground">
         {item.evidence_required ? "Required to complete" : "Not required"}
       </span>
     );
@@ -583,6 +586,7 @@ export default function Compliance() {
     if (tab === "superseded") return items.filter((item) => item.status === "superseded");
     return items;
   }, [items, tab]);
+  const paged = usePaged(rows);
 
   const evidenceGaps = items.filter(
     (item) =>
@@ -623,7 +627,7 @@ export default function Compliance() {
           tone="warn"
           title={`${unowned} ${plural(unowned, "item has", "items have")} no owner`}
         >
-          A deadline recorded against nobody passes with everybody assuming it was somebody else's.
+          A deadline recorded against nobody passes with everybody assuming it was somebody else&apos;s.
         </Notice>
       ) : null}
 
@@ -644,8 +648,7 @@ export default function Compliance() {
           title={`${rows.length} ${plural(rows.length, "item", "items")}`}
           subtitle={`Entity ${entity}`}
         />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[60rem]">
+        <DataTable minWidth="64rem" label="Compliance items">
             <Row cols={COLS} head>
               <div>Item</div>
               <div>Recurrence</div>
@@ -662,14 +665,18 @@ export default function Compliance() {
               isEmpty={rows.length === 0}
               emptyTitle={EMPTY_BY_TAB[tab]}
             >
-              {rows.map((item) => (
+              {paged.pageRows.map((item) => (
                 <Row key={item.id} cols={COLS}>
                   <div className="min-w-0">
-                    <div className="line-clamp-2 font-medium leading-snug" title={item.requirement}>
+                    <div className="truncate font-medium" title={item.requirement}>
                       {item.requirement}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                      {item.statutory_reference ? <Mono>{item.statutory_reference}</Mono> : null}
+                    <div className="flex min-w-0 items-center gap-x-2 whitespace-nowrap text-xs text-muted-foreground">
+                      {item.statutory_reference ? (
+                        <Mono className="truncate" title={item.statutory_reference}>
+                          {item.statutory_reference}
+                        </Mono>
+                      ) : null}
                       <span>{item.jurisdiction}</span>
                       <span>{`v${item.version}`}</span>
                     </div>
@@ -696,8 +703,18 @@ export default function Compliance() {
                 </Row>
               ))}
             </DataState>
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="items"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
     </div>
   );

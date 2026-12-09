@@ -16,28 +16,58 @@ import * as React from "react";
 import {
   Button,
   Card,
-  CardBody,
   CardHeader,
+  Chips,
   DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
   Modal,
   Mono,
   Notice,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { useRoles } from "@/components/app/session";
 import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { ChangeRequest, ContractIssue, Term, UserRow, Vocabulary } from "@/lib/types";
-import { cn, formatDate } from "@/lib/utils";
+import { formatDate } from "@/lib/utils";
 
-const ISSUE_COLS = "minmax(0,1.6fr) 9rem 7rem 10rem 9rem 8rem";
-const CHANGE_COLS = "minmax(0,1.6fr) 11rem 10rem 11rem 9rem";
+const ISSUE_COLS = "minmax(0,1.8fr) 9rem 6.5rem minmax(0,1fr) 9rem 13rem";
+const CHANGE_COLS = "minmax(0,1.8fr) 10rem minmax(0,1fr) 13rem 9rem";
+
+function termOptions(terms: Term[] | undefined, keys: readonly string[]) {
+  return [
+    { id: "all", label: "All" },
+    ...[...new Set(keys)].sort().map((id) => ({ id, label: say(terms, id) })),
+  ];
+}
+
+function Pager({
+  paged,
+  noun,
+}: Readonly<{ paged: ReturnType<typeof usePaged<unknown>>; noun: string }>) {
+  if (paged.total <= paged.pageSize) return null;
+  return (
+    <div className="border-t px-4 py-3 sm:px-5">
+      <Pagination
+        page={paged.page}
+        pageSize={paged.pageSize}
+        total={paged.total}
+        noun={noun}
+        onPage={paged.setPage}
+      />
+    </div>
+  );
+}
 
 const SEVERITY_TONE: Record<string, "bad" | "warn" | "neutral"> = {
   critical: "bad",
@@ -467,10 +497,25 @@ export function Issues({ entity }: Readonly<{ entity: string }>) {
   // does everywhere else. The buttons are absent rather than disabled, because
   // a control that refuses is worse than one that is not offered.
   const canAct = has("counsel", "head_of_legal");
-  const [scope, setScope] = React.useState("");
-  const issues = useApi<ContractIssue[]>(`/issues?status=${scope}`, [entity, scope]);
+  const [scope, setScope] = React.useState("all");
+  const [severity, setSeverity] = React.useState("all");
+  const [kind, setKind] = React.useState("all");
+  const issues = useApi<ContractIssue[]>(
+    `/issues?status=${scope === "all" ? "" : scope}`,
+    [entity, scope],
+  );
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
-  const rows = issues.data ?? [];
+  const allIssues = React.useMemo(() => issues.data ?? [], [issues.data]);
+  const rows = React.useMemo(
+    () =>
+      allIssues.filter(
+        (issue) =>
+          (severity === "all" || issue.severity === severity) &&
+          (kind === "all" || issue.issue_type === kind),
+      ),
+    [allIssues, severity, kind],
+  );
+  const paged = usePaged(rows);
 
   return (
     <div className="space-y-4">
@@ -478,96 +523,121 @@ export function Issues({ entity }: Readonly<{ entity: string }>) {
         Track problems reported against signed agreements.
       </Notice>
 
-      <Card>
-        <CardHeader
-          title={`${rows.length} ${rows.length === 1 ? "issue" : "issues"}`}
-          actions={
-            <Select
-              value={scope}
-              onChange={(event) => setScope(event.target.value)}
-              className="w-44"
-            >
-              <option value="">All</option>
-              <option value="open">Still open</option>
-              <option value="resolved">Resolved</option>
-            </Select>
-          }
+      <FilterBar>
+        <Chips
+          label="Issue status"
+          active={scope}
+          onChange={setScope}
+          options={[
+            { id: "all", label: "All" },
+            { id: "open", label: "Still open" },
+            { id: "resolved", label: "Resolved" },
+          ]}
         />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[62rem]">
-            <Row cols={ISSUE_COLS} head>
-              <div>Issue</div>
-              <div>Kind</div>
-              <div>Severity</div>
-              <div>Agreement</div>
-              <div>Owner</div>
-              <div className="text-right">Actions</div>
-            </Row>
-            <DataState
-              loading={issues.loading}
-              errorMessage={issues.error?.message}
-              errorTitle="Issues are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle={
-                scope === "open"
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Severity"
+            value={severity}
+            onChange={setSeverity}
+            options={[
+              { id: "all", label: "All" },
+              ...[...new Set(allIssues.map((issue) => issue.severity))]
+                .sort()
+                .map((id) => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1) })),
+            ]}
+          />
+          <FilterSelect
+            label="Kind"
+            value={kind}
+            onChange={setKind}
+            options={termOptions(vocabulary.data?.issue_types, allIssues.map((issue) => issue.issue_type))}
+          />
+        </div>
+      </FilterBar>
+
+      <Card>
+        <CardHeader title={`${rows.length} ${rows.length === 1 ? "issue" : "issues"}`} />
+        <DataTable minWidth="62rem" label="Issues">
+          <Row cols={ISSUE_COLS} head>
+            <div>Issue</div>
+            <div>Kind</div>
+            <div>Severity</div>
+            <div>Agreement</div>
+            <div>Owner</div>
+            <div className="text-right">Actions</div>
+          </Row>
+          <DataState
+            loading={issues.loading}
+            errorMessage={issues.error?.message}
+            errorTitle="Issues are not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle={
+              allIssues.length
+                ? "No issue matches these filters"
+                : scope === "open"
                   ? "Nothing is open"
                   : scope === "resolved"
                     ? "Nothing has been resolved yet"
                     : "No agreement issues have been reported."
-              }
-            >
-              {rows.map((issue) => (
-                <Row key={issue.id} cols={ISSUE_COLS}>
-                  <div className="min-w-0">
-                    <div className="line-clamp-2 font-medium leading-snug">{issue.title}</div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                      <Mono>{issue.reference}</Mono>
-                      <span>{issue.raised_by_name}</span>
-                      <span>{formatDate(issue.created_at)}</span>
-                    </div>
+            }
+          >
+            {paged.pageRows.map((issue) => (
+              <Row key={issue.id} cols={ISSUE_COLS}>
+                <div className="min-w-0">
+                  <div className="truncate font-medium" title={issue.title}>{issue.title}</div>
+                  <div
+                    className="flex min-w-0 items-center gap-x-2 whitespace-nowrap text-xs text-muted-foreground"
+                    title={`${issue.reference}, ${issue.raised_by_name ?? ""}, ${formatDate(issue.created_at)}`}
+                  >
+                    <Mono className="shrink-0">{issue.reference}</Mono>
+                    <span className="truncate">{issue.raised_by_name}</span>
+                    <span className="shrink-0">{formatDate(issue.created_at)}</span>
                   </div>
-                  <div className="text-sm">{say(vocabulary.data?.issue_types, issue.issue_type)}</div>
-                  <div>
-                    <Pill tone={SEVERITY_TONE[issue.severity] ?? "neutral"}>{issue.severity}</Pill>
+                </div>
+                <div className="truncate text-sm" title={say(vocabulary.data?.issue_types, issue.issue_type)}>
+                  {say(vocabulary.data?.issue_types, issue.issue_type)}
+                </div>
+                <div>
+                  <Pill tone={SEVERITY_TONE[issue.severity] ?? "neutral"}>{issue.severity}</Pill>
+                </div>
+                <div className="min-w-0">
+                  <Mono className="block truncate whitespace-nowrap">{issue.contract_reference}</Mono>
+                  <div className="truncate text-xs text-muted-foreground" title={issue.counterparty_name ?? undefined}>
+                    {issue.counterparty_name}
                   </div>
-                  <div className="min-w-0">
-                    <Mono>{issue.contract_reference}</Mono>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {issue.counterparty_name}
-                    </div>
-                  </div>
-                  <div className="min-w-0 truncate text-sm">
-                    {issue.assignee_name ?? <span className="text-warning">Nobody</span>}
-                  </div>
-                  <div className="flex items-center justify-end gap-2">
-                    {/* A settled issue says what it produced, not just that it
-                        is settled: the queue is where somebody asks what came
-                        of a problem months later. */}
-                    {issue.settled && issue.led_to?.href && issue.led_to.reference ? (
-                      <Link
-                        href={issue.led_to.href}
-                        title={issue.led_to.label}
-                        className="text-xs underline-offset-2 hover:underline"
-                      >
-                        {issue.led_to.reference}
-                      </Link>
-                    ) : null}
-                    {issue.settled || !canAct ? (
-                      <Pill tone={issue.settled ? "good" : "warn"}>
-                        {say(vocabulary.data?.issue_statuses, issue.status)}
-                      </Pill>
-                    ) : (
-                      <>
-                        <Triage issue={issue} onDone={issues.reload} />
-                        <Resolve issue={issue} vocabulary={vocabulary.data} onDone={issues.reload} />
-                      </>
-                    )}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                </div>
+                <div className="min-w-0 truncate text-sm" title={issue.assignee_name ?? undefined}>
+                  {issue.assignee_name ?? <span className="text-warning">Nobody</span>}
+                </div>
+                <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                  {/* A settled issue says what it produced, not just that it
+                      is settled: the queue is where somebody asks what came
+                      of a problem months later. */}
+                  {issue.settled && issue.led_to?.href && issue.led_to.reference ? (
+                    <Link
+                      href={issue.led_to.href}
+                      title={issue.led_to.label}
+                      className="truncate text-xs underline-offset-2 hover:underline"
+                    >
+                      {issue.led_to.reference}
+                    </Link>
+                  ) : null}
+                  {issue.settled || !canAct ? (
+                    <Pill tone={issue.settled ? "good" : "warn"}>
+                      {say(vocabulary.data?.issue_statuses, issue.status)}
+                    </Pill>
+                  ) : (
+                    <>
+                      <Triage issue={issue} onDone={issues.reload} />
+                      <Resolve issue={issue} vocabulary={vocabulary.data} onDone={issues.reload} />
+                    </>
+                  )}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={paged} noun="issues" />
       </Card>
     </div>
   );
@@ -715,8 +785,20 @@ export function Changes({ entity }: Readonly<{ entity: string }>) {
   const canDecide = has("head_of_legal");
   const changes = useApi<ChangeRequest[]>("/change-requests", [entity]);
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
-  const rows = changes.data ?? [];
-  const pending = rows.filter((row) => row.decision === "pending").length;
+  const [decision, setDecision] = React.useState("all");
+  const [kind, setKind] = React.useState("all");
+  const allChanges = React.useMemo(() => changes.data ?? [], [changes.data]);
+  const rows = React.useMemo(
+    () =>
+      allChanges.filter(
+        (row) =>
+          (decision === "all" || row.decision === decision) &&
+          (kind === "all" || row.change_type === kind),
+      ),
+    [allChanges, decision, kind],
+  );
+  const paged = usePaged(rows);
+  const pending = allChanges.filter((row) => row.decision === "pending").length;
 
   return (
     <div className="space-y-4">
@@ -724,74 +806,91 @@ export function Changes({ entity }: Readonly<{ entity: string }>) {
         Review requests to amend, renew, suspend or end an agreement.
       </Notice>
 
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${rows.length} of ${allChanges.length} requests`}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Determination"
+            value={decision}
+            onChange={setDecision}
+            options={termOptions(vocabulary.data?.change_decisions, allChanges.map((row) => row.decision))}
+          />
+          <FilterSelect
+            label="Kind"
+            value={kind}
+            onChange={setKind}
+            options={termOptions(vocabulary.data?.change_types, allChanges.map((row) => row.change_type))}
+          />
+        </div>
+      </FilterBar>
+
       <Card>
         <CardHeader
           title={`${rows.length} ${rows.length === 1 ? "request" : "requests"}`}
           subtitle={pending ? `${pending} waiting on Legal` : "Nothing waiting"}
         />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[58rem]">
-            <Row cols={CHANGE_COLS} head>
-              <div>What they want</div>
-              <div>Kind</div>
-              <div>Agreement</div>
-              <div>Determination</div>
-              <div className="text-right">Actions</div>
-            </Row>
-            <DataState
-              loading={changes.loading}
-              errorMessage={changes.error?.message}
-              errorTitle="Change requests are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No agreement changes are waiting for review."
-            >
-              {rows.map((change) => (
-                <Row key={change.id} cols={CHANGE_COLS}>
-                  <div className="min-w-0">
-                    <div className="line-clamp-2 text-sm leading-snug">
-                      {change.proposed_changes}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                      <Mono>{change.reference}</Mono>
-                      <span>{change.requested_by_name}</span>
-                    </div>
+        <DataTable minWidth="58rem" label="Changes">
+          <Row cols={CHANGE_COLS} head>
+            <div>What they want</div>
+            <div>Kind</div>
+            <div>Agreement</div>
+            <div>Determination</div>
+            <div className="text-right">Actions</div>
+          </Row>
+          <DataState
+            loading={changes.loading}
+            errorMessage={changes.error?.message}
+            errorTitle="Change requests are not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle={allChanges.length ? "No change request matches these filters" : "No agreement changes are waiting for review."}
+          >
+            {paged.pageRows.map((change) => (
+              <Row key={change.id} cols={CHANGE_COLS}>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium" title={change.proposed_changes}>
+                    {change.proposed_changes}
                   </div>
-                  <div className="text-sm">
-                    {say(vocabulary.data?.change_types, change.change_type)}
+                  <div className="flex min-w-0 items-center gap-x-2 whitespace-nowrap text-xs text-muted-foreground">
+                    <Mono className="shrink-0">{change.reference}</Mono>
+                    <span className="truncate">{change.requested_by_name}</span>
                   </div>
-                  <div className="min-w-0">
-                    <Mono>{change.contract_reference}</Mono>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {change.counterparty_name}
-                    </div>
+                </div>
+                <div className="truncate text-sm">
+                  {say(vocabulary.data?.change_types, change.change_type)}
+                </div>
+                <div className="min-w-0">
+                  <Mono className="block truncate whitespace-nowrap">{change.contract_reference}</Mono>
+                  <div className="truncate text-xs text-muted-foreground" title={change.counterparty_name ?? undefined}>
+                    {change.counterparty_name}
                   </div>
-                  <div className="min-w-0">
-                    <Pill tone={DECISION_TONE[change.decision] ?? "neutral"}>
-                      {say(vocabulary.data?.change_decisions, change.decision)}
-                    </Pill>
-                    {change.instrument ? (
-                      <div className="mt-0.5 text-xs text-muted-foreground">
-                        {say(vocabulary.data?.instruments, change.instrument)}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center justify-end gap-2">
-                    {change.decision === "pending" && canDecide ? (
-                      <Determine change={change} onDone={changes.reload} />
-                    ) : change.resulting_matter_number ? (
-                      <Link
-                        href={`/workspace/matters/${change.resulting_matter_id}`}
-                        className="no-underline"
-                      >
-                        <Button size="sm">{change.resulting_matter_number}</Button>
-                      </Link>
-                    ) : null}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                </div>
+                <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                  <Pill tone={DECISION_TONE[change.decision] ?? "neutral"}>
+                    {say(vocabulary.data?.change_decisions, change.decision)}
+                  </Pill>
+                  {change.instrument ? (
+                    <span className="truncate text-xs text-muted-foreground">
+                      {say(vocabulary.data?.instruments, change.instrument)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                  {change.decision === "pending" && canDecide ? (
+                    <Determine change={change} onDone={changes.reload} />
+                  ) : change.resulting_matter_number ? (
+                    <Link
+                      href={`/workspace/matters/${change.resulting_matter_id}`}
+                      className="no-underline"
+                    >
+                      <Button size="sm">{change.resulting_matter_number}</Button>
+                    </Link>
+                  ) : null}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={paged} noun="requests" />
       </Card>
     </div>
   );

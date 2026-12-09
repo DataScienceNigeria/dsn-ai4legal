@@ -7,19 +7,25 @@ import { TierPill } from "@/components/app/status";
 import {
   Card,
   CardHeader,
+  DataTable,
   Empty,
   PageTitle,
+  Pagination,
   Pill,
   Row,
   Spinner,
+  usePaged,
 } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { TriageRow } from "@/lib/types";
 import { formatDate, relativeHours } from "@/lib/utils";
 
+const EMPTY: TriageRow[] = [];
+
 export default function TriageQueue() {
   const { entity } = useSession();
   const { data, loading, error } = useApi<TriageRow[]>("/triage", [entity]);
+  const paged = usePaged(data ?? EMPTY);
 
   return (
     <div className="space-y-6">
@@ -33,7 +39,7 @@ export default function TriageQueue() {
           title="Awaiting triage"
           subtitle={data ? `${data.length} in ${entity}` : undefined}
         />
-        <div>
+        <DataTable minWidth="56rem" label="Awaiting triage">
           <Row
             cols="7.5rem minmax(0,1.4fr) minmax(0,1fr) 5.625rem 5rem 5.625rem 6.875rem"
             head
@@ -57,14 +63,14 @@ export default function TriageQueue() {
           ) : !data?.length ? (
             <Empty title="No requests are waiting for review." />
           ) : (
-            data.map((row) => (
+            paged.pageRows.map((row) => (
               <Link
                 key={row.request_id}
                 href={`/workspace/triage/${row.request_id}`}
                 className="block no-underline text-foreground hover:bg-muted/60"
               >
                 <Row cols="7.5rem minmax(0,1.4fr) minmax(0,1fr) 5.625rem 5rem 5.625rem 6.875rem">
-                  <div className="font-mono text-2xs text-muted-foreground">
+                  <div className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
                     {row.reference}
                   </div>
                   <div className="min-w-0">
@@ -103,7 +109,7 @@ export default function TriageQueue() {
                   <div>
                     <TierPill tier={row.suggested_tier} />
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="whitespace-nowrap text-xs text-muted-foreground">
                     {formatDate(row.required_date)}
                     {row.counterparty_deadline ? (
                       <div>Theirs {formatDate(row.counterparty_deadline)}</div>
@@ -113,7 +119,18 @@ export default function TriageQueue() {
               </Link>
             ))
           )}
-        </div>
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="requests"
+              onPage={paged.setPage}
+            />
+          </div>
+        ) : null}
       </Card>
     </div>
   );

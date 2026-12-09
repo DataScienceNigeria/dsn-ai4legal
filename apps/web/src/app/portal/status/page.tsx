@@ -19,11 +19,13 @@ import {
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Spinner,
 } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import type { RequestStatus } from "@/lib/types-status";
 import { formatDateTime } from "@/lib/utils";
+import { filterBySearch, ListSearch } from "@/components/app/list-search";
 
 /*
   Sorting matters here more than on a list Legal reads, because a requester
@@ -43,11 +45,13 @@ type Order = (typeof ORDERS)[number]["id"];
 const PAGE_SIZE = 20;
 
 function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
-  const when = (value: string | null) => (value ? new Date(value).getTime() : 0);
+  const when = (value: string | null) =>
+    value ? new Date(value).getTime() : 0;
 
   return [...rows].sort((a, b) => {
     if (order === "waiting") {
-      const waits = (row: RequestStatus) => Number(Boolean(row.awaiting_confirmation) || row.editable);
+      const waits = (row: RequestStatus) =>
+        Number(Boolean(row.awaiting_confirmation) || row.editable);
       const mine = waits(b) - waits(a);
       if (mine !== 0) return mine;
       return when(b.last_update) - when(a.last_update);
@@ -56,12 +60,19 @@ function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
       // A request with no date is not the most urgent thing on the page, so it
       // sorts last rather than first, which is where an empty value lands if
       // nobody thinks about it.
-      const left = a.agreed_date ? when(a.agreed_date) : Number.POSITIVE_INFINITY;
-      const right = b.agreed_date ? when(b.agreed_date) : Number.POSITIVE_INFINITY;
+      const left = a.agreed_date
+        ? when(a.agreed_date)
+        : Number.POSITIVE_INFINITY;
+      const right = b.agreed_date
+        ? when(b.agreed_date)
+        : Number.POSITIVE_INFINITY;
       return left - right;
     }
     if (order === "raised") {
-      return when(b.timeline[0]?.occurred_at ?? null) - when(a.timeline[0]?.occurred_at ?? null);
+      return (
+        when(b.timeline[0]?.occurred_at ?? null) -
+        when(a.timeline[0]?.occurred_at ?? null)
+      );
     }
     return when(b.last_update) - when(a.last_update);
   });
@@ -71,17 +82,33 @@ export default function MyRequests() {
   const router = useRouter();
   const { data, loading, error } = useApi<RequestStatus[]>("/requests/mine");
   const [order, setOrder] = React.useState<Order>("waiting");
-  const [shown, setShown] = React.useState(PAGE_SIZE);
+  const [page, setPage] = React.useState(1);
+  const [term, setTerm] = React.useState("");
+  const listTop = React.useRef<HTMLDivElement>(null);
 
-  const sorted = React.useMemo(() => sortRequests(data ?? [], order), [data, order]);
-  const rows = sorted.slice(0, shown);
+  const all = React.useMemo(
+    () => sortRequests(data ?? [], order),
+    [data, order],
+  );
+  const sorted = React.useMemo(
+    () =>
+      filterBySearch(all, term, (row) => [
+        row.subject,
+        row.reference,
+        row.matter_number,
+        row.status,
+        row.owner_first_name,
+      ]),
+    [all, term],
+  );
+  const rows = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   React.useEffect(() => {
     const anchor = globalThis.location?.hash.replace("#request-", "");
     if (!anchor) return;
-    const position = sorted.findIndex((request) => String(request.id) === anchor);
-    if (position >= shown) setShown(position + 1);
-  }, [sorted, shown]);
+    const position = all.findIndex((request) => String(request.id) === anchor);
+    if (position >= 0) setPage(Math.floor(position / PAGE_SIZE) + 1);
+  }, [all]);
   const waiting = (data ?? []).filter(
     (request) => request.awaiting_confirmation || request.editable,
   ).length;
@@ -103,7 +130,7 @@ export default function MyRequests() {
                 active={order}
                 onChange={(id) => {
                   setOrder(id as Order);
-                  setShown(PAGE_SIZE);
+                  setPage(1);
                 }}
                 label="Order"
               />
@@ -118,32 +145,60 @@ export default function MyRequests() {
       {loading ? (
         <Spinner />
       ) : error ? (
-        <Empty title="Your requests could not be loaded" detail={error.message} />
+        <Empty
+          title="Your requests could not be loaded"
+          detail={error.message}
+        />
       ) : !data?.length ? (
         <Empty title="You have no legal requests." />
       ) : (
-        <div className="space-y-4">
+        <div ref={listTop} className="scroll-mt-24 space-y-4">
+          <ListSearch
+            value={term}
+            onChange={(value) => {
+              setTerm(value);
+              setPage(1);
+            }}
+            label="Search my requests"
+            placeholder="Search by subject, reference or status"
+          />
+          {term.trim() ? (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {sorted.length === 0
+                ? `No request matches "${term.trim()}".`
+                : `${sorted.length} ${sorted.length === 1 ? "request matches" : "requests match"}.`}
+            </p>
+          ) : null}
           {rows.map((request) => (
-            <Card key={request.reference} id={`request-${request.id}`} className="scroll-mt-24">
+            <Card
+              key={request.reference}
+              id={`request-${request.id}`}
+              className="scroll-mt-24"
+            >
               <CardBody className="space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <div className="text-sm font-semibold">{request.subject}</div>
+                    <div className="text-sm font-semibold">
+                      {request.subject}
+                    </div>
                     <Mono>{request.reference}</Mono>
                   </div>
                   <div className="flex flex-col items-end gap-1 text-right">
                     <RequesterStatusPill status={request.status} />
                     <NextAction request={request} />
                     <div className="text-xs text-muted-foreground">
-                      {request.owner_first_name ? `With ${request.owner_first_name}, ` : ""}
+                      {request.owner_first_name
+                        ? `With ${request.owner_first_name}, `
+                        : ""}
                       updated {formatDateTime(request.last_update)}
                     </div>
                   </div>
                 </div>
 
-                <RequestTimeline request={request} />
-
-                <RequestDateLines request={request} />
+                <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                  <RequestTimeline request={request} />
+                  <RequestDateLines request={request} />
+                </div>
 
                 {/*
                   The one place a requester acts rather than watches. Everything
@@ -154,7 +209,11 @@ export default function MyRequests() {
                 {request.legal_note ? (
                   <Notice
                     tone={request.editable ? "warn" : "info"}
-                    title={request.editable ? "Legal needs more information" : "Legal's answer"}
+                    title={
+                      request.editable
+                        ? "Legal needs more information"
+                        : "Legal's answer"
+                    }
                   >
                     <p className="whitespace-pre-line">{request.legal_note}</p>
                     {request.editable && request.request_type_code ? (
@@ -184,17 +243,18 @@ export default function MyRequests() {
               </CardBody>
             </Card>
           ))}
-          {sorted.length > rows.length ? (
-            <div className="flex flex-col items-center gap-2 pt-2 text-sm text-muted-foreground">
-              <span>
-                Showing {rows.length} of {sorted.length} requests
-              </span>
-              <Button onClick={() => setShown((count) => count + PAGE_SIZE)}>Show more</Button>
-            </div>
-          ) : null}
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={sorted.length}
+            noun="requests"
+            onPage={(next) => {
+              setPage(next);
+              listTop.current?.scrollIntoView({ block: "start" });
+            }}
+          />
         </div>
       )}
-
     </div>
   );
 }

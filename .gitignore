@@ -23,7 +23,6 @@ coverage/
 *.key
 
 # Data & artifacts
-.scannerwork/
 data/
 uploads/
 *.log
@@ -40,7 +39,6 @@ CLAUDE.md
 docs/
 backups/
 _design_ref/
-sonar-project.properties
 PRD - AI for Legal Workflows.pdf
 templates/
 akin/

@@ -11,6 +11,7 @@ import {
   CardBody,
   CardHeader,
   DataState,
+  DataTable,
   Empty,
   Field,
   Input,
@@ -19,12 +20,14 @@ import {
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Tabs,
+  usePaged,
 } from "@/components/ui";
-import { AGREEMENT_TYPE_LABELS, COUNTERPARTY_CLASS_LABELS, OUTCOME_LABELS, labelFor } from "@/lib/copy";
+import { AGREEMENT_TYPE_LABELS, COUNTERPARTY_CLASS_LABELS, labelFor } from "@/lib/copy";
 import { api, query } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type {
@@ -38,8 +41,8 @@ import type {
 } from "@/lib/types";
 import { cn, formatDate, formatDateTime, percent } from "@/lib/utils";
 
-const KPI_COLS = "minmax(0,1fr) 6.5rem 7rem 5.5rem 6rem 4rem";
-const PATTERN_COLS = "7.5rem 10rem 6.25rem 6.25rem 6.25rem 6.875rem 7.5rem";
+const KPI_COLS = "minmax(0,1fr) 6.5rem 8.5rem 5.5rem 6.5rem 5rem";
+const PATTERN_COLS = "minmax(9rem,1fr) 10rem 6.25rem 6.25rem 6.25rem 6.875rem 7.5rem";
 const ACCURACY_COLS = "minmax(0,1fr) 6.875rem 6.875rem 8.125rem 8.125rem 6.25rem";
 
 function trackTone(onTrack: boolean | null) {
@@ -273,22 +276,35 @@ function Measure({
         screen.
       */}
       <div className="min-w-0">
-        <div className="text-sm font-medium leading-snug">{row.name}</div>
-        <div className="mt-0.5 text-xs leading-snug text-muted-foreground">
+        <div className="truncate text-sm font-medium leading-snug" title={row.name}>
+          {row.name}
+        </div>
+        <div
+          className="mt-0.5 truncate text-xs leading-snug text-muted-foreground"
+          title={entry?.what_this_counts ?? row.measurement_method}
+        >
           {entry?.what_this_counts ?? row.measurement_method}
         </div>
         {entry ? (
-          <details className="mt-0.5 text-xs text-muted-foreground">
-            <summary className="cursor-pointer">About this figure</summary>
-            <span>
-              {entry.numerator}. {entry.inclusions}. Excluded: {entry.exclusions}. Source: {entry.source}.
-            </span>
-          </details>
-        ) : null}
-        {entry?.drill_down && onViewRecords ? (
-          <Button size="sm" variant="ghost" onClick={() => onViewRecords(row.code, row.name)}>
-            View records
-          </Button>
+          <div className="mt-0.5 flex items-start gap-3 text-xs text-muted-foreground">
+            {entry ? (
+              <details className="min-w-0">
+                <summary className="cursor-pointer">About this figure</summary>
+                <span>
+                  {entry.numerator}. {entry.inclusions}. Excluded: {entry.exclusions}. Source: {entry.source}.
+                </span>
+              </details>
+            ) : null}
+            {entry?.drill_down && onViewRecords ? (
+              <button
+                type="button"
+                className="shrink-0 font-medium text-foreground hover:underline"
+                onClick={() => onViewRecords(row.code, row.name)}
+              >
+                View records
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
       <div className="text-sm">
@@ -298,7 +314,7 @@ function Measure({
           <>
             {`${row.baseline}${suffix}`}
             {row.baseline_captured_on ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="whitespace-nowrap text-xs text-muted-foreground">
                 {formatDate(row.baseline_captured_on)}
               </div>
             ) : null}
@@ -312,7 +328,7 @@ function Measure({
           shown
         )}
         {row.current === null ? null : (
-          <div className="text-xs text-muted-foreground">
+          <div className="whitespace-nowrap text-xs text-muted-foreground">
             {row.meta?.population == null ? "Record count not measured" : `Based on ${row.meta.population} records`}
           </div>
         )}
@@ -382,8 +398,7 @@ function Improvement({ entity, catalogue }: Readonly<{ entity: string; catalogue
         <CardHeader title="Performance against baseline and target" />
         <FigureNote what="Median times and overdue counts measured against a recorded baseline and target. Each row shows the records it was measured from." meta={kpis.data?.meta} perRow entry={catalogue["LOP-KPI-01"]} />
         <RecordsModal metric={recordMetric} title={recordTitle} onClose={() => setRecordMetric(null)} />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[68rem]">
+        <DataTable minWidth="64rem" label="Performance against baseline and target">
             <Row cols={KPI_COLS} head>
               <div>Measure</div>
               <div>Baseline</div>
@@ -413,8 +428,7 @@ function Improvement({ entity, catalogue }: Readonly<{ entity: string; catalogue
                 />
               ))}
             </DataState>
-          </div>
-        </div>
+        </DataTable>
       </Card>
     </div>
   );
@@ -425,8 +439,7 @@ function ConcededClauses({ report }: Readonly<{ report: ExposureReport }>) {
     <Card>
       <CardHeader title="Clauses accepted outside the house position" />
       <FigureNote what="Accepted findings grouped by clause category." meta={report.meta} fallbackPeriod="All time" />
-      <div role="table" className="table-scroll">
-        <div className="min-w-[35rem]">
+      <DataTable minWidth="35rem" label="Clauses accepted outside the house position">
           <Row cols="minmax(0,1fr) 7.5rem 11.25rem" head>
             <div>Clause</div>
             <div>Conceded</div>
@@ -449,8 +462,7 @@ function ConcededClauses({ report }: Readonly<{ report: ExposureReport }>) {
               </Row>
             ))}
           </DataState>
-        </div>
-      </div>
+      </DataTable>
     </Card>
   );
 }
@@ -548,7 +560,11 @@ function Patterns({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
     includeNonLive ? "/reports/deviation-patterns?include_non_live=true" : "/reports/deviation-patterns",
     [entity, includeNonLive],
   );
-  const rows = patterns.data?.rows ?? patterns.data?.items ?? [];
+  const rows = React.useMemo(
+    () => patterns.data?.rows ?? patterns.data?.items ?? [],
+    [patterns.data],
+  );
+  const paged = usePaged(rows);
 
   return (
     <div className="space-y-3">
@@ -562,8 +578,7 @@ function Patterns({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
         subtitle="See which clauses are challenged and how those points were resolved."
       />
       <FigureNote what="Findings by clause category and counterparty class, with the concession rate on decided findings." meta={patterns.data?.meta} entry={catalogue["patterns.deviation_patterns"]} />
-      <div role="table" className="table-scroll">
-        <div className="min-w-[51.25rem]">
+      <DataTable minWidth="51.25rem" label="Clause negotiation patterns">
           <Row cols={PATTERN_COLS} head>
             <div>Clause</div>
             <div>Counterparty class</div>
@@ -580,10 +595,10 @@ function Patterns({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
             isEmpty={rows.length === 0}
             emptyTitle="No review finding has been recorded yet"
           >
-            {rows.map((row) => (
+            {paged.pageRows.map((row) => (
               <Row key={`${row.clause_category}-${row.counterparty_class}`} cols={PATTERN_COLS}>
-                <div className="text-sm">{row.clause_category}</div>
-                <div className="text-sm">{labelFor(COUNTERPARTY_CLASS_LABELS, row.counterparty_class)}</div>
+                <div className="truncate text-sm" title={row.clause_category}>{row.clause_category}</div>
+                <div className="truncate text-sm">{labelFor(COUNTERPARTY_CLASS_LABELS, row.counterparty_class)}</div>
                 <div className="text-sm">{row.challenged}</div>
                 <div className="text-sm">{row.accepted}</div>
                 <div className="text-sm">{row.rejected}</div>
@@ -596,8 +611,18 @@ function Patterns({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
               </Row>
             ))}
           </DataState>
+      </DataTable>
+      {paged.total > paged.pageSize ? (
+        <div className="border-t px-4 py-3 sm:px-5">
+          <Pagination
+            page={paged.page}
+            pageSize={paged.pageSize}
+            total={paged.total}
+            noun="patterns"
+            onPage={paged.setPage}
+          />
         </div>
-      </div>
+      ) : null}
     </Card>
     </div>
   );
@@ -645,8 +670,7 @@ function Accuracy({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
         <Card>
           <CardHeader title="Accuracy by category" />
           <FigureNote what="Precision by classification category in the last 90 days." meta={data?.meta} entry={catalogue["accuracy.categories"]} fallbackPeriod="Last 90 days" />
-          <div role="table" className="table-scroll">
-            <div className="min-w-[47.5rem]">
+          <DataTable minWidth="47.5rem" label="Accuracy by category">
               <Row cols={ACCURACY_COLS} head>
                 <div>Category</div>
                 <div>Suggested</div>
@@ -673,8 +697,7 @@ function Accuracy({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
                   </Row>
                 ))}
               </DataState>
-            </div>
-          </div>
+          </DataTable>
         </Card>
 
       </div>

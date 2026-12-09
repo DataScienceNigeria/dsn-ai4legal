@@ -11,16 +11,19 @@ import {
   Card,
   CardBody,
   CardHeader,
+  DataTable,
   Empty,
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Spinner,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api, download } from "@/lib/api";
 import { UUID_PATTERN } from "@/components/app/notifications";
@@ -85,6 +88,7 @@ export default function Review() {
   const [selected, setSelected] = React.useState<string | null>(null);
 
   const all = React.useMemo(() => findings.data ?? [], [findings.data]);
+  const paged = usePaged(all);
   const current = all.find((finding) => finding.id === selected) ?? all[0] ?? null;
 
   /*
@@ -292,13 +296,13 @@ export default function Review() {
                 title={`${all.length} findings`}
                 subtitle={`${decided} decided, ${all.length - decided} open`}
               />
-              <div>
+              <DataTable minWidth="24rem" label="Findings">
                 <Row cols="minmax(0,1fr) 6.25rem 5.625rem" head>
                   <div>Finding</div>
                   <div>Severity</div>
                   <div>State</div>
                 </Row>
-                {all.map((finding) => (
+                {paged.pageRows.map((finding) => (
                   <button
                     key={finding.id}
                     onClick={() => setSelected(finding.id)}
@@ -327,7 +331,18 @@ export default function Review() {
                     </Row>
                   </button>
                 ))}
-              </div>
+              </DataTable>
+              {paged.total > paged.pageSize ? (
+                <div className="border-t px-4 py-3 sm:px-5">
+                  <Pagination
+                    page={paged.page}
+                    pageSize={paged.pageSize}
+                    total={paged.total}
+                    noun="findings"
+                    onPage={paged.setPage}
+                  />
+                </div>
+              ) : null}
             </Card>
           )}
 

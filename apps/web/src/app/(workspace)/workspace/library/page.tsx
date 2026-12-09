@@ -17,10 +17,12 @@ import {
   Card,
   CardBody,
   CardHeader,
+  DataTable,
   Empty,
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
@@ -29,6 +31,7 @@ import {
   Button,
   Input,
   Select,
+  usePaged,
 } from "@/components/ui";
 import { useApi, useQueryParams } from "@/lib/hooks";
 import type { Clause, Template } from "@/lib/types";
@@ -41,6 +44,8 @@ const AUTHORITY_LABEL: Record<string, string> = {
   fallback_3: "Legal lead plus the accountable business owner",
   outside: "Legal lead plus the executive sponsor",
 };
+
+const NO_TEMPLATES: Template[] = [];
 
 function ClauseTab({
   clauses,
@@ -286,6 +291,7 @@ export default function Library() {
 
   const clauses = useApi<Clause[]>("/clauses", [entity]);
   const templates = useApi<Template[]>("/templates", [entity]);
+  const pagedTemplates = usePaged(templates.data ?? NO_TEMPLATES);
   const reviews = useApi<
     { reference: string; kind: string; review_date: string; overdue: boolean }[]
   >("/library/review-due", [entity]);
@@ -362,8 +368,8 @@ export default function Library() {
             subtitle="Only approved and effective templates can be used to draft documents."
             actions={canPropose ? <AddTemplate onDone={() => templates.reload()} /> : null}
           />
-          <div>
-            <Row cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem 5.5rem" head>
+          <DataTable minWidth="56rem" label="Templates">
+            <Row cols="minmax(0,1fr) 11rem 6.875rem 7.5rem 7.5rem 5.5rem" head>
               <div>Template</div>
               <div>Version</div>
               <div>Status</div>
@@ -376,23 +382,27 @@ export default function Library() {
             ) : !templates.data?.length ? (
               <Empty title="No template applies to this entity" />
             ) : (
-              templates.data.map((template) => (
-                <Row key={template.id} cols="minmax(0,1fr) 8.75rem 6.875rem 7.5rem 7.5rem 5.5rem">
-                  <div>
-                    <Link
-                      href={`/workspace/library/${template.code}`}
-                      className="text-sm font-medium"
-                    >
-                      {template.name}
-                    </Link>
-                    <RecordClassBadge value={template.record_class} />
-                    <div className="text-xs text-muted-foreground">
+              pagedTemplates.pageRows.map((template) => (
+                <Row key={template.id} cols="minmax(0,1fr) 11rem 6.875rem 7.5rem 7.5rem 5.5rem">
+                  <div className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Link
+                        href={`/workspace/library/${template.code}`}
+                        className="truncate text-sm font-medium"
+                      >
+                        {template.name}
+                      </Link>
+                      <RecordClassBadge value={template.record_class} />
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
                       {titleCase(template.agreement_type)}
                       {template.subtype ? `, ${template.subtype}` : ""}, {template.jurisdiction},{" "}
                       {template.entity_applicability.length > 1 ? "both entities" : template.entity_applicability[0]}
                     </div>
                   </div>
-                  <Mono>{template.current?.reference ?? "No approved version"}</Mono>
+                  <Mono className="block truncate">
+                    {template.current?.reference ?? "No approved version"}
+                  </Mono>
                   <div>
                     <Pill tone={template.current ? "good" : "warn"}>
                       {template.current ? titleCase(template.current.status) : "Draft only"}
@@ -411,7 +421,18 @@ export default function Library() {
                 </Row>
               ))
             )}
-          </div>
+          </DataTable>
+          {pagedTemplates.total > pagedTemplates.pageSize ? (
+            <div className="border-t px-4 py-3 sm:px-5">
+              <Pagination
+                page={pagedTemplates.page}
+                pageSize={pagedTemplates.pageSize}
+                total={pagedTemplates.total}
+                noun="templates"
+                onPage={pagedTemplates.setPage}
+              />
+            </div>
+          ) : null}
         </Card>
 
         </div>

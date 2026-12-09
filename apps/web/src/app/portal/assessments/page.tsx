@@ -19,11 +19,15 @@ import {
   Pill,
   Refusal,
   Spinner,
+  Pagination,
 } from "@/components/ui";
+import { filterBySearch, ListSearch } from "@/components/app/list-search";
 import { api, postForm } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { Assessment, DpiaImport } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
+
+const PAGE_SIZE = 20;
 
 const DECISION_TONE: Record<string, "good" | "warn" | "bad"> = {
   go_ahead: "good",
@@ -37,10 +41,14 @@ const DECISION_LABEL: Record<string, string> = {
   stop: "Stopped",
 };
 
-function state(assessment: Assessment): { label: string; tone: "neutral" | "info" | "good" | "warn" | "bad" } {
+function state(assessment: Assessment): {
+  label: string;
+  tone: "neutral" | "info" | "good" | "warn" | "bad";
+} {
   if (assessment.final_decision) {
     return {
-      label: DECISION_LABEL[assessment.final_decision] ?? assessment.final_decision,
+      label:
+        DECISION_LABEL[assessment.final_decision] ?? assessment.final_decision,
       tone: DECISION_TONE[assessment.final_decision] ?? "neutral",
     };
   }
@@ -77,7 +85,10 @@ function ImportTemplate() {
   const read = useAction(async (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    const result = await postForm<DpiaImport>("/assessments/dpia/read-template", form);
+    const result = await postForm<DpiaImport>(
+      "/assessments/dpia/read-template",
+      form,
+    );
     setFound(result);
     if (!name.trim()) {
       const guess = String(result.answers.project_name ?? "").trim();
@@ -143,10 +154,11 @@ function ImportTemplate() {
         {found === null ? (
           <>
             <Notice tone="info" title="What gets read, and what does not">
-              Written answers are lifted out and put under the question they belong to. Anything
-              the reader cannot identify with confidence is left blank for you, and questions that
-              ask you to pick from a list are always left blank: the template writes its options
-              out in full, so a choice cannot be read from it without guessing.
+              Written answers are lifted out and put under the question they
+              belong to. Anything the reader cannot identify with confidence is
+              left blank for you, and questions that ask you to pick from a list
+              are always left blank: the template writes its options out in
+              full, so a choice cannot be read from it without guessing.
             </Notice>
             <input
               ref={input}
@@ -160,7 +172,8 @@ function ImportTemplate() {
             />
             <Button
               variant="primary"
-              disabled={read.busy} loading={read.busy}
+              disabled={read.busy}
+              loading={read.busy}
               onClick={() => input.current?.click()}
             >
               {read.busy ? "Reading the document" : "Choose a .docx"}
@@ -176,7 +189,10 @@ function ImportTemplate() {
             </Notice>
 
             <Field label="Project or product name" required>
-              <Input value={name} onChange={(event) => setName(event.target.value)} />
+              <Input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
             </Field>
 
             {found.missing.length > 0 ? (
@@ -198,8 +214,9 @@ function ImportTemplate() {
                   Text the reader could not place
                 </div>
                 <p className="mb-1 text-xs text-muted-foreground">
-                  Nothing in your document is thrown away silently. These passages did not sit
-                  under a question the form asks, so they are shown rather than imported.
+                  Nothing in your document is thrown away silently. These
+                  passages did not sit under a question the form asks, so they
+                  are shown rather than imported.
                 </p>
                 <ul className="ml-5 max-h-32 list-disc space-y-1 overflow-y-auto text-xs leading-relaxed text-muted-foreground">
                   {found.unmatched.map((text) => (
@@ -229,7 +246,16 @@ export default function PortalAssessments() {
     router.push(`/portal/assessments/${created.id}`);
   });
 
-  const rows = mine.data ?? [];
+  const all = mine.data ?? [];
+  const [term, setTerm] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const listTop = React.useRef<HTMLDivElement>(null);
+  const filtered = filterBySearch(all, term, (assessment) => [
+    assessment.title,
+    assessment.reference,
+    state(assessment).label,
+  ]);
+  const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
     <div className="space-y-6">
@@ -248,13 +274,29 @@ export default function PortalAssessments() {
 
       {mine.loading ? (
         <Spinner />
-      ) : rows.length === 0 ? (
+      ) : all.length === 0 ? (
         <Empty
           title="You have not started an assessment."
           detail="Start one before development begins if the project will collect or process personal data."
         />
       ) : (
-        <div className="space-y-3">
+        <div ref={listTop} className="scroll-mt-24 space-y-3">
+          <ListSearch
+            value={term}
+            onChange={(value) => {
+              setTerm(value);
+              setPage(1);
+            }}
+            label="Search my assessments"
+            placeholder="Search by project, reference or status"
+          />
+          {term.trim() ? (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {filtered.length === 0
+                ? `No assessment matches "${term.trim()}".`
+                : `${filtered.length} ${filtered.length === 1 ? "assessment matches" : "assessments match"}.`}
+            </p>
+          ) : null}
           {rows.map((assessment) => {
             const shown = state(assessment);
             return (
@@ -270,17 +312,24 @@ export default function PortalAssessments() {
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <Mono>{assessment.reference}</Mono>
                       {assessment.submitted_at ? (
-                        <span>Submitted {formatDate(assessment.submitted_at)}</span>
+                        <span>
+                          Submitted {formatDate(assessment.submitted_at)}
+                        </span>
                       ) : (
                         <span>Not yet submitted</span>
                       )}
                       {assessment.review_date ? (
-                        <span>Review due {formatDate(assessment.review_date)}</span>
+                        <span>
+                          Review due {formatDate(assessment.review_date)}
+                        </span>
                       ) : null}
                     </div>
                   </div>
                   <Pill tone={shown.tone}>{shown.label}</Pill>
-                  <Link href={`/portal/assessments/${assessment.id}`} className="no-underline">
+                  <Link
+                    href={`/portal/assessments/${assessment.id}`}
+                    className="no-underline"
+                  >
                     <Button size="sm">
                       {assessment.submitted_at ? "Read it" : "Continue"}
                     </Button>
@@ -289,6 +338,16 @@ export default function PortalAssessments() {
               </Card>
             );
           })}
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={filtered.length}
+            noun="assessments"
+            onPage={(next) => {
+              setPage(next);
+              listTop.current?.scrollIntoView({ block: "start" });
+            }}
+          />
         </div>
       )}
 
@@ -299,12 +358,26 @@ export default function PortalAssessments() {
         />
         <CardBody>
           <ul className="ml-5 list-disc space-y-1.5 text-sm leading-relaxed marker:text-muted-foreground">
-            <li>It collects personal data from people, or receives it from somewhere that did.</li>
-            <li>It profiles people, scores them, or makes a decision about them automatically.</li>
-            <li>It handles health, biometric, financial or other sensitive data.</li>
+            <li>
+              It collects personal data from people, or receives it from
+              somewhere that did.
+            </li>
+            <li>
+              It profiles people, scores them, or makes a decision about them
+              automatically.
+            </li>
+            <li>
+              It handles health, biometric, financial or other sensitive data.
+            </li>
             <li>It monitors behaviour or location systematically.</li>
-            <li>It sends personal data outside Nigeria, including to a cloud region abroad.</li>
-            <li>The people whose data it uses are children, patients, or otherwise vulnerable.</li>
+            <li>
+              It sends personal data outside Nigeria, including to a cloud
+              region abroad.
+            </li>
+            <li>
+              The people whose data it uses are children, patients, or otherwise
+              vulnerable.
+            </li>
           </ul>
         </CardBody>
       </Card>
@@ -328,7 +401,10 @@ export default function PortalAssessments() {
         }
       >
         {start.error ? (
-          <Refusal title="That could not be started" reason={start.error.message} />
+          <Refusal
+            title="That could not be started"
+            reason={start.error.message}
+          />
         ) : null}
         <Field label="Project or product name" required>
           <Input
@@ -338,8 +414,9 @@ export default function PortalAssessments() {
           />
         </Field>
         <Notice tone="info" title="It does not have to be finished today">
-          Thirteen sections, and several need somebody else on your team to answer. Everything is
-          saved as you write it, and nothing reaches the legal team until you submit.
+          Thirteen sections, and several need somebody else on your team to
+          answer. Everything is saved as you write it, and nothing reaches the
+          legal team until you submit.
         </Notice>
       </Modal>
     </div>

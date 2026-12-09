@@ -25,7 +25,7 @@ export default function PortalLayout({ children }: Readonly<{ children: React.Re
     <SessionProvider>
       <div className="min-h-screen">
         <header className="border-b bg-card">
-          <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-3 px-4 sm:px-6">
+          <div className="mx-auto flex h-16 w-full max-w-screen-2xl items-center gap-3 px-4 sm:px-6">
             <Image
               src="/dsn-logo.png"
               alt=""
@@ -45,7 +45,7 @@ export default function PortalLayout({ children }: Readonly<{ children: React.Re
           </div>
         </header>
 
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:flex-row lg:gap-8">
+        <div className="mx-auto flex w-full max-w-screen-2xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:flex-row lg:gap-8">
           <PortalSideNav />
           <main className="w-full min-w-0 flex-1">
             <Suspense fallback={null}>

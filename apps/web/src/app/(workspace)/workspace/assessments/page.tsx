@@ -11,6 +11,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  DataTable,
   Empty,
   Field,
   Input,
@@ -132,8 +133,10 @@ export default function Assessments() {
                   >
                     {assessment.title}
                   </Link>
-                  <div className="mt-1 flex items-center gap-1.5">
-                    <Mono>{assessment.reference}</Mono>
+                  <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                    {assessment.reference}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <Pill tone={assessment.stage === "closed" ? "good" : "warn"}>
                       {titleCase(assessment.stage)}
                     </Pill>
@@ -223,13 +226,19 @@ export default function Assessments() {
 
                 <Card>
                   <CardHeader title="Conditions" subtitle="Outstanding conditions become tracked tasks on close" />
-                  <div>
+                  <DataTable minWidth="22rem" label="Conditions">
+                    <Row cols="minmax(0,1fr) 6.25rem" head>
+                      <div>Condition</div>
+                      <div>State</div>
+                    </Row>
                     {current.conditions.length ? (
                       current.conditions.map((condition) => (
                         <Row key={condition.name} cols="minmax(0,1fr) 6.25rem">
-                          <div>
-                            <div className="text-sm">{condition.name}</div>
-                            <div className="text-xs text-muted-foreground">{condition.detail}</div>
+                          <div className="min-w-0">
+                            <div className="truncate text-sm">{condition.name}</div>
+                            <div className="truncate text-xs text-muted-foreground" title={condition.detail}>
+                              {condition.detail}
+                            </div>
                           </div>
                           <div>
                             <Pill tone={condition.satisfied ? "good" : "warn"}>
@@ -241,7 +250,7 @@ export default function Assessments() {
                     ) : (
                       <Empty title="No conditions recorded" />
                     )}
-                  </div>
+                  </DataTable>
                 </Card>
               </div>
 

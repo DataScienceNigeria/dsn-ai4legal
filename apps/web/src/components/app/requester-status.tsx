@@ -21,7 +21,7 @@ export function NextAction({ request }: Readonly<{ request: RequestStatus }>) {
 
 export function RequestDateLines({ request }: Readonly<{ request: RequestStatus }>) {
   return (
-    <div className="space-y-1 text-xs">
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs xl:justify-end">
       {request.date_state === "overdue" && request.overdue_since ? (
         <p className="flex items-center gap-1.5 font-medium text-destructive">
           <span aria-hidden>▲</span> Overdue since {formatDate(request.overdue_since)}

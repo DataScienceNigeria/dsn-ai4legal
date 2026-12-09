@@ -16,10 +16,12 @@ import {
   Card,
   CardBody,
   CardHeader,
-  Chips,
   DataState,
+  DataTable,
   Empty,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
   MenuItem,
   Modal,
@@ -27,11 +29,13 @@ import {
   More,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Spinner,
   Tabs,
+  usePaged,
 } from "@/components/ui";
 import { api, query as queryString, view } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
@@ -198,7 +202,7 @@ function RenewalDialog({
   );
 }
 
-const COLS = "10.625rem minmax(0,1fr) 9.375rem 8rem 8rem 9.375rem 5.5rem";
+const COLS = "10rem minmax(10rem,1fr) 7rem 8.5rem 6.5rem 10rem 5.5rem";
 
 /*
   Sorting the register.
@@ -356,6 +360,7 @@ export default function Agreements() {
     });
     return all;
   }, [data, sort, descending, recordClass]);
+  const paged = usePaged(rows);
 
 
   /*
@@ -421,20 +426,21 @@ export default function Agreements() {
         </Notice>
       ) : null}
 
-      <Chips
-        options={[
-          { id: "all", label: "All records" },
-          ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
-        ]}
-        active={recordClass}
-        onChange={setRecordClass}
-        label="Show only one record type"
-      />
+      <FilterBar>
+        <FilterSelect
+          label="Record type"
+          value={recordClass}
+          onChange={setRecordClass}
+          options={[
+            { id: "all", label: "All" },
+            ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
+          ]}
+        />
+      </FilterBar>
 
       <Card>
         <CardHeader title={`${rows.length} agreements`} subtitle={`Entity ${entity}`} />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[70rem]">
+        <DataTable minWidth="64rem" label="Executed agreements">
             <Row cols={COLS} head>
               <SortHead column="reference" active={sort === "reference"} descending={descending} onSort={onSort} />
               <SortHead column="counterparty" active={sort === "counterparty"} descending={descending} onSort={onSort} />
@@ -452,7 +458,7 @@ export default function Agreements() {
             ) : !data?.length ? (
               <Empty title="No executed agreement matches" />
             ) : (
-              rows.map((contract) => (
+              paged.pageRows.map((contract) => (
                 <Row key={contract.id} cols={COLS}>
                   {/*
                     The reference opens the record: the signed copy, its
@@ -466,7 +472,10 @@ export default function Agreements() {
                     onClick={() => setOpen(contract)}
                     className="min-w-0 text-left"
                   >
-                    <Mono>{contract.reference}</Mono>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Mono className="truncate">{contract.reference}</Mono>
+                      <RecordClassBadge value={contract.record_class} />
+                    </div>
                     {/*
                       The matter that produced it, as provenance rather than as
                       a destination. It used to be a column of its own, which
@@ -478,7 +487,6 @@ export default function Agreements() {
                         {contract.matter_number}
                       </div>
                     ) : null}
-                    <RecordClassBadge value={contract.record_class} />
                   </button>
                   {/*
                     Plain text, not a link back to the matter. The matter's own
@@ -491,13 +499,13 @@ export default function Agreements() {
                     {contract.counterparty?.legal_name ?? "Not linked"}
                   </div>
                   <div className="text-xs">{labelFor(AGREEMENT_TYPE_LABELS, contract.agreement_type)}</div>
-                  <div className="text-xs">
+                  <div className="whitespace-nowrap text-xs">
                     {contract.executed_at ? (
                       formatDate(contract.executed_at)
                     ) : contract.effective_date ? (
                       <>
-                        {formatDate(contract.effective_date)}
-                        <div className="text-muted-foreground">Effective</div>
+                        {formatDate(contract.effective_date)}{" "}
+                        <span className="text-muted-foreground">effective</span>
                       </>
                     ) : (
                       <span className="text-muted-foreground">Not recorded</span>
@@ -510,7 +518,7 @@ export default function Agreements() {
                     and the notice date is the one that cannot be recovered
                     once it passes.
                   */}
-                  <div className="min-w-0 text-xs">
+                  <div className="min-w-0 whitespace-nowrap text-xs">
                     {contract.end_date ? (
                       <>
                         {formatDate(contract.end_date)}
@@ -529,17 +537,23 @@ export default function Agreements() {
                     execution and never afterwards: a later upload is a linked
                     amendment, so exactly one record per agreement carries it.
                   */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                     {contract.authoritative ? (
-                      <Pill tone="good">
-                        <span aria-hidden className="mr-1">&#128274;</span>Signed original
-                      </Pill>
+                      <span title="The signed original is held here" className="shrink-0">
+                        <Pill tone="good">
+                          <span aria-hidden className="mr-1">&#128274;</span>Original
+                        </Pill>
+                      </span>
                     ) : (
-                      <Pill tone="neutral">Not the original</Pill>
+                      <span title="Not the original" className="shrink-0">
+                        <Pill tone="neutral">Copy</Pill>
+                      </span>
                     )}
                     {contract.executed_outside_platform ? <Pill tone="warn">Wet ink</Pill> : null}
                     {contract.origin === "migrated" ? (
-                      <Pill tone="neutral">Before the platform</Pill>
+                      <span title="Signed before the platform" className="shrink-0">
+                        <Pill tone="neutral">Migrated</Pill>
+                      </span>
                     ) : null}
                   </div>
                   {/*
@@ -580,8 +594,18 @@ export default function Agreements() {
                 </Row>
               ))
             )}
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="agreements"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
 
       {open ? <ContractPanel contract={open} onClose={() => setOpen(null)} /> : null}

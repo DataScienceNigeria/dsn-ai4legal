@@ -9,15 +9,20 @@ import {
   CardBody,
   CardHeader,
   DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
   Modal,
   Notice,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
@@ -30,7 +35,19 @@ export const EMERGENCY_REASON_MIN = 20;
 export const EMERGENCY_REASON_MAX = 2000;
 const REFERENCE_MAX = 40;
 
-const GRANT_COLS = "8rem minmax(0,1fr) minmax(0,1.6fr) 10rem 8rem";
+const GRANT_COLS = "10rem minmax(0,1fr) minmax(0,1.6fr) 10.5rem 9rem";
+
+const GRANT_STATES = [
+  { id: "all", label: "All" },
+  { id: "live", label: "Live" },
+  { id: "revoked", label: "Revoked" },
+  { id: "expired", label: "Expired" },
+];
+
+function grantState(row: EmergencyAccessRow): string {
+  if (row.live) return "live";
+  return row.revoked_at ? "revoked" : "expired";
+}
 
 function toLocalInput(value: string | null): string {
   if (!value) return "";
@@ -218,6 +235,13 @@ const FIELD_ORDER = ["matter_reference", "user_id", "hours", "reason"];
 
 export function EmergencyAccessSection() {
   const grants = useApi<EmergencyAccessRow[]>("/emergency-access");
+  const [state, setState] = React.useState("all");
+  const allGrants = React.useMemo(() => grants.data ?? [], [grants.data]);
+  const shownGrants = React.useMemo(
+    () => allGrants.filter((row) => state === "all" || grantState(row) === state),
+    [allGrants, state],
+  );
+  const paged = usePaged(shownGrants);
   const people = useApi<UserRow[]>("/users");
   const [reference, setReference] = React.useState("");
   const [holder, setHolder] = React.useState("");
@@ -337,29 +361,43 @@ export function EmergencyAccessSection() {
       </Card>
       <StepUpGate action="Using emergency access" state={grant} />
 
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${shownGrants.length} of ${allGrants.length} grants`}</div>
+        <FilterSelect label="Status" value={state} onChange={setState} options={GRANT_STATES} />
+      </FilterBar>
+
       <Card>
         <CardHeader title="Grants" subtitle="Live grants can be revoked before they expire." />
-        <div className="overflow-x-auto">
-          <div className="min-w-[52rem]">
-            <Row cols={GRANT_COLS} head>
-              <div>Matter</div>
-              <div>Holder</div>
-              <div>Reason</div>
-              <div>Ends</div>
-              <div>Status</div>
-            </Row>
-            <DataState
-              loading={grants.loading}
-              errorMessage={grants.error?.message}
-              isEmpty={(grants.data ?? []).length === 0}
-              emptyTitle="No emergency access has been granted"
-            >
-              {(grants.data ?? []).map((row) => (
-                <GrantRow key={row.id} row={row} onDone={() => grants.reload()} />
-              ))}
-            </DataState>
+        <DataTable minWidth="56rem" label="Emergency access grants">
+          <Row cols={GRANT_COLS} head>
+            <div>Matter</div>
+            <div>Holder</div>
+            <div>Reason</div>
+            <div>Ends</div>
+            <div>Status</div>
+          </Row>
+          <DataState
+            loading={grants.loading}
+            errorMessage={grants.error?.message}
+            isEmpty={shownGrants.length === 0}
+            emptyTitle={allGrants.length ? "No grant matches this filter" : "No emergency access has been granted"}
+          >
+            {paged.pageRows.map((row) => (
+              <GrantRow key={row.id} row={row} onDone={() => grants.reload()} />
+            ))}
+          </DataState>
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="grants"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
     </div>
   );
@@ -386,14 +424,16 @@ function GrantRow({ row, onDone }: Readonly<{ row: EmergencyAccessRow; onDone: (
 
   return (
     <Row cols={GRANT_COLS}>
-      <div className="font-mono text-xs">{row.matter_reference ?? row.matter_id}</div>
-      <div className="text-sm">
-        {row.user_name}
-        <div className="text-xs text-muted-foreground">Granted by {row.granted_by}</div>
+      <div className="truncate whitespace-nowrap font-mono text-xs" title={row.matter_reference ?? row.matter_id}>
+        {row.matter_reference ?? row.matter_id}
       </div>
-      <div className="line-clamp-2 text-xs text-muted-foreground">{row.reason}</div>
-      <div className="text-xs">{formatDateTime(row.expires_at)}</div>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="min-w-0">
+        <div className="truncate text-sm" title={row.user_name ?? undefined}>{row.user_name}</div>
+        <div className="truncate text-xs text-muted-foreground">Granted by {row.granted_by}</div>
+      </div>
+      <div className="min-w-0 truncate text-xs text-muted-foreground" title={row.reason}>{row.reason}</div>
+      <div className="whitespace-nowrap text-xs">{formatDateTime(row.expires_at)}</div>
+      <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
         {row.live ? (
           <>
             <Pill tone="warn">Live</Pill>

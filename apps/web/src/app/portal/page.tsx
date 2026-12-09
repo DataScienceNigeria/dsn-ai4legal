@@ -56,26 +56,25 @@ export default function PortalHome() {
               </Card>
             </Link>
           ))}
+          {fallback ? (
+            <Link
+              href={`/portal/new/${fallback.code}`}
+              className="block no-underline text-foreground"
+            >
+              <Card className="h-full border-brand/40 transition-colors hover:border-brand">
+                <div className="p-4 sm:p-5">
+                  <div className="text-base font-semibold text-brand">
+                    {fallback.business_label}
+                  </div>
+                  <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                    {templates(fallback)}
+                  </p>
+                </div>
+              </Card>
+            </Link>
+          ) : null}
         </div>
       )}
-
-      {fallback ? (
-        <Link
-          href={`/portal/new/${fallback.code}`}
-          className="block no-underline text-foreground"
-        >
-          <Card className="border-dashed transition-colors hover:border-brand">
-            <div className="p-4 sm:p-5">
-              <div className="text-base font-semibold">
-                {fallback.business_label}
-              </div>
-              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                {templates(fallback)}
-              </p>
-            </div>
-          </Card>
-        </Link>
-      ) : null}
     </div>
   );
 }

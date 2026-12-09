@@ -18,20 +18,25 @@ import {
   CardHeader,
   Confirm,
   DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
-  PasswordInput,
   KeyValue,
   Modal,
   Mono,
   Notice,
   PageTitle,
+  Pagination,
+  PasswordInput,
   Pill,
   Refusal,
   Row,
   Select,
   Tabs,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api, download, query } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
@@ -50,14 +55,41 @@ import { cn, decisionTone, entityTone, formatDateTime, titleCase } from "@/lib/u
 const RETENTION_COLS = "minmax(10rem,1fr) 6.875rem 8.75rem 8.125rem minmax(20rem,1.6fr)";
 const EXPORT_COLS = "9.375rem minmax(0,1.4fr) 7.5rem 10rem 11rem";
 const DELETION_COLS = "8.75rem minmax(0,1.2fr) 7.5rem 11.25rem 10rem";
-const PEOPLE_COLS = "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem";
+const PEOPLE_COLS = "minmax(0,1.3fr) minmax(0,1fr) 5.625rem minmax(0,1fr) 6.5rem 12rem";
 const PEOPLE_COLS_WRITE =
-  "minmax(0,1.2fr) minmax(0,1.1fr) 5.625rem minmax(0,1fr) 7.5rem 8.125rem 14rem";
-const SAMPLE_COLS = "7.5rem 9.375rem minmax(0,1fr) 8.125rem 9.375rem";
+  "minmax(0,1.3fr) minmax(0,1fr) 5.625rem minmax(0,1fr) 6.5rem 12rem 15.5rem";
+const SAMPLE_COLS = "6rem 13rem minmax(0,1fr) 7.5rem 9.375rem";
 
 
 const SAMPLE_OUTCOMES = ["sound", "minor_issue", "material_issue"];
-const AUDIT_COLS = "10.625rem 10rem minmax(0,1fr) 5.625rem";
+const AUDIT_COLS = "10.5rem minmax(0,0.7fr) minmax(0,2fr) 5.625rem";
+
+const ALL_OPTION = { id: "all", label: "All" };
+
+function optionsFrom(values: readonly string[]) {
+  return [
+    ALL_OPTION,
+    ...[...new Set(values)].sort().map((value) => ({ id: value, label: titleCase(value) })),
+  ];
+}
+
+function Pager({
+  paged,
+  noun,
+}: Readonly<{ paged: ReturnType<typeof usePaged<unknown>>; noun: string }>) {
+  if (paged.total <= paged.pageSize) return null;
+  return (
+    <div className="border-t px-4 py-3 sm:px-5">
+      <Pagination
+        page={paged.page}
+        pageSize={paged.pageSize}
+        total={paged.total}
+        noun={noun}
+        onPage={paged.setPage}
+      />
+    </div>
+  );
+}
 
 const RECORD_CLASSES = [
   "matter",
@@ -81,13 +113,13 @@ function SecondApproval({
 }>) {
   if (status !== "pending") {
     return (
-      <span className="text-xs text-muted-foreground">
+      <span className="whitespace-nowrap text-xs text-muted-foreground">
         {decidedAt === null ? "Not decided" : formatDateTime(decidedAt)}
       </span>
     );
   }
   return (
-    <div className="flex gap-2">
+    <div className="flex gap-2 whitespace-nowrap">
       <Button size="sm" variant="primary" disabled={busy} onClick={() => onDecide(true)}>
         Approve
       </Button>
@@ -157,87 +189,91 @@ function Retention() {
 
       <Card>
         <CardHeader title="Retention schedules" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[62rem]">
-            <Row cols={RETENTION_COLS} head>
-              <div>Record class</div>
-              <div>Retain</div>
-              <div>Second approval</div>
-              <div>Legal hold</div>
-              <div>Hold</div>
-            </Row>
-            <DataState
-              loading={policies.loading}
-              errorMessage={policies.error?.message}
-              errorTitle="Retention is not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No retention policy is configured"
-            >
-              {rows.map((policy) => (
-                <Row key={policy.record_class} cols={RETENTION_COLS}>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">
-                      {titleCase(policy.record_class)}
-                    </div>
-                    {policy.description ? (
-                      <div className="truncate text-xs text-muted-foreground">
-                        {policy.description}
-                      </div>
-                    ) : null}
+        <DataTable minWidth="62rem" label="Retention schedules">
+          <Row cols={RETENTION_COLS} head>
+            <div>Record class</div>
+            <div>Retain</div>
+            <div>Second approval</div>
+            <div>Legal hold</div>
+            <div>Hold</div>
+          </Row>
+          <DataState
+            loading={policies.loading}
+            errorMessage={policies.error?.message}
+            errorTitle="Retention is not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle="No retention policy is configured"
+          >
+            {rows.map((policy) => (
+              <Row key={policy.record_class} cols={RETENTION_COLS}>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">
+                    {titleCase(policy.record_class)}
                   </div>
-                  <div className="text-sm">{`${policy.retain_years} years`}</div>
-                  <div className="text-sm">
-                    {policy.deletion_requires_approval ? "Required" : "Not required"}
+                  <div
+                    className="truncate text-xs text-muted-foreground"
+                    title={policy.description || undefined}
+                  >
+                    {policy.description || "No description"}
                   </div>
-                  <div>
-                    <Pill tone={policy.legal_hold ? "bad" : "neutral"}>
-                      {policy.legal_hold ? "Under hold" : "No hold"}
-                    </Pill>
-                  </div>
-                  <div>
-                    {policy.legal_hold ? (
-                      <div className="space-y-1">
-                        <p className="text-xs text-muted-foreground">{policy.hold_reason}</p>
-                        <Button
-                          size="sm"
-                          disabled={toggle.busy} loading={toggle.busy}
-                          onClick={() => setHolding({ recordClass: policy.record_class, hold: false })}
-                        >
-                          Lift the hold
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-end gap-2">
-                        <div className="min-w-[14rem] flex-1">
-                          <Field label="Reason">
-                            <Input
-                              value={reason[policy.record_class] ?? ""}
-                              onChange={(event) =>
-                                setReason({
-                                  ...reason,
-                                  [policy.record_class]: event.target.value,
-                                })
-                              }
-                              placeholder="Why the hold is needed"
-                            />
-                          </Field>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={toggle.busy || (reason[policy.record_class] ?? "") === ""} loading={toggle.busy}
-                          onClick={() => setHolding({ recordClass: policy.record_class, hold: true })}
-                        >
-                          Place a legal hold
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                </div>
+                <div className="whitespace-nowrap text-sm">{`${policy.retain_years} years`}</div>
+                <div className="whitespace-nowrap text-sm">
+                  {policy.deletion_requires_approval ? "Required" : "Not required"}
+                </div>
+                <div>
+                  <Pill tone={policy.legal_hold ? "bad" : "neutral"}>
+                    {policy.legal_hold ? "Under hold" : "No hold"}
+                  </Pill>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  {policy.legal_hold ? (
+                    <>
+                      <p
+                        className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                        title={policy.hold_reason ?? undefined}
+                      >
+                        {policy.hold_reason}
+                      </p>
+                      <Button
+                        size="sm"
+                        className="shrink-0 whitespace-nowrap"
+                        disabled={toggle.busy} loading={toggle.busy}
+                        onClick={() => setHolding({ recordClass: policy.record_class, hold: false })}
+                      >
+                        Lift the hold
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Input
+                        aria-label={`Reason for a legal hold on ${titleCase(policy.record_class)}`}
+                        className="h-8 min-w-0 flex-1"
+                        value={reason[policy.record_class] ?? ""}
+                        onChange={(event) =>
+                          setReason({
+                            ...reason,
+                            [policy.record_class]: event.target.value,
+                          })
+                        }
+                        placeholder="Why the hold is needed"
+                      />
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="shrink-0 whitespace-nowrap"
+                        disabled={toggle.busy || (reason[policy.record_class] ?? "") === ""} loading={toggle.busy}
+                        onClick={() => setHolding({ recordClass: policy.record_class, hold: true })}
+                      >
+                        Place a legal hold
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
       </Card>
 
       <LegalHoldsSection />
@@ -297,8 +333,21 @@ function Boundary() {
     decideDeletion.error ??
     issueCertificate.error ??
     downloadExport.error;
-  const exportRows = exports.data ?? [];
-  const deletionRows = deletions.data ?? [];
+  const [classFilter, setClassFilter] = React.useState("all");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const allExports = React.useMemo(() => exports.data ?? [], [exports.data]);
+  const allDeletions = React.useMemo(() => deletions.data ?? [], [deletions.data]);
+  const keep = React.useCallback(
+    (row: { record_class: string; status: string }) =>
+      (classFilter === "all" || row.record_class === classFilter) &&
+      (statusFilter === "all" || row.status === statusFilter),
+    [classFilter, statusFilter],
+  );
+  const exportRows = React.useMemo(() => allExports.filter(keep), [allExports, keep]);
+  const deletionRows = React.useMemo(() => allDeletions.filter(keep), [allDeletions, keep]);
+  const exportPage = usePaged(exportRows);
+  const deletionPage = usePaged(deletionRows);
+  const both = [...allExports, ...allDeletions];
 
   return (
     <div className="space-y-4">
@@ -382,69 +431,86 @@ function Boundary() {
         </CardBody>
       </Card>
 
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">
+          Narrow both the export and the deletion requests.
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Record class"
+            value={classFilter}
+            onChange={setClassFilter}
+            options={optionsFrom(both.map((row) => row.record_class))}
+          />
+          <FilterSelect
+            label="Status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={optionsFrom(both.map((row) => row.status))}
+          />
+        </div>
+      </FilterBar>
+
       <Card>
         <CardHeader title="Export requests" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[51.25rem]">
-            <Row cols={EXPORT_COLS} head>
-              <div>Record class</div>
-              <div>Reason</div>
-              <div>Status</div>
-              <div>Second approval</div>
-              <div>Download</div>
-            </Row>
-            <DataState
-              loading={exports.loading}
-              errorMessage={exports.error?.message}
-              errorTitle="Exports are not available to you"
-              isEmpty={exportRows.length === 0}
-              emptyTitle="No export has been requested"
-            >
-              {exportRows.map((row) => (
-                <Row key={row.id} cols={EXPORT_COLS}>
-                  <div className="text-sm">{titleCase(row.record_class)}</div>
-                  <div className="text-sm">{row.reason}</div>
-                  <div>
-                    <Pill tone={decisionTone(row.status)}>{titleCase(row.status)}</Pill>
-                  </div>
-                  <div>
-                    <SecondApproval
-                      status={row.status}
-                      decidedAt={row.decided_at}
-                      busy={decideExport.busy}
-                      onDecide={(approve) => setDeciding({ kind: "export", id: row.id, approve })}
-                    />
-                  </div>
-                  <div>
-                    {(row as unknown as { can_download?: boolean }).can_download ? (
-                      <div className="space-y-1">
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          loading={downloadExport.busy}
-                          onClick={() => void downloadExport.run(row.id)}
-                        >
-                          Download
-                        </Button>
-                        <div className="text-xs text-muted-foreground">
-                          {(row as unknown as { expires_at?: string | null }).expires_at
-                            ? `Link expires ${formatDateTime(
-                                (row as unknown as { expires_at?: string | null }).expires_at as string,
-                              )}`
-                            : "Link valid 15 minutes"}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">
-                        Not available. Only the requester can download, within the approval window.
-                      </span>
-                    )}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+        <DataTable minWidth="51.25rem" label="Export requests">
+          <Row cols={EXPORT_COLS} head>
+            <div>Record class</div>
+            <div>Reason</div>
+            <div>Status</div>
+            <div>Second approval</div>
+            <div>Download</div>
+          </Row>
+          <DataState
+            loading={exports.loading}
+            errorMessage={exports.error?.message}
+            errorTitle="Exports are not available to you"
+            isEmpty={exportRows.length === 0}
+            emptyTitle={allExports.length ? "No export matches these filters" : "No export has been requested"}
+          >
+            {exportPage.pageRows.map((row) => (
+              <Row key={row.id} cols={EXPORT_COLS}>
+                <div className="truncate text-sm">{titleCase(row.record_class)}</div>
+                <div className="truncate text-sm" title={row.reason}>{row.reason}</div>
+                <div>
+                  <Pill tone={decisionTone(row.status)}>{titleCase(row.status)}</Pill>
+                </div>
+                <div>
+                  <SecondApproval
+                    status={row.status}
+                    decidedAt={row.decided_at}
+                    busy={decideExport.busy}
+                    onDecide={(approve) => setDeciding({ kind: "export", id: row.id, approve })}
+                  />
+                </div>
+                <div>
+                  {(row as unknown as { can_download?: boolean }).can_download ? (
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="shrink-0 whitespace-nowrap"
+                        loading={downloadExport.busy}
+                        onClick={() => void downloadExport.run(row.id)}
+                      >
+                        Download
+                      </Button>
+                      <ExpiryNote expiresAt={(row as unknown as { expires_at?: string | null }).expires_at ?? null} />
+                    </div>
+                  ) : (
+                    <span
+                      className="block truncate text-xs text-muted-foreground"
+                      title="Only the requester can download, within the approval window."
+                    >
+                      Not available
+                    </span>
+                  )}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={exportPage} noun="exports" />
       </Card>
 
       <Card>
@@ -452,87 +518,83 @@ function Boundary() {
           title="Deletion requests"
           subtitle="Approved deletions create a retained certificate."
         />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56.25rem]">
-            <Row cols={DELETION_COLS} head>
-              <div>Record class</div>
-              <div>Object</div>
-              <div>Status</div>
-              <div>Certificate</div>
-              <div>Action</div>
-            </Row>
-            <DataState
-              loading={deletions.loading}
-              errorMessage={deletions.error?.message}
-              errorTitle="Deletions are not available to you"
-              isEmpty={deletionRows.length === 0}
-              emptyTitle="No deletion has been requested"
-            >
-              {deletionRows.map((row) => (
-                <Row key={row.id} cols={DELETION_COLS}>
-                  <div className="text-sm">{titleCase(row.record_class)}</div>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm">{row.object_reference}</div>
-                    <div className="truncate text-xs text-muted-foreground">{row.reason}</div>
-                  </div>
-                  <div>
-                    <Pill tone={decisionTone(row.status)}>{titleCase(row.status)}</Pill>
-                  </div>
-                  <div>
-                    <CertificateCell
-                      reference={row.certificate_reference ?? certificates[row.id] ?? null}
-                    />
-                  </div>
-                  <div className="flex gap-2">
-                    {row.status === "pending" ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={decideDeletion.busy} loading={decideDeletion.busy}
-                          onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: true })}
-                        >
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={decideDeletion.busy} loading={decideDeletion.busy}
-                          onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: false })}
-                        >
-                          Refuse
-                        </Button>
-                      </>
-                    ) : null}
-                    {row.status === "approved" && row.certificate_reference === null ? (
+        <DataTable minWidth="56.25rem" label="Deletion requests">
+          <Row cols={DELETION_COLS} head>
+            <div>Record class</div>
+            <div>Object</div>
+            <div>Status</div>
+            <div>Certificate</div>
+            <div>Action</div>
+          </Row>
+          <DataState
+            loading={deletions.loading}
+            errorMessage={deletions.error?.message}
+            errorTitle="Deletions are not available to you"
+            isEmpty={deletionRows.length === 0}
+            emptyTitle={allDeletions.length ? "No deletion matches these filters" : "No deletion has been requested"}
+          >
+            {deletionPage.pageRows.map((row) => (
+              <Row key={row.id} cols={DELETION_COLS}>
+                <div className="truncate text-sm">{titleCase(row.record_class)}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm" title={row.object_reference}>{row.object_reference}</div>
+                  <div className="truncate text-xs text-muted-foreground" title={row.reason}>{row.reason}</div>
+                </div>
+                <div>
+                  <Pill tone={decisionTone(row.status)}>{titleCase(row.status)}</Pill>
+                </div>
+                <div>
+                  <CertificateCell
+                    reference={row.certificate_reference ?? certificates[row.id] ?? null}
+                  />
+                </div>
+                <div className="flex gap-2 whitespace-nowrap">
+                  {row.status === "pending" ? (
+                    <>
                       <Button
                         size="sm"
-                        disabled={issueCertificate.busy} loading={issueCertificate.busy}
-                        onClick={() => issueCertificate.run(row.id)}
+                        variant="primary"
+                        disabled={decideDeletion.busy} loading={decideDeletion.busy}
+                        onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: true })}
                       >
-                        Issue certificate
+                        Approve
                       </Button>
-                    ) : null}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={decideDeletion.busy} loading={decideDeletion.busy}
+                        onClick={() => setDeciding({ kind: "deletion", id: row.id, approve: false })}
+                      >
+                        Refuse
+                      </Button>
+                    </>
+                  ) : null}
+                  {row.status === "approved" && row.certificate_reference === null ? (
+                    <Button
+                      size="sm"
+                      disabled={issueCertificate.busy} loading={issueCertificate.busy}
+                      onClick={() => issueCertificate.run(row.id)}
+                    >
+                      Issue certificate
+                    </Button>
+                  ) : null}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={deletionPage} noun="deletions" />
       </Card>
     </div>
   );
 }
 
-function ReviewDate({ value }: Readonly<{ value: string | null }>) {
-  if (value === null) {
-    return <span className="text-xs text-muted-foreground">Never reviewed</span>;
-  }
-  const overdue = new Date(value).getTime() < Date.now();
+function ExpiryNote({ expiresAt }: Readonly<{ expiresAt: string | null }>) {
+  const text = expiresAt ? `Expires ${formatDateTime(expiresAt)}` : "Valid 15 minutes";
   return (
-    <Pill tone={overdue ? "warn" : "neutral"}>
-      {overdue ? `Due ${formatDateTime(value)}` : formatDateTime(value)}
-    </Pill>
+    <span className="min-w-0 truncate text-xs text-muted-foreground" title={text}>
+      {text}
+    </span>
   );
 }
 
@@ -1101,7 +1163,19 @@ function People() {
   const { has } = useRoles();
   const canWrite = has("admin", "head_of_legal");
   const users = useApi<UserRow[]>("/users");
-  const rows = users.data ?? [];
+  const [roleFilter, setRoleFilter] = React.useState("all");
+  const [entityFilter, setEntityFilter] = React.useState("all");
+  const everyone = React.useMemo(() => users.data ?? [], [users.data]);
+  const rows = React.useMemo(
+    () =>
+      everyone.filter(
+        (user) =>
+          (roleFilter === "all" || user.roles.includes(roleFilter)) &&
+          (entityFilter === "all" || user.entities.includes(entityFilter)),
+      ),
+    [everyone, roleFilter, entityFilter],
+  );
+  const paged = usePaged(rows);
   const cols = canWrite ? PEOPLE_COLS_WRITE : PEOPLE_COLS;
 
   return (
@@ -1110,99 +1184,123 @@ function People() {
         Manage roles, organisation access and practice areas.
       </Notice>
 
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${rows.length} of ${everyone.length} people`}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Role"
+            value={roleFilter}
+            onChange={setRoleFilter}
+            options={optionsFrom(everyone.flatMap((user) => user.roles))}
+          />
+          <FilterSelect
+            label="Entity"
+            value={entityFilter}
+            onChange={setEntityFilter}
+            options={[ALL_OPTION, ...[...new Set(everyone.flatMap((user) => user.entities))].sort().map((id) => ({ id, label: id }))]}
+          />
+        </div>
+      </FilterBar>
+
       <Card>
         <CardHeader
           title="People and permissions"
           actions={canWrite ? <AddPerson onDone={() => users.reload()} /> : null}
         />
-        <div role="table" className="table-scroll">
-          <div className={canWrite ? "min-w-[70rem]" : "min-w-[56rem]"}>
-            <Row cols={cols} head>
-              <div>Name</div>
-              <div>Roles</div>
-              <div>Entities</div>
-              <div>Practice areas</div>
-              <div>Open matters</div>
-              <div>Second factor</div>
-              {canWrite ? <div>Actions</div> : null}
-            </Row>
-            <DataState
-              loading={users.loading}
-              errorMessage={users.error?.message}
-              errorTitle="People are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No person is registered"
-            >
-              {rows.map((user) => (
-                <Row key={user.id} cols={cols}>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">{user.name}</span>
-                      {user.active ? null : <Pill tone="bad">Suspended</Pill>}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {user.work_email}
-                    </div>
+        <DataTable minWidth={canWrite ? "74rem" : "58rem"} label="People">
+          <Row cols={cols} head>
+            <div>Name</div>
+            <div>Roles</div>
+            <div>Entities</div>
+            <div>Practice areas</div>
+            <div>Open matters</div>
+            <div>Second factor</div>
+            {canWrite ? <div>Actions</div> : null}
+          </Row>
+          <DataState
+            loading={users.loading}
+            errorMessage={users.error?.message}
+            errorTitle="People are not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle={everyone.length ? "No person matches these filters" : "No person is registered"}
+          >
+            {paged.pageRows.map((user) => (
+              <Row key={user.id} cols={cols}>
+                <div className="min-w-0">
+                  <div className="flex h-6 min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium" title={user.name}>{user.name}</span>
+                    {user.active ? null : <Pill tone="bad" className="shrink-0">Suspended</Pill>}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {user.roles.map((role) => (
-                      <Pill key={role} tone="neutral">
-                        {titleCase(role)}
-                      </Pill>
-                    ))}
+                  <div className="truncate text-xs text-muted-foreground" title={user.work_email}>
+                    {user.work_email}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {user.entities.map((entity) => (
-                      <span
-                        key={entity}
-                        className={cn(
-                          "rounded-full px-2 py-0.5 text-xs",
-                          entityTone(entity).chip,
-                        )}
-                      >
-                        {entity}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    {user.specialisms.length > 0
-                      ? specialismLabels(user.specialisms)
-                      : "None recorded"}
-                  </div>
-                  <div className="text-sm">
-                    <Pill tone={user.workload >= user.workload_ceiling ? "warn" : "neutral"}>
-                      {`${user.workload} of ${user.workload_ceiling}`}
-                    </Pill>
-                  </div>
-                  <div>
-                    <Pill tone={user.mfa_enrolled ? "good" : "neutral"}>
-                      {user.mfa_enrolled ? "Enrolled" : "Not enrolled"}
-                    </Pill>
-                    {user.password_must_change ? (
-                      <div className="mt-1">
-                        <Pill tone="warn">Password not yet changed</Pill>
-                      </div>
-                    ) : null}
-                  </div>
-                  {canWrite ? (
-                    <div className="flex items-center gap-1.5">
-                      <EditPerson user={user} onDone={() => users.reload()} />
-                      <SetPassword user={user} onDone={() => users.reload()} />
-                      <ResetSecondFactor user={user} onDone={() => users.reload()} />
-                      <Suspend user={user} onDone={() => users.reload()} />
-                      <Delegation
-                        user={user}
-                        people={users.data ?? []}
-                        onDone={() => users.reload()}
-                      />
-                    </div>
+                </div>
+                <RolePills roles={user.roles} />
+                <div className="flex flex-nowrap gap-1">
+                  {user.entities.map((entity) => (
+                    <span
+                      key={entity}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-xs",
+                        entityTone(entity).chip,
+                      )}
+                    >
+                      {entity}
+                    </span>
+                  ))}
+                </div>
+                <div
+                  className="truncate text-xs text-muted-foreground"
+                  title={user.specialisms.length > 0 ? specialismLabels(user.specialisms) : undefined}
+                >
+                  {user.specialisms.length > 0
+                    ? specialismLabels(user.specialisms)
+                    : "None recorded"}
+                </div>
+                <div className="text-sm" title="Open matters against the workload ceiling">
+                  <Pill tone={user.workload >= user.workload_ceiling ? "warn" : "neutral"}>
+                    {`${user.workload} of ${user.workload_ceiling}`}
+                  </Pill>
+                </div>
+                <div className="flex flex-nowrap items-center gap-1.5">
+                  <Pill tone={user.mfa_enrolled ? "good" : "neutral"}>
+                    {user.mfa_enrolled ? "Enrolled" : "Not enrolled"}
+                  </Pill>
+                  {user.password_must_change ? (
+                    <span title="Password not yet changed">
+                      <Pill tone="warn">Temp password</Pill>
+                    </span>
                   ) : null}
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                </div>
+                {canWrite ? (
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <EditPerson user={user} onDone={() => users.reload()} />
+                    <SetPassword user={user} onDone={() => users.reload()} />
+                    <ResetSecondFactor user={user} onDone={() => users.reload()} />
+                    <Suspend user={user} onDone={() => users.reload()} />
+                    <Delegation
+                      user={user}
+                      people={users.data ?? []}
+                      onDone={() => users.reload()}
+                    />
+                  </div>
+                ) : null}
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={paged} noun="people" />
       </Card>
+    </div>
+  );
+}
+
+function RolePills({ roles }: Readonly<{ roles: string[] }>) {
+  const [first, ...rest] = roles;
+  return (
+    <div className="flex min-w-0 flex-nowrap items-center gap-1" title={roles.map(titleCase).join(", ")}>
+      {first ? <Pill tone="neutral">{titleCase(first)}</Pill> : null}
+      {rest.length ? <Pill tone="neutral">{`+${rest.length}`}</Pill> : null}
     </div>
   );
 }
@@ -1340,7 +1438,13 @@ function Audit() {
   const filter = query({ q: search.trim() || undefined, ...bounds });
   const events = useApi<AuditRow[]>(`/audit/events${filter}`, [filter]);
   const verify = useApi<{ reconciled: boolean; message: string }>("/audit/verify");
-  const rows = events.data ?? [];
+  const [resultFilter, setResultFilter] = React.useState("all");
+  const allEvents = React.useMemo(() => events.data ?? [], [events.data]);
+  const rows = React.useMemo(
+    () => allEvents.filter((event) => resultFilter === "all" || event.result === resultFilter),
+    [allEvents, resultFilter],
+  );
+  const paged = usePaged(rows);
 
   /*
     The export carries the same filter as the screen, so what you take away is
@@ -1365,100 +1469,99 @@ function Audit() {
         </Notice>
       ) : null}
 
-      <Card>
-        <div className="flex flex-wrap items-center gap-2 border-b p-3">
-          <Input
-            className="min-w-[14rem] flex-1"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search actor, action, object or detail"
-          />
-          <Select
-            className="w-auto"
-            value={range}
-            onChange={(event) => setRange(event.target.value)}
-          >
-            {AUDIT_RANGES.map((one) => (
-              <option key={one.id} value={one.id}>
-                {one.label}
-              </option>
-            ))}
-          </Select>
+      <FilterBar>
+        <Input
+          aria-label="Search the audit trail"
+          className="h-8 md:max-w-sm md:flex-1"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search actor, action, object or detail"
+        />
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect label="When" value={range} onChange={setRange} options={AUDIT_RANGES} />
           {range === "custom" ? (
             <>
               <Input
                 type="date"
-                className="w-auto"
+                aria-label="From"
+                className="h-8 w-auto"
                 value={from}
                 onChange={(event) => setFrom(event.target.value)}
               />
               <Input
                 type="date"
-                className="w-auto"
+                aria-label="To"
+                className="h-8 w-auto"
                 value={to}
                 onChange={(event) => setTo(event.target.value)}
               />
             </>
           ) : null}
-          <Button disabled={save.busy} loading={save.busy} onClick={() => void save.run()}>
+          <FilterSelect
+            label="Result"
+            value={resultFilter}
+            onChange={setResultFilter}
+            options={optionsFrom(allEvents.map((event) => event.result))}
+          />
+          <Button size="sm" className="whitespace-nowrap" disabled={save.busy} loading={save.busy} onClick={() => void save.run()}>
             <Icon name="archive" className="h-4 w-4" />
             {save.busy ? "Preparing" : "Export CSV"}
           </Button>
         </div>
+      </FilterBar>
+
+      <Card>
         {save.error ? (
           <CardBody className="border-b">
             <Refusal title="The export was refused" reason={save.error.message} />
           </CardBody>
         ) : null}
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56.25rem]">
-            <Row cols={AUDIT_COLS} head>
-              <div>When</div>
-              <div>Actor</div>
-              <div>Event</div>
-              <div>Result</div>
-            </Row>
-            <DataState
-              loading={events.loading}
-              errorMessage={events.error?.message}
-              errorTitle="The audit trail is not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No event matches"
-            >
-              {rows.map((event) => (
-                <React.Fragment key={event.id}>
-                  <Row cols={AUDIT_COLS}>
-                    <button
-                      type="button"
-                      className="text-left text-xs text-muted-foreground underline-offset-2 hover:underline"
-                      title="Open the full record"
-                      onClick={() => setOpened(opened === event.id ? null : event.id)}
-                    >
-                      {formatDateTime(event.occurred_at)}
-                    </button>
-                    <div className="truncate text-sm">{event.actor_label}</div>
-                    <div className="min-w-0">
-                      <div className="text-sm leading-snug">
-                        {event.description || event.action.replaceAll("_", " ")}
-                      </div>
-                      {event.detail ? (
-                        <div className="truncate text-xs text-muted-foreground">
-                          {event.detail}
-                        </div>
-                      ) : null}
+        <DataTable minWidth="56.25rem" label="Audit trail">
+          <Row cols={AUDIT_COLS} head>
+            <div>When</div>
+            <div>Actor</div>
+            <div>Event</div>
+            <div>Result</div>
+          </Row>
+          <DataState
+            loading={events.loading}
+            errorMessage={events.error?.message}
+            errorTitle="The audit trail is not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle="No event matches"
+          >
+            {paged.pageRows.map((event) => (
+              <React.Fragment key={event.id}>
+                <Row cols={AUDIT_COLS}>
+                  <button
+                    type="button"
+                    className="whitespace-nowrap text-left text-xs text-muted-foreground underline-offset-2 hover:underline"
+                    title="Open the full record"
+                    onClick={() => setOpened(opened === event.id ? null : event.id)}
+                  >
+                    {formatDateTime(event.occurred_at)}
+                  </button>
+                  <div className="truncate text-sm" title={event.actor_label}>{event.actor_label}</div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm" title={event.description || undefined}>
+                      {event.description || event.action.replaceAll("_", " ")}
                     </div>
-                    <div>
-                      <Pill tone={event.result === "success" ? "neutral" : "bad"}>
-                        {titleCase(event.result)}
-                      </Pill>
+                    <div className="truncate text-xs text-muted-foreground" title={event.detail ?? undefined}>
+                      {event.detail || event.object_type.replaceAll("_", " ")}
                     </div>
-                  </Row>
-                  {opened === event.id ? <AuditDetail event={event} /> : null}
-                </React.Fragment>
-              ))}
-            </DataState>
-          </div>
-        </div>
+                  </div>
+                  <div>
+                    <Pill tone={event.result === "success" ? "neutral" : "bad"}>
+                      {titleCase(event.result)}
+                    </Pill>
+                  </div>
+                </Row>
+                {opened === event.id ? <AuditDetail event={event} /> : null}
+              </React.Fragment>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={paged} noun="events" />
       </Card>
     </div>
   );
@@ -1822,8 +1925,20 @@ function QualitySamples() {
     setNotes("");
   });
 
-  const rows = samples.data ?? [];
-  const outstanding = rows.filter((row) => !row.reviewed).length;
+  const [periodFilter, setPeriodFilter] = React.useState("all");
+  const [outcomeFilter, setOutcomeFilter] = React.useState("all");
+  const allSamples = React.useMemo(() => samples.data ?? [], [samples.data]);
+  const rows = React.useMemo(
+    () =>
+      allSamples.filter(
+        (row) =>
+          (periodFilter === "all" || row.period === periodFilter) &&
+          (outcomeFilter === "all" || (row.outcome ?? "unread") === outcomeFilter),
+      ),
+    [allSamples, periodFilter, outcomeFilter],
+  );
+  const paged = usePaged(rows);
+  const outstanding = allSamples.filter((row) => !row.reviewed).length;
 
   return (
     <div className="space-y-4">
@@ -1842,51 +1957,68 @@ function QualitySamples() {
         <Refusal title="That review was refused" reason={review.error.message} reasons={review.error.reasons} />
       ) : null}
 
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${rows.length} of ${allSamples.length} documents`}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Period"
+            value={periodFilter}
+            onChange={setPeriodFilter}
+            options={[ALL_OPTION, ...[...new Set(allSamples.map((row) => row.period))].sort().reverse().map((id) => ({ id, label: id }))]}
+          />
+          <FilterSelect
+            label="Outcome"
+            value={outcomeFilter}
+            onChange={setOutcomeFilter}
+            options={optionsFrom(allSamples.map((row) => row.outcome ?? "unread"))}
+          />
+        </div>
+      </FilterBar>
+
       <Card>
         <CardHeader title="Documents selected for review" subtitle="Documents issued by tier 1 automation" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56.25rem]">
-            <Row cols={SAMPLE_COLS} head>
-              <div>Period</div>
-              <div>Reference</div>
-              <div>Why it was pulled</div>
-              <div>Outcome</div>
-              <div>Action</div>
-            </Row>
-            <DataState
-              loading={samples.loading}
-              errorMessage={samples.error?.message}
-              isEmpty={rows.length === 0}
-              emptyTitle="No documents have been selected for this period."
-            >
-              {rows.map((row) => (
-                <Row key={row.id} cols={SAMPLE_COLS}>
-                  <div className="text-sm">{row.period}</div>
-                  <Mono>{row.object_reference}</Mono>
-                  <div className="min-w-0 truncate text-sm text-muted-foreground">{row.reason}</div>
-                  <div>
-                    {row.outcome ? (
-                      <Pill tone={row.outcome === "sound" ? "good" : "warn"}>
-                        {titleCase(row.outcome)}
-                      </Pill>
-                    ) : (
-                      <Pill tone="neutral">Unread</Pill>
-                    )}
-                  </div>
-                  <div>
-                    {row.reviewed ? (
-                      <span className="text-xs text-muted-foreground">{row.notes ?? "Read"}</span>
-                    ) : (
-                      <Button size="sm" onClick={() => setReviewing(row)}>
-                        Review
-                      </Button>
-                    )}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
+        <DataTable minWidth="56.25rem" label="Quality sample">
+          <Row cols={SAMPLE_COLS} head>
+            <div>Period</div>
+            <div>Reference</div>
+            <div>Why it was pulled</div>
+            <div>Outcome</div>
+            <div>Action</div>
+          </Row>
+          <DataState
+            loading={samples.loading}
+            errorMessage={samples.error?.message}
+            isEmpty={rows.length === 0}
+            emptyTitle={allSamples.length ? "No document matches these filters" : "No documents have been selected for this period."}
+          >
+            {paged.pageRows.map((row) => (
+              <Row key={row.id} cols={SAMPLE_COLS}>
+                <div className="whitespace-nowrap text-sm">{row.period}</div>
+                <Mono className="block truncate whitespace-nowrap" title={row.object_reference}>{row.object_reference}</Mono>
+                <div className="min-w-0 truncate text-sm text-muted-foreground" title={row.reason}>{row.reason}</div>
+                <div>
+                  {row.outcome ? (
+                    <Pill tone={row.outcome === "sound" ? "good" : "warn"}>
+                      {titleCase(row.outcome)}
+                    </Pill>
+                  ) : (
+                    <Pill tone="neutral">Unread</Pill>
+                  )}
+                </div>
+                <div>
+                  {row.reviewed ? (
+                    <span className="block truncate text-xs text-muted-foreground" title={row.notes ?? undefined}>{row.notes ?? "Read"}</span>
+                  ) : (
+                    <Button size="sm" className="whitespace-nowrap" onClick={() => setReviewing(row)}>
+                      Review
+                    </Button>
+                  )}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={paged} noun="documents" />
       </Card>
 
       <Modal

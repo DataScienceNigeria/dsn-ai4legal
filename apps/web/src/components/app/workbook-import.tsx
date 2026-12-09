@@ -15,6 +15,7 @@ import {
   CardHeader,
   Confirm,
   DataState,
+  DataTable,
   Empty,
   Field,
   Kpi,
@@ -265,6 +266,9 @@ function PublishPlaybook({ playbook, onDone }: Readonly<{ playbook: Playbook; on
   );
 }
 
+const PLAYBOOK_COLS = "minmax(0,1fr) 6rem 6rem 9rem 12rem";
+const HISTORY_COLS = "minmax(0,1fr) 10.5rem 11rem 7rem";
+
 export function PlaybookList({
   entity,
   onRetired,
@@ -287,7 +291,8 @@ export function PlaybookList({
         isEmpty={!playbooks.data?.length}
         emptyTitle="No playbook applies to this entity yet"
       >
-        <Row cols="minmax(0,1fr) 6rem 7rem 9rem 12rem" head>
+        <DataTable minWidth="46rem" label="Playbooks">
+        <Row cols={PLAYBOOK_COLS} head>
           <div>Playbook</div>
           <div>Clauses</div>
           <div>Drafts</div>
@@ -296,25 +301,25 @@ export function PlaybookList({
         </Row>
         {(playbooks.data ?? []).map((playbook) => (
           <React.Fragment key={playbook.id}>
-            <Row cols="minmax(0,1fr) 6rem 7rem 9rem 12rem">
+            <Row cols={PLAYBOOK_COLS}>
               <button
                 type="button"
                 className="min-w-0 text-left"
                 onClick={() => setOpen(open === playbook.id ? null : playbook.id)}
                 aria-expanded={open === playbook.id}
               >
-                <div className="truncate text-sm font-medium">{playbook.name}</div>
-                <div className="text-xs text-muted-foreground">
+                <div className="truncate text-sm font-medium" title={playbook.name}>{playbook.name}</div>
+                <div className="truncate text-xs text-muted-foreground">
                   {titleCase(playbook.agreement_type)}
                   {playbook.subtype ? `, ${playbook.subtype}` : ""}, version {playbook.version}
                 </div>
               </button>
-              <div className="text-sm">{playbook.required_clauses.length}</div>
-              <div className="text-sm">{playbook.drafts ?? 0}</div>
+              <div className="whitespace-nowrap text-sm tabular-nums">{playbook.required_clauses.length}</div>
+              <div className="whitespace-nowrap text-sm tabular-nums">{playbook.drafts ?? 0}</div>
               <div>
                 <Pill tone={playbook.active ? "good" : "warn"}>{playbook.active ? "In use" : "Not published"}</Pill>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 whitespace-nowrap">
                 {canPublish ? <PublishPlaybook playbook={playbook} onDone={() => playbooks.reload()} /> : null}
                 <RetireItem
                   kind="playbook"
@@ -328,7 +333,7 @@ export function PlaybookList({
               </div>
             </Row>
             {open === playbook.id ? (
-              <ul className="space-y-1.5 border-b bg-muted/30 px-4 py-3 text-sm sm:px-5">
+              <ul className="space-y-1.5 bg-muted/30 px-4 py-3 text-sm sm:px-5">
                 {playbook.required_clauses.map((clause) => (
                   <li key={clause.variant ?? clause.category} className="flex flex-wrap items-center gap-2">
                     <Mono>{clause.variant ?? clause.category}</Mono>
@@ -343,6 +348,7 @@ export function PlaybookList({
             ) : null}
           </React.Fragment>
         ))}
+        </DataTable>
       </DataState>
       {canPublish ? null : (
         <CardBody>
@@ -685,19 +691,25 @@ export function WorkbookImportScreen() {
           isEmpty={!history.data?.length}
           emptyTitle="No workbook has been checked yet"
         >
-          <Row cols="minmax(0,1fr) 10rem 8rem 8rem" head>
+          <DataTable minWidth="40rem" label="Earlier checks">
+          <Row cols={HISTORY_COLS} head>
             <div>Workbook</div>
             <div>Checked</div>
             <div>Problems</div>
             <div>Status</div>
           </Row>
           {(history.data ?? []).map((item) => (
-            <Row key={item.id} cols="minmax(0,1fr) 10rem 8rem 8rem">
-              <button type="button" className="min-w-0 truncate text-left text-sm font-medium" onClick={() => void open.run(item.id)}>
+            <Row key={item.id} cols={HISTORY_COLS}>
+              <button
+                type="button"
+                className="min-w-0 truncate text-left text-sm font-medium"
+                title={item.filename}
+                onClick={() => void open.run(item.id)}
+              >
                 {item.filename}
               </button>
-              <div className="text-xs">{formatDateTime(item.created_at)}</div>
-              <div className={`text-xs ${item.errors ? "text-destructive" : ""}`}>
+              <div className="whitespace-nowrap text-xs">{formatDateTime(item.created_at)}</div>
+              <div className={`whitespace-nowrap text-xs ${item.errors ? "text-destructive" : ""}`}>
                 {item.errors} {item.errors === 1 ? "error" : "errors"}, {item.warnings}{" "}
                 {item.warnings === 1 ? "warning" : "warnings"}
               </div>
@@ -708,6 +720,7 @@ export function WorkbookImportScreen() {
               </div>
             </Row>
           ))}
+          </DataTable>
         </DataState>
       </Card>
     </div>

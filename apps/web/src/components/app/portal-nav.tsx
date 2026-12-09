@@ -35,7 +35,7 @@ const SIDE_LINKS = [
     href: "/portal",
     icon: "plus" as const,
     label: "Raise a request",
-    detail: "Ask Legal for help",
+    detail: "Use Legal's services",
   },
   {
     href: "/portal/status",
@@ -46,7 +46,7 @@ const SIDE_LINKS = [
   {
     href: "/portal/contracts",
     icon: "archive" as const,
-    label: "Your agreements",
+    label: "My agreements",
     detail: "View signed agreements and request a change",
   },
   {
@@ -138,7 +138,7 @@ export function PortalSideNav() {
                 className={cn(
                   "flex min-h-11 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background lg:items-start lg:whitespace-normal",
                   active
-                    ? "bg-heading/10 font-medium text-heading underline decoration-2 underline-offset-4"
+                    ? "bg-heading/10 font-medium text-heading shadow-[inset_0_-2px_0_currentColor] lg:shadow-[inset_3px_0_0_currentColor]"
                     : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
                 )}
               >

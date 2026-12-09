@@ -9,7 +9,21 @@ import {
 } from "@/components/app/record-class-badge";
 import { useSession } from "@/components/app/session";
 import { SlaPill, StatusPill, TierPill } from "@/components/app/status";
-import { Card, CardHeader, Chips, Empty, Notice, PageTitle, Row, Spinner } from "@/components/ui";
+import {
+  Card,
+  CardHeader,
+  Chips,
+  DataTable,
+  Empty,
+  FilterBar,
+  FilterSelect,
+  Notice,
+  PageTitle,
+  Pagination,
+  Row,
+  Spinner,
+  usePaged,
+} from "@/components/ui";
 import { useApi, useQueryParams } from "@/lib/hooks";
 import type { Matter } from "@/lib/types";
 import { titleCase } from "@/lib/utils";
@@ -66,7 +80,9 @@ export default function Matters() {
   const owner = params.get("owner");
   const ownerName = params.get("owner_name");
   const tier = params.get("tier");
-  const [filter, setFilter] = React.useState(FILTER_IDS.has(requested) ? requested : "all");
+  const [filter, setFilter] = React.useState(
+    FILTER_IDS.has(requested) ? requested : "all",
+  );
   const [recordClass, setRecordClass] = React.useState("all");
   const { data, loading, error } = useApi<Matter[]>("/matters", [entity]);
 
@@ -74,11 +90,14 @@ export default function Matters() {
     let all = data ?? [];
     if (owner) all = all.filter((m) => m.responsible_lawyer_id === owner);
     if (tier) all = all.filter((m) => m.risk_tier === tier);
-    if (recordClass !== "all") all = all.filter((m) => (m.record_class ?? "live") === recordClass);
+    if (recordClass !== "all")
+      all = all.filter((m) => (m.record_class ?? "live") === recordClass);
     const open = all.filter((m) => !CONCLUDED.has(m.status));
-    if (filter === "mine") return open.filter((m) => m.responsible_lawyer_id === me?.id);
+    if (filter === "mine")
+      return open.filter((m) => m.responsible_lawyer_id === me?.id);
     if (filter === "breach") return open.filter((m) => m.sla?.breached);
-    if (filter === "waiting") return open.filter((m) => m.blocker || m.sla?.running === false);
+    if (filter === "waiting")
+      return open.filter((m) => m.blocker || m.sla?.running === false);
     return open;
   }, [data, filter, owner, tier, recordClass, me?.id]);
 
@@ -90,6 +109,8 @@ export default function Matters() {
     let scoped = data ?? [];
     if (owner) scoped = scoped.filter((m) => m.responsible_lawyer_id === owner);
     if (tier) scoped = scoped.filter((m) => m.risk_tier === tier);
+    if (recordClass !== "all")
+      scoped = scoped.filter((m) => (m.record_class ?? "live") === recordClass);
     const open = scoped.filter((m) => !CONCLUDED.has(m.status));
     const sizes: Record<string, number> = {
       all: open.length,
@@ -97,8 +118,13 @@ export default function Matters() {
       breach: open.filter((m) => m.sla?.breached).length,
       waiting: open.filter((m) => m.blocker || m.sla?.running === false).length,
     };
-    return FILTERS.map((option) => ({ ...option, count: sizes[option.id] ?? 0 }));
-  }, [data, owner, tier, me?.id]);
+    return FILTERS.map((option) => ({
+      ...option,
+      count: sizes[option.id] ?? 0,
+    }));
+  }, [data, owner, tier, recordClass, me?.id]);
+
+  const paged = usePaged(rows);
 
   return (
     <div className="space-y-6">
@@ -114,76 +140,108 @@ export default function Matters() {
         </Notice>
       ) : null}
 
-      <Chips options={chips} active={filter} onChange={setFilter} label="Narrow the matters" />
-      <Chips
-        options={[
-          { id: "all", label: "All records" },
-          ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
-        ]}
-        active={recordClass}
-        onChange={setRecordClass}
-        label="Show only one record type"
-      />
+      <FilterBar>
+        <Chips
+          options={chips}
+          active={filter}
+          onChange={setFilter}
+          label="Narrow the matters"
+        />
+        <FilterSelect
+          label="Record type"
+          value={recordClass}
+          onChange={setRecordClass}
+          options={[
+            { id: "all", label: "All" },
+            ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
+          ]}
+        />
+      </FilterBar>
 
       <Card>
-        <CardHeader title={`${rows.length} open matters`} subtitle={`Entity ${entity}`} />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[63.75rem]">
-            <Row cols="10.625rem minmax(0,1fr) minmax(0,0.9fr) 4.375rem 8.75rem minmax(0,1fr) 6.875rem" head>
-              <div>Matter</div>
-              <div>Title</div>
-              <div>Counterparty</div>
-              <div>Tier</div>
-              <div>Status</div>
-              <div>Next action</div>
-              <div>Service clock</div>
-            </Row>
+        <CardHeader
+          title={`${rows.length} open matters`}
+          subtitle={`Entity ${entity}`}
+        />
+        <DataTable minWidth="63.75rem" label="Open matters">
+          <Row
+            cols="10.625rem minmax(0,2fr) minmax(0,0.9fr) 4.375rem 8.75rem minmax(0,0.8fr) 6.875rem"
+            head
+          >
+            <div>Matter</div>
+            <div>Title</div>
+            <div>Counterparty</div>
+            <div>Tier</div>
+            <div>Status</div>
+            <div>Next action</div>
+            <div>Service clock</div>
+          </Row>
 
-            {loading ? (
-              <Spinner />
-            ) : error ? (
-              <Empty title="Matters are not available to you" detail={error.message} />
-            ) : !rows.length ? (
-              <Empty title="Nothing matches this filter" />
-            ) : (
-              rows.map((matter) => (
-                <Link
-                  key={matter.id}
-                  href={`/workspace/matters/${matter.id}`}
-                  className="block text-foreground no-underline hover:bg-muted/60"
-                >
-                  <Row cols="10.625rem minmax(0,1fr) minmax(0,0.9fr) 4.375rem 8.75rem minmax(0,1fr) 6.875rem">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-2xs text-muted-foreground">{matter.number}</span>
-                      {matter.restricted ? (
-                        <span title="Restricted matter" aria-label="Restricted matter">
-                          &#128274;
-                        </span>
-                      ) : null}
-                      <RecordClassBadge value={matter.record_class} />
-                    </div>
-                    <div className="truncate">{matter.title}</div>
-                    <div className="truncate text-muted-foreground">
-                      {matter.counterparty?.legal_name ?? "Not linked"}
-                    </div>
-                    <div>
-                      <TierPill tier={matter.risk_tier} />
-                    </div>
-                    <div>
-                      <StatusPill status={matter.status} />
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {matter.blocker ?? matter.next_action ?? "None recorded"}
-                    </div>
-                    <div>
-                      <SlaPill sla={matter.sla} />
-                    </div>
-                  </Row>
-                </Link>
-              ))
-            )}
+          {loading ? (
+            <Spinner />
+          ) : error ? (
+            <Empty
+              title="Matters are not available to you"
+              detail={error.message}
+            />
+          ) : !rows.length ? (
+            <Empty title="Nothing matches this filter" />
+          ) : (
+            paged.pageRows.map((matter) => (
+              <Link
+                key={matter.id}
+                href={`/workspace/matters/${matter.id}`}
+                className="block text-foreground no-underline hover:bg-muted/60"
+              >
+                <Row cols="10.625rem minmax(0,2fr) minmax(0,0.9fr) 4.375rem 8.75rem minmax(0,0.8fr) 6.875rem">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="font-mono text-2xs text-muted-foreground">
+                      {matter.number}
+                    </span>
+                    {matter.restricted ? (
+                      <span
+                        title="Restricted matter"
+                        aria-label="Restricted matter"
+                      >
+                        &#128274;
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate">{matter.title}</span>
+                    <RecordClassBadge value={matter.record_class} />
+                  </div>
+                  <div className="truncate text-muted-foreground">
+                    {matter.counterparty?.legal_name ?? "Not linked"}
+                  </div>
+                  <div>
+                    <TierPill tier={matter.risk_tier} />
+                  </div>
+                  <div>
+                    <StatusPill status={matter.status} />
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {matter.blocker ?? matter.next_action ?? "None recorded"}
+                  </div>
+                  <div>
+                    <SlaPill sla={matter.sla} />
+                  </div>
+                </Row>
+              </Link>
+            ))
+          )}
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="matters"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
     </div>
   );

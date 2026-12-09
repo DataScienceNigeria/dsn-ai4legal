@@ -14,6 +14,7 @@ import {
   CardHeader,
   Confirm,
   DataState,
+  DataTable,
   Empty,
   Field,
   Input,
@@ -21,12 +22,14 @@ import {
   Mono,
   Notice,
   PageTitle,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Tabs,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import {
@@ -38,7 +41,7 @@ import { useAction, useApi } from "@/lib/hooks";
 import type { CounterpartyRow, VendorRow } from "@/lib/types";
 import { formatDate, titleCase } from "@/lib/utils";
 
-const PARTY_COLS = "7.5rem minmax(0,1.4fr) 8.125rem 9.375rem 8.125rem 6.25rem 10.625rem";
+const PARTY_COLS = "7.5rem minmax(12rem,1.4fr) 7.5rem 8.5rem 8.5rem 6.25rem 16.5rem";
 
 const COUNTERPARTY_TYPES = ["company", "individual", "government", "ngo", "academic"];
 const RELATIONSHIP_CLASSES = ["commercial", "strategic", "regulator", "funder", "vendor", "partner"];
@@ -591,23 +594,25 @@ function PartyRow({
           className="min-w-0 truncate text-left text-sm font-medium hover:underline"
           onClick={onToggle}
         >
-          {row.legal_name}
-          {row.trading_names.length > 0 ? (
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate">{row.legal_name}</span>
+            <RecordClassBadge value={row.record_class} />
+          </span>
+          {row.aliases?.length ? (
             <div className="truncate text-xs text-muted-foreground">
-              {`Also known as ${row.trading_names.join(", ")}`}
+              {`Also known as ${row.aliases.join(", ")}`}
             </div>
           ) : null}
         </button>
         <div className="text-sm">{titleCase(row.counterparty_type)}</div>
-        <div className="text-sm">{row.registration_number ?? "Not recorded"}</div>
+        <div className="truncate text-sm">{row.registration_number ?? "Not recorded"}</div>
         <div className="text-sm">{titleCase(row.relationship_class)}</div>
         <div>
           <Pill tone={row.risk_class === "standard" ? "neutral" : "warn"}>
             {titleCase(row.risk_class)}
           </Pill>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <RecordClassBadge value={row.record_class} />
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
           <EditCounterparty row={row} onDone={onChanged} />
           <MergeCounterparty row={row} others={others} onDone={onChanged} />
           <RecordClassTrigger
@@ -633,9 +638,14 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
   const [query, setQuery] = React.useState("");
   const [open, setOpen] = React.useState<string | null>(null);
 
-  const rows = (counterparties.data ?? []).filter((row) =>
-    query ? row.legal_name.toLowerCase().includes(query.toLowerCase()) : true,
+  const rows = React.useMemo(
+    () =>
+      (counterparties.data ?? []).filter((row) =>
+        query ? row.legal_name.toLowerCase().includes(query.toLowerCase()) : true,
+      ),
+    [counterparties.data, query],
   );
+  const paged = usePaged(rows);
 
   return (
     <Card>
@@ -657,8 +667,7 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
           </div>
         }
       />
-      <div role="table" className="table-scroll">
-        <div className="min-w-[60rem]">
+      <DataTable minWidth="78rem" label="Counterparties">
           <Row cols={PARTY_COLS} head>
             <div>Identifier</div>
             <div>Legal name</div>
@@ -675,7 +684,7 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
             isEmpty={rows.length === 0}
             emptyTitle="No counterparty matches"
           >
-            {rows.map((row) => (
+            {paged.pageRows.map((row) => (
               <PartyRow
                 key={row.id}
                 row={row}
@@ -686,8 +695,18 @@ function Parties({ entity }: Readonly<{ entity: string }>) {
               />
             ))}
           </DataState>
+      </DataTable>
+      {paged.total > paged.pageSize ? (
+        <div className="border-t px-4 py-3 sm:px-5">
+          <Pagination
+            page={paged.page}
+            pageSize={paged.pageSize}
+            total={paged.total}
+            noun="counterparties"
+            onPage={paged.setPage}
+          />
         </div>
-      </div>
+      ) : null}
     </Card>
   );
 }
@@ -733,7 +752,8 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
     setRisk((previous) => ({ ...previous, [vendorId]: result }));
   });
 
-  const rows = vendors.data ?? [];
+  const rows = React.useMemo(() => vendors.data ?? [], [vendors.data]);
+  const paged = usePaged(rows);
 
   return (
     <div className="space-y-4">
@@ -747,8 +767,7 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
 
       <Card>
         <CardHeader title="Vendors" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56.25rem]">
+        <DataTable minWidth="58rem" label="Vendors">
             <Row cols={VENDOR_COLS} head>
               <div>Vendor</div>
               <div>Security review</div>
@@ -764,7 +783,7 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
               isEmpty={rows.length === 0}
               emptyTitle="No vendor records found."
             >
-              {rows.map((vendor) => (
+              {paged.pageRows.map((vendor) => (
                 <Row key={vendor.id} cols={VENDOR_COLS}>
                   <div className="min-w-0 truncate text-sm font-medium">
                     {vendor.legal_name ?? "Unnamed vendor"}
@@ -797,8 +816,18 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
                 </Row>
               ))}
             </DataState>
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="vendors"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
     </div>
   );

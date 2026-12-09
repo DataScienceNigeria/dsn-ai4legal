@@ -169,7 +169,7 @@ function ConversationList({
   if (conversations.length === 0) {
     return (
       <p className="px-3 py-6 text-sm leading-relaxed text-muted-foreground">
-        Start a conversation to search Legal's records.
+        Start a conversation to search Legal&apos;s records.
       </p>
     );
   }

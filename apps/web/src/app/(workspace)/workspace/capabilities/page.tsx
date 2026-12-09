@@ -11,6 +11,7 @@ import {
   CardBody,
   CardHeader,
   DataState,
+  DataTable,
   Empty,
   Field,
   Input,
@@ -834,9 +835,8 @@ export default function Capabilities() {
           title="Capability register"
           subtitle="See whether each capability is available, when it was last measured and whether it meets its threshold."
         />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[68rem]">
-            <Row cols="minmax(0,1.9fr) 9rem 6.5rem 8.125rem 6.5rem minmax(0,15rem)" head>
+        <DataTable minWidth="78rem" label="Capability register">
+            <Row cols="minmax(14rem,1.9fr) 11rem 6.5rem 8.125rem 6.5rem 19.5rem" head>
               <div>Capability</div>
               <div>Score</div>
               <div>Gate</div>
@@ -851,7 +851,7 @@ export default function Capabilities() {
               capabilities.data?.map((capability) => (
                 <Row
                   key={capability.id}
-                  cols="minmax(0,1.9fr) 9rem 6.5rem 8.125rem 6.5rem minmax(0,15rem)"
+                  cols="minmax(14rem,1.9fr) 11rem 6.5rem 8.125rem 6.5rem 19.5rem"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-sm font-medium">{capability.name}</div>
@@ -860,11 +860,16 @@ export default function Capabilities() {
                       {capability.gate_expression ? `, ${capability.gate_expression}` : ""}
                     </div>
                   </div>
-                  <div>
-                    <Pill tone={GATE_TONE[capability.gate_status] ?? "novel"}>
-                      {capability.gate_status === "not_measured"
-                        ? "Not yet measured"
-                        : (capability.last_score_label ?? capability.last_score)}
+                  <div className="min-w-0">
+                    <Pill tone={GATE_TONE[capability.gate_status] ?? "novel"} className="max-w-full">
+                      <span
+                        className="truncate"
+                        title={capability.last_score_label ?? String(capability.last_score ?? "")}
+                      >
+                        {capability.gate_status === "not_measured"
+                          ? "Not yet measured"
+                          : (capability.last_score_label ?? capability.last_score)}
+                      </span>
                     </Pill>
                   </div>
                   <div className="text-xs">
@@ -884,10 +889,10 @@ export default function Capabilities() {
                       enforced={capability.gate_enforced}
                     />
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="whitespace-nowrap text-xs text-muted-foreground">
                     {capability.last_evaluated_at ? formatDate(capability.last_evaluated_at) : "Never"}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2 whitespace-nowrap">
                     <KillSwitch
                       capability={capability}
                       canToggle={canToggle}
@@ -925,8 +930,7 @@ export default function Capabilities() {
                 </Row>
               ))
             )}
-          </div>
-        </div>
+        </DataTable>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -935,8 +939,8 @@ export default function Capabilities() {
             title="Usage and quality"
             subtitle="Review calls, correction rates and cost."
           />
-          <div>
-            <Row cols="minmax(0,1fr) 4.375rem 6.875rem 5.625rem" head>
+          <DataTable minWidth="30rem" label="Usage and quality">
+            <Row cols="minmax(0,1fr) 4.375rem 8.5rem 5.625rem" head>
               <div>Capability</div>
               <div className="text-right">Calls</div>
               <div className="text-right">Correction rate</div>
@@ -948,8 +952,10 @@ export default function Capabilities() {
               <Empty title="No capability has been called yet" />
             ) : (
               quality.data.map((row) => (
-                <Row key={row.capability} cols="minmax(0,1fr) 4.375rem 6.875rem 5.625rem">
-                  <div className="truncate">{row.capability}</div>
+                <Row key={row.capability} cols="minmax(0,1fr) 4.375rem 8.5rem 5.625rem">
+                  <div className="truncate" title={row.capability}>
+                    {row.capability}
+                  </div>
                   <div className="text-right tabular-nums">{row.calls}</div>
                   <div className="text-right">
                     {row.correction_rate === null ? (
@@ -966,7 +972,7 @@ export default function Capabilities() {
                 </Row>
               ))
             )}
-          </div>
+          </DataTable>
         </Card>
 
         <Card>

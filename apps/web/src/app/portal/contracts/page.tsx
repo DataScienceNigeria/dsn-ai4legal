@@ -19,7 +19,9 @@ import {
   Select,
   Spinner,
   Textarea,
+  Pagination,
 } from "@/components/ui";
+import { filterBySearch, ListSearch } from "@/components/app/list-search";
 import { api } from "@/lib/api";
 import {
   EvidenceField,
@@ -35,6 +37,8 @@ import type {
   Vocabulary,
 } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
+
+const PAGE_SIZE = 20;
 
 const STATUS_TONE: Record<string, "good" | "info" | "warn" | "neutral"> = {
   active: "good",
@@ -64,7 +68,11 @@ function RaiseIssue({
   contract,
   vocabulary,
   onDone,
-}: Readonly<{ contract: Contract; vocabulary: Vocabulary | null; onDone: () => void }>) {
+}: Readonly<{
+  contract: Contract;
+  vocabulary: Vocabulary | null;
+  onDone: () => void;
+}>) {
   const [open, setOpen] = React.useState(false);
   const [issueType, setIssueType] = React.useState("delay");
   const [severity, setSeverity] = React.useState("material");
@@ -109,7 +117,11 @@ function RaiseIssue({
         footer={
           <>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
-            <Button variant="primary" disabled={!ready || raise.busy} onClick={() => void raise.run()}>
+            <Button
+              variant="primary"
+              disabled={!ready || raise.busy}
+              onClick={() => void raise.run()}
+            >
               Send it to Legal
             </Button>
           </>
@@ -125,7 +137,10 @@ function RaiseIssue({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="What kind of problem" required>
-            <Select value={issueType} onChange={(event) => setIssueType(event.target.value)}>
+            <Select
+              value={issueType}
+              onChange={(event) => setIssueType(event.target.value)}
+            >
               {(vocabulary?.issue_types ?? []).map((term) => (
                 <option key={term.key} value={term.key}>
                   {term.label}
@@ -137,7 +152,10 @@ function RaiseIssue({
             label="How serious"
             hint="Your first impression. Legal will make its own assessment."
           >
-            <Select value={severity} onChange={(event) => setSeverity(event.target.value)}>
+            <Select
+              value={severity}
+              onChange={(event) => setSeverity(event.target.value)}
+            >
               {(vocabulary?.severities ?? []).map((value) => (
                 <option key={value} value={value}>
                   {value}
@@ -197,7 +215,11 @@ function RequestChange({
   contract,
   vocabulary,
   onDone,
-}: Readonly<{ contract: Contract; vocabulary: Vocabulary | null; onDone: () => void }>) {
+}: Readonly<{
+  contract: Contract;
+  vocabulary: Vocabulary | null;
+  onDone: () => void;
+}>) {
   const [open, setOpen] = React.useState(false);
   const [changeType, setChangeType] = React.useState("scope_change");
   const [rationale, setRationale] = React.useState("");
@@ -244,7 +266,11 @@ function RequestChange({
         footer={
           <>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
-            <Button variant="primary" disabled={!ready || send.busy} onClick={() => void send.run()}>
+            <Button
+              variant="primary"
+              disabled={!ready || send.busy}
+              onClick={() => void send.run()}
+            >
               Send it to Legal
             </Button>
           </>
@@ -259,12 +285,16 @@ function RequestChange({
         ) : null}
 
         <Notice tone="warn" title="Do not agree it with them first">
-          A change agreed by email and never papered is a change neither side can rely on. Send it
-          here, and Legal will tell you whether it needs an amendment.
+          A change agreed by email and never papered is a change neither side
+          can rely on. Send it here, and Legal will tell you whether it needs an
+          amendment.
         </Notice>
 
         <Field label="What do you want to change" required>
-          <Select value={changeType} onChange={(event) => setChangeType(event.target.value)}>
+          <Select
+            value={changeType}
+            onChange={(event) => setChangeType(event.target.value)}
+          >
             {(vocabulary?.change_types ?? []).map((term) => (
               <option key={term.key} value={term.key}>
                 {term.label}
@@ -296,7 +326,10 @@ function RequestChange({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Effect on the money">
-            <Select value={financial} onChange={(event) => setFinancial(event.target.value)}>
+            <Select
+              value={financial}
+              onChange={(event) => setFinancial(event.target.value)}
+            >
               <option value="none">No change</option>
               <option value="increase">It costs more</option>
               <option value="decrease">It costs less</option>
@@ -312,7 +345,10 @@ function RequestChange({
             />
           </Field>
           <Field label="Effect on the dates">
-            <Select value={timeline} onChange={(event) => setTimeline(event.target.value)}>
+            <Select
+              value={timeline}
+              onChange={(event) => setTimeline(event.target.value)}
+            >
               <option value="none">No change</option>
               <option value="extends">It runs longer</option>
               <option value="shortens">It ends sooner</option>
@@ -333,10 +369,13 @@ function RequestChange({
 }
 
 function History({ contractId }: Readonly<{ contractId: string }>) {
-  const issues = useApi<ContractIssue[]>(`/contracts/${contractId}/issues`, [contractId]);
-  const changes = useApi<ChangeRequest[]>(`/contracts/${contractId}/change-requests`, [
+  const issues = useApi<ContractIssue[]>(`/contracts/${contractId}/issues`, [
     contractId,
   ]);
+  const changes = useApi<ChangeRequest[]>(
+    `/contracts/${contractId}/change-requests`,
+    [contractId],
+  );
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
 
   const rows = issues.data ?? [];
@@ -353,13 +392,19 @@ function History({ contractId }: Readonly<{ contractId: string }>) {
   return (
     <div className="space-y-2">
       {rows.map((issue) => (
-        <div key={issue.id} id={`issue-${issue.id}`} className="scroll-mt-24 rounded-md border p-3">
+        <div
+          key={issue.id}
+          id={`issue-${issue.id}`}
+          className="scroll-mt-24 rounded-md border p-3"
+        >
           <div className="flex flex-wrap items-center gap-2">
             <Mono>{issue.reference}</Mono>
             <Pill tone={issue.settled ? "good" : "warn"}>
               {say(vocabulary.data?.issue_statuses, issue.status)}
             </Pill>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{issue.title}</span>
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">
+              {issue.title}
+            </span>
           </div>
           {issue.resolution ? (
             <p className="mt-1.5 text-sm leading-relaxed">
@@ -410,21 +455,47 @@ function History({ contractId }: Readonly<{ contractId: string }>) {
 export default function PortalContracts() {
   const mine = useApi<Contract[]>("/contracts/mine");
   const vocabulary = useApi<Vocabulary>("/lifecycle/vocabulary");
-  const rows = mine.data ?? [];
+  const all = mine.data ?? [];
+  const [term, setTerm] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const listTop = React.useRef<HTMLDivElement>(null);
+  const filtered = filterBySearch(all, term, (contract) => [
+    contract.counterparty?.legal_name,
+    contract.reference,
+    say(vocabulary.data?.agreement_types, contract.agreement_type),
+    say(vocabulary.data?.contract_statuses, contract.status),
+  ]);
+  const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
     <div className="space-y-6">
       <PageTitle
-        title="Your agreements"
+        title="My agreements"
         subtitle="View your signed agreements and ask Legal about an issue or proposed change."
       />
 
       {mine.loading ? (
         <Spinner />
-      ) : rows.length === 0 ? (
+      ) : all.length === 0 ? (
         <Empty title="No signed agreements are linked to your requests." />
       ) : (
-        <div className="space-y-4">
+        <div ref={listTop} className="scroll-mt-24 space-y-4">
+          <ListSearch
+            value={term}
+            onChange={(value) => {
+              setTerm(value);
+              setPage(1);
+            }}
+            label="Search my agreements"
+            placeholder="Search by counterparty, reference or type"
+          />
+          {term.trim() ? (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {filtered.length === 0
+                ? `No agreement matches "${term.trim()}".`
+                : `${filtered.length} ${filtered.length === 1 ? "agreement matches" : "agreements match"}.`}
+            </p>
+          ) : null}
           {rows.map((contract) => (
             <Card key={contract.id}>
               <CardHeader
@@ -438,8 +509,15 @@ export default function PortalContracts() {
                     <Pill tone={STATUS_TONE[contract.status] ?? "neutral"}>
                       {say(vocabulary.data?.contract_statuses, contract.status)}
                     </Pill>
-                    <span>{say(vocabulary.data?.agreement_types, contract.agreement_type)}</span>
-                    {contract.end_date ? <span>Ends {formatDate(contract.end_date)}</span> : null}
+                    <span>
+                      {say(
+                        vocabulary.data?.agreement_types,
+                        contract.agreement_type,
+                      )}
+                    </span>
+                    {contract.end_date ? (
+                      <span>Ends {formatDate(contract.end_date)}</span>
+                    ) : null}
                   </span>
                 }
                 actions={
@@ -464,7 +542,9 @@ export default function PortalContracts() {
               <CardBody className="space-y-3">
                 {contract.key_deliverables ? (
                   <div>
-                    <div className="text-xs text-muted-foreground">What it requires</div>
+                    <div className="text-xs text-muted-foreground">
+                      What it requires
+                    </div>
                     <p className="whitespace-pre-wrap text-sm leading-relaxed">
                       {contract.key_deliverables}
                     </p>
@@ -474,6 +554,16 @@ export default function PortalContracts() {
               </CardBody>
             </Card>
           ))}
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={filtered.length}
+            noun="agreements"
+            onPage={(next) => {
+              setPage(next);
+              listTop.current?.scrollIntoView({ block: "start" });
+            }}
+          />
         </div>
       )}
     </div>

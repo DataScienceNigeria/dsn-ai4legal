@@ -1135,7 +1135,7 @@ export type CounterpartyRow = {
   id: string;
   reference: string;
   legal_name: string;
-  trading_names: string[];
+  aliases: string[];
   counterparty_type: string;
   registration_number: string | null;
   domain: string | null;

@@ -8,6 +8,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  DataTable,
   Empty,
   Kpi,
   MenuItem,
@@ -110,7 +111,7 @@ export default function DeliveryDashboard() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader title="Workload by owner" subtitle="Open matters by owner" />
-          <div>
+          <DataTable minWidth="20rem" label="Workload by owner">
             <Row cols="minmax(0,1fr) 5.625rem 5.625rem" head>
               <div>Owner</div>
               <div className="text-right">Open</div>
@@ -139,7 +140,7 @@ export default function DeliveryDashboard() {
                         href={`/workspace/matters?owner=${owner.owner_id}&owner_name=${encodeURIComponent(owner.owner_name)}&filter=breach`}
                         className="no-underline"
                       >
-                        <Pill tone="bad">{owner.breached}</Pill>
+                        <Pill tone="bad" className="h-5">{owner.breached}</Pill>
                       </Link>
                     ) : (
                       <span className="text-muted-foreground">0</span>
@@ -148,7 +149,7 @@ export default function DeliveryDashboard() {
                 </Row>
               ))
             )}
-          </div>
+          </DataTable>
         </Card>
 
         <Card>
@@ -171,7 +172,7 @@ export default function DeliveryDashboard() {
 
         <Card>
           <CardHeader title="By tier" />
-          <div>
+          <DataTable minWidth="12rem" label="Open matters by tier">
             {Object.entries(data.by_tier).length === 0 ? (
               <Empty title="Nothing open" />
             ) : (
@@ -186,7 +187,7 @@ export default function DeliveryDashboard() {
                   </Row>
                 ))
             )}
-          </div>
+          </DataTable>
         </Card>
 
         <Card>

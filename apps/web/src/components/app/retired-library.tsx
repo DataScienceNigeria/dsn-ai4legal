@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { useRoles } from "@/components/app/session";
-import { Button, Card, CardHeader, DataState, Notice, Pill, Refusal, Row, Select } from "@/components/ui";
+import { Button, Card, CardHeader, DataState, DataTable, FilterBar, FilterSelect, Notice, Pagination, Pill, Refusal, Row, usePaged } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import { formatDateTime, titleCase } from "@/lib/utils";
@@ -24,7 +24,7 @@ const KINDS = [
   { id: "playbook", label: "Playbooks" },
 ];
 
-const COLS = "6.5rem minmax(0,1fr) minmax(0,1.2fr) 10rem 7rem";
+const COLS = "7rem minmax(0,1.3fr) minmax(0,1.2fr) 12rem 6rem";
 
 export function RetiredLibrary() {
   const { has } = useRoles();
@@ -41,11 +41,13 @@ export function RetiredLibrary() {
     return result;
   });
 
+  const listed = (rows.data ?? []).filter((row) => kind === "all" || row.kind === kind);
+  const paged = usePaged(listed);
+
   if (!allowed) {
     return <Refusal title="Retired library items" reason="Only the Head of Legal or an administrator can see and restore these." />;
   }
 
-  const listed = (rows.data ?? []).filter((row) => kind === "all" || row.kind === kind);
 
   return (
     <div className="space-y-4">
@@ -55,19 +57,14 @@ export function RetiredLibrary() {
         </Notice>
       ) : null}
       {restore.error ? <Refusal title="That restore was refused" reason={restore.error.message} /> : null}
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${listed.length} of ${rows.data?.length ?? 0} items`}</div>
+        <FilterSelect label="Type" value={kind} onChange={setKind} options={KINDS} />
+      </FilterBar>
       <Card>
         <CardHeader
           title="Retired library items"
           subtitle="Clauses, templates and playbooks deleted from the library. Past agreements still trace to them, and every delete and restore is in the audit trail."
-          actions={
-            <Select aria-label="Show" value={kind} onChange={(event) => setKind(event.target.value)}>
-              {KINDS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
-          }
         />
         <DataState
           loading={rows.loading}
@@ -76,41 +73,56 @@ export function RetiredLibrary() {
           isEmpty={!listed.length}
           emptyTitle={kind === "all" ? "Nothing has been retired" : `No retired ${KINDS.find((k) => k.id === kind)?.label.toLowerCase()}`}
         >
-          <div role="table" className="table-scroll">
-            <div className="min-w-[50rem]">
-              <Row cols={COLS} head>
-                <div>Type</div>
-                <div>Item</div>
-                <div>Reason</div>
-                <div>Retired</div>
-                <div />
+          <DataTable minWidth="50rem" label="Retired library items">
+            <Row cols={COLS} head>
+              <div>Type</div>
+              <div>Item</div>
+              <div>Reason</div>
+              <div>Retired</div>
+              <div />
+            </Row>
+            {paged.pageRows.map((row) => (
+              <Row key={`${row.kind}-${row.id}`} cols={COLS}>
+                <div>
+                  <Pill tone="neutral">{titleCase(row.kind)}</Pill>
+                </div>
+                <div className="min-w-0 truncate text-sm font-medium" title={row.label}>
+                  {row.label}
+                </div>
+                <div className="min-w-0 truncate text-sm text-muted-foreground" title={row.reason ?? undefined}>
+                  {row.reason ?? ""}
+                </div>
+                <div className="min-w-0 text-xs">
+                  <div className="whitespace-nowrap">{formatDateTime(row.retired_at)}</div>
+                  <div className="truncate text-muted-foreground" title={row.retired_by ?? undefined}>
+                    {row.retired_by ?? "Unknown"}
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  {canRestore ? (
+                    <Button size="sm" className="whitespace-nowrap" disabled={restore.busy} onClick={() => void restore.run(row)}>
+                      Restore
+                    </Button>
+                  ) : (
+                    <span className="whitespace-nowrap text-xs text-muted-foreground" title="Only the Head of Legal can restore">
+                      Head of Legal
+                    </span>
+                  )}
+                </div>
               </Row>
-              {listed.map((row) => (
-                <Row key={`${row.kind}-${row.id}`} cols={COLS}>
-                  <div>
-                    <Pill tone="neutral">{titleCase(row.kind)}</Pill>
-                  </div>
-                  <div className="min-w-0 truncate text-sm font-medium" title={row.label}>
-                    {row.label}
-                  </div>
-                  <div className="min-w-0 text-sm text-muted-foreground">{row.reason ?? ""}</div>
-                  <div className="text-xs">
-                    <div>{formatDateTime(row.retired_at)}</div>
-                    <div className="text-muted-foreground">{row.retired_by ?? "Unknown"}</div>
-                  </div>
-                  <div className="flex justify-end">
-                    {canRestore ? (
-                      <Button size="sm" disabled={restore.busy} onClick={() => void restore.run(row)}>
-                        Restore
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">Head of Legal restores</span>
-                    )}
-                  </div>
-                </Row>
-              ))}
+            ))}
+          </DataTable>
+          {paged.total > paged.pageSize ? (
+            <div className="border-t px-4 py-3 sm:px-5">
+              <Pagination
+                page={paged.page}
+                pageSize={paged.pageSize}
+                total={paged.total}
+                noun="items"
+                onPage={paged.setPage}
+              />
             </div>
-          </div>
+          ) : null}
         </DataState>
       </Card>
     </div>

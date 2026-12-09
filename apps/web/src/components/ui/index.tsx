@@ -6,10 +6,16 @@ import { createPortal } from "react-dom";
 
 import { AMOUNT_PATTERN, cn, groupDigits } from "@/lib/utils";
 
-export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+export function Card({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("overflow-hidden rounded-lg border bg-card text-card-foreground", className)}
+      className={cn(
+        "overflow-hidden rounded-lg border bg-card text-card-foreground",
+        className,
+      )}
       {...props}
     />
   );
@@ -42,13 +48,18 @@ export function CardHeader({
         ) : null}
       </div>
       {actions ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {actions}
+        </div>
       ) : null}
     </div>
   );
 }
 
-export function CardBody({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+export function CardBody({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("p-4 sm:p-5", className)} {...props} />;
 }
 
@@ -85,7 +96,8 @@ export function Button({
           "border-brand bg-brand text-brand-foreground hover:brightness-110",
         variant === "dark" &&
           "border-foreground bg-foreground text-background hover:opacity-90",
-        variant === "ghost" && "border-transparent bg-transparent hover:bg-muted",
+        variant === "ghost" &&
+          "border-transparent bg-transparent hover:bg-muted",
         variant === "destructive" &&
           "border-destructive bg-destructive text-destructive-foreground hover:brightness-110",
         loading && "disabled:cursor-progress disabled:opacity-80",
@@ -125,9 +137,12 @@ export function Pill({
         "inline-flex h-6 items-center whitespace-nowrap rounded-md border px-2 text-2xs font-medium",
         tone === "neutral" && "border-border bg-muted text-muted-foreground",
         tone === "good" && "border-primary/30 bg-primary/10 text-primary",
-        tone === "warn" && "border-warning/40 bg-warning/15 text-warning-foreground dark:text-warning",
-        tone === "bad" && "border-destructive/30 bg-destructive/10 text-destructive",
-        tone === "novel" && "border-secondary/30 bg-secondary/10 text-secondary",
+        tone === "warn" &&
+          "border-warning/40 bg-warning/15 text-warning-foreground dark:text-warning",
+        tone === "bad" &&
+          "border-destructive/30 bg-destructive/10 text-destructive",
+        tone === "novel" &&
+          "border-secondary/30 bg-secondary/10 text-secondary",
         tone === "info" && "border-info/30 bg-info/10 text-info",
         className,
       )}
@@ -154,7 +169,9 @@ export function Field({
     <label className="block">
       <div className="mb-1.5 flex flex-wrap items-baseline gap-1.5">
         <span className="text-sm font-medium">{label}</span>
-        {required ? <span className="text-2xs text-muted-foreground">required</span> : null}
+        {required ? (
+          <span className="text-2xs text-muted-foreground">required</span>
+        ) : null}
       </div>
       {children}
       {hint && !error ? (
@@ -174,7 +191,9 @@ export const inputClass =
   "w-full rounded-md border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={cn(inputClass, "h-10", props.className)} />;
+  return (
+    <input {...props} className={cn(inputClass, "h-10", props.className)} />
+  );
 }
 
 /*
@@ -189,7 +208,10 @@ export function NumberInput({
   className,
   ...props
 }: Readonly<
-  Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "onChange"> & {
+  Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    "type" | "value" | "onChange"
+  > & {
     value: string;
     onValueChange: (raw: string) => void;
   }
@@ -229,7 +251,10 @@ export function NumberInput({
             return;
           }
           setRefused(false);
-          const before = typed.slice(0, event.target.selectionStart ?? typed.length);
+          const before = typed.slice(
+            0,
+            event.target.selectionStart ?? typed.length,
+          );
           caret.current = before.replaceAll(",", "").length;
           onValueChange(raw);
         }}
@@ -238,7 +263,8 @@ export function NumberInput({
       />
       {refused ? (
         <p role="status" className="text-xs text-destructive">
-          Digits only, with up to two decimal places and no more than thirteen before the point.
+          Digits only, with up to two decimal places and no more than thirteen
+          before the point.
         </p>
       ) : null}
     </div>
@@ -293,11 +319,18 @@ export function PasswordInput({
 }
 
 export function Textarea(props: React.ComponentProps<"textarea">) {
-  return <textarea {...props} className={cn(inputClass, "min-h-[6rem]", props.className)} />;
+  return (
+    <textarea
+      {...props}
+      className={cn(inputClass, "min-h-[6rem]", props.className)}
+    />
+  );
 }
 
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={cn(inputClass, "h-10", props.className)} />;
+  return (
+    <select {...props} className={cn(inputClass, "h-10", props.className)} />
+  );
 }
 
 export function Tabs({
@@ -334,13 +367,16 @@ export function Tabs({
           id={panelIdPrefix ? `${panelIdPrefix}-${tab.id}-tab` : undefined}
           role="tab"
           aria-selected={active === tab.id}
-          aria-controls={panelIdPrefix ? `${panelIdPrefix}-${tab.id}-panel` : undefined}
+          aria-controls={
+            panelIdPrefix ? `${panelIdPrefix}-${tab.id}-panel` : undefined
+          }
           tabIndex={active === tab.id ? 0 : -1}
           onClick={() => onChange(tab.id)}
           onKeyDown={(event) => {
             let next: number | null = null;
             if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
-            else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+            else if (event.key === "ArrowLeft")
+              next = (index - 1 + tabs.length) % tabs.length;
             else if (event.key === "Home") next = 0;
             else if (event.key === "End") next = tabs.length - 1;
             if (next === null) return;
@@ -390,7 +426,10 @@ export function Kpi({
       <div className="flex items-baseline gap-1.5">
         <span className="text-sm text-muted-foreground">{label}</span>
         {href ? (
-          <span aria-hidden className="text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
+          <span
+            aria-hidden
+            className="text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+          >
             &rarr;
           </span>
         ) : null}
@@ -405,7 +444,9 @@ export function Kpi({
       >
         {value}
       </div>
-      {detail ? <div className="mt-2 text-xs text-muted-foreground">{detail}</div> : null}
+      {detail ? (
+        <div className="mt-2 text-xs text-muted-foreground">{detail}</div>
+      ) : null}
     </>
   );
 
@@ -423,12 +464,17 @@ export function Kpi({
   );
 }
 
-export function Empty({ title, detail }: Readonly<{ title: string; detail?: string }>) {
+export function Empty({
+  title,
+  detail,
+}: Readonly<{ title: string; detail?: string }>) {
   return (
     <div className="px-4 py-12 text-center">
       <div className="text-sm font-medium">{title}</div>
       {detail ? (
-        <div className="mx-auto mt-1.5 max-w-reading text-sm text-muted-foreground">{detail}</div>
+        <div className="mx-auto mt-1.5 max-w-reading text-sm text-muted-foreground">
+          {detail}
+        </div>
       ) : null}
     </div>
   );
@@ -448,8 +494,11 @@ type ModalEntry = { panel: HTMLElement; returnTo: Element | null };
 const modalStack: ModalEntry[] = [];
 let backgroundLocked = false;
 let backgroundOverflow: string | null = null;
-let inertedRoots: Array<{ element: HTMLElement; inert: string | null; hidden: string | null }> =
-  [];
+let inertedRoots: Array<{
+  element: HTMLElement;
+  inert: string | null;
+  hidden: string | null;
+}> = [];
 
 function focusablesIn(container: HTMLElement): HTMLElement[] {
   const found = Array.from(
@@ -459,15 +508,23 @@ function focusablesIn(container: HTMLElement): HTMLElement[] {
   ).filter((item) => item.getClientRects().length > 0);
   const radioGroups = new Map<string, HTMLInputElement>();
   for (const item of found) {
-    if (item instanceof HTMLInputElement && item.type === "radio" && item.name) {
+    if (
+      item instanceof HTMLInputElement &&
+      item.type === "radio" &&
+      item.name
+    ) {
       const kept = radioGroups.get(item.name);
-      if (!kept || (item.checked && !kept.checked)) radioGroups.set(item.name, item);
+      if (!kept || (item.checked && !kept.checked))
+        radioGroups.set(item.name, item);
     }
   }
   return found.filter(
     (item) =>
-      !(item instanceof HTMLInputElement && item.type === "radio" && item.name) ||
-      radioGroups.get(item.name) === item,
+      !(
+        item instanceof HTMLInputElement &&
+        item.type === "radio" &&
+        item.name
+      ) || radioGroups.get(item.name) === item,
   );
 }
 
@@ -509,7 +566,11 @@ function focusFirstField(panel: HTMLElement) {
   const field = panel.querySelector<HTMLElement>(
     "input:not([type='hidden']), select, textarea",
   );
-  (field ?? panel.querySelector<HTMLElement>("button:not([data-dismiss])") ?? panel).focus();
+  (
+    field ??
+    panel.querySelector<HTMLElement>("button:not([data-dismiss])") ??
+    panel
+  ).focus();
 }
 
 function focusPanel(panel: HTMLElement) {
@@ -555,7 +616,10 @@ function useDialogTrap<T extends HTMLElement>(
       if (event.shiftKey && (!inside || document.activeElement === first)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+      } else if (
+        !event.shiftKey &&
+        (!inside || document.activeElement === last)
+      ) {
         event.preventDefault();
         first.focus();
       }
@@ -573,7 +637,11 @@ function useDialogTrap<T extends HTMLElement>(
         return;
       }
       const menu = target.closest<HTMLElement>("[role='menu']");
-      const trigger = menu?.id ? document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(menu.id)}"]`) : null;
+      const trigger = menu?.id
+        ? document.querySelector<HTMLElement>(
+            `[aria-controls="${CSS.escape(menu.id)}"]`,
+          )
+        : null;
       trigger?.focus();
     };
   }, [open, panelRef, focusInitial]);
@@ -588,7 +656,11 @@ export function WorkingModal({
   open,
   title,
   steps,
-}: Readonly<{ open: boolean; title: string; steps: ReadonlyArray<{ label: string; after: number }> }>) {
+}: Readonly<{
+  open: boolean;
+  title: string;
+  steps: ReadonlyArray<{ label: string; after: number }>;
+}>) {
   const [seconds, setSeconds] = React.useState(0);
   const panelRef = React.useRef<HTMLDivElement>(null);
 
@@ -596,14 +668,20 @@ export function WorkingModal({
     if (!open) return undefined;
     setSeconds(0);
     const started = Date.now();
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 500);
+    const timer = window.setInterval(
+      () => setSeconds(Math.floor((Date.now() - started) / 1000)),
+      500,
+    );
     return () => window.clearInterval(timer);
   }, [open]);
 
   useDialogTrap(panelRef, open, false, () => undefined, focusPanel);
 
   if (!open || typeof document === "undefined") return null;
-  const current = steps.reduce((index, step, position) => (seconds >= step.after ? position : index), 0);
+  const current = steps.reduce(
+    (index, step, position) => (seconds >= step.after ? position : index),
+    0,
+  );
 
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm">
@@ -618,7 +696,10 @@ export function WorkingModal({
       >
         <div className="flex items-center gap-3">
           <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-border border-t-brand" />
-          <h2 id="working-title" className="text-base font-semibold text-foreground">
+          <h2
+            id="working-title"
+            className="text-base font-semibold text-foreground"
+          >
             {title}
           </h2>
         </div>
@@ -642,10 +723,19 @@ export function WorkingModal({
                   position > current && "text-muted-foreground",
                 )}
               >
-                {position < current ? "\u2713" : position === current ? "\u25CF" : "\u25CB"}
+                {position < current
+                  ? "\u2713"
+                  : position === current
+                    ? "\u25CF"
+                    : "\u25CB"}
               </span>
               <span className="sr-only">
-                {position < current ? "Done" : position === current ? "In progress" : "Waiting"}:
+                {position < current
+                  ? "Done"
+                  : position === current
+                    ? "In progress"
+                    : "Waiting"}
+                :
               </span>
               {step.label}
             </li>
@@ -730,7 +820,10 @@ export function More({
     const up = below < 220 && rect.top > below;
     const margin = 8;
     const room = globalThis.innerWidth - margin * 2;
-    const width = Math.min(menu.current?.getBoundingClientRect().width || room, room);
+    const width = Math.min(
+      menu.current?.getBoundingClientRect().width || room,
+      room,
+    );
     setAt({
       top: up ? rect.top - 6 : rect.bottom + 6,
       left: Math.min(
@@ -751,7 +844,7 @@ export function More({
     place();
     const frame = globalThis.requestAnimationFrame(() => {
       menu.current
-        ?.querySelector<HTMLElement>('a[href], button:not([disabled])')
+        ?.querySelector<HTMLElement>("a[href], button:not([disabled])")
         ?.focus();
     });
     return () => globalThis.cancelAnimationFrame(frame);
@@ -761,7 +854,8 @@ export function More({
     if (!open) return;
     function away(event: MouseEvent) {
       const target = event.target as Node;
-      if (!trigger.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
+      if (!trigger.current?.contains(target) && !menu.current?.contains(target))
+        setOpen(false);
     }
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -823,17 +917,26 @@ export function More({
                   trigger.current?.focus();
                   return;
                 }
-                if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                if (
+                  !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)
+                )
+                  return;
                 const panel = menu.current;
                 if (!panel) return;
                 const items = focusablesIn(panel);
                 if (items.length === 0) return;
                 event.preventDefault();
-                const atIndex = items.indexOf(document.activeElement as HTMLElement);
+                const atIndex = items.indexOf(
+                  document.activeElement as HTMLElement,
+                );
                 let next = 0;
-                if (event.key === "ArrowDown") next = atIndex < 0 ? 0 : (atIndex + 1) % items.length;
+                if (event.key === "ArrowDown")
+                  next = atIndex < 0 ? 0 : (atIndex + 1) % items.length;
                 else if (event.key === "ArrowUp")
-                  next = atIndex < 0 ? items.length - 1 : (atIndex - 1 + items.length) % items.length;
+                  next =
+                    atIndex < 0
+                      ? items.length - 1
+                      : (atIndex - 1 + items.length) % items.length;
                 else if (event.key === "End") next = items.length - 1;
                 items[next].focus();
               }}
@@ -913,7 +1016,11 @@ export function Chips({
   label?: string;
 }>) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={label}>
+    <div
+      className="flex flex-wrap items-center gap-1.5"
+      role="group"
+      aria-label={label}
+    >
       {options.map((option) => {
         const on = option.id === active;
         return (
@@ -932,7 +1039,11 @@ export function Chips({
           >
             {option.label}
             {typeof option.count === "number" ? (
-              <span className={cn("text-2xs", on ? "opacity-80" : "opacity-70")}>{option.count}</span>
+              <span
+                className={cn("text-2xs", on ? "opacity-80" : "opacity-70")}
+              >
+                {option.count}
+              </span>
             ) : null}
           </button>
         );
@@ -959,7 +1070,10 @@ export function Timeline({ steps }: Readonly<{ steps: TimelineStep[] }>) {
   return (
     <ol className="space-y-0">
       {steps.map((step, index) => (
-        <li key={step.id} className="relative grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-3">
+        <li
+          key={step.id}
+          className="relative grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-3"
+        >
           {index < steps.length - 1 ? (
             <span
               aria-hidden
@@ -974,13 +1088,21 @@ export function Timeline({ steps }: Readonly<{ steps: TimelineStep[] }>) {
             aria-hidden
             className={cn(
               "z-10 mt-0.5 flex h-7 w-7 items-center justify-center rounded-full border text-2xs font-semibold",
-              step.state === "done" && "border-primary bg-primary text-primary-foreground",
-              step.state === "current" && "border-brand bg-brand text-brand-foreground",
-              step.state === "failed" && "border-destructive bg-destructive text-destructive-foreground",
-              step.state === "pending" && "border-border bg-muted text-muted-foreground",
+              step.state === "done" &&
+                "border-primary bg-primary text-primary-foreground",
+              step.state === "current" &&
+                "border-brand bg-brand text-brand-foreground",
+              step.state === "failed" &&
+                "border-destructive bg-destructive text-destructive-foreground",
+              step.state === "pending" &&
+                "border-border bg-muted text-muted-foreground",
             )}
           >
-            {step.state === "done" ? "\u2713" : step.state === "failed" ? "\u2715" : index + 1}
+            {step.state === "done"
+              ? "\u2713"
+              : step.state === "failed"
+                ? "\u2715"
+                : index + 1}
           </span>
           <div className="min-w-0 pb-6 last:pb-0">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1053,26 +1175,36 @@ export function Stepper({
               <span
                 className={cn(
                   "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-2xs font-semibold",
-                  stage.state === "done" && "border-primary bg-primary text-primary-foreground",
+                  stage.state === "done" &&
+                    "border-primary bg-primary text-primary-foreground",
                   /*
                     Amber, not the organisation's own hue. On EqualyzAI brand
                     and primary are both green, so the stage in hand and the
                     stages already finished were the same colour and the track
                     said only how far along it was, not where to look.
                   */
-                  stage.state === "current" && "border-warning bg-warning text-warning-foreground",
-                  stage.state === "skipped" && "border-dashed border-border text-muted-foreground",
-                  stage.state === "pending" && "border-border bg-muted text-muted-foreground",
+                  stage.state === "current" &&
+                    "border-warning bg-warning text-warning-foreground",
+                  stage.state === "skipped" &&
+                    "border-dashed border-border text-muted-foreground",
+                  stage.state === "pending" &&
+                    "border-border bg-muted text-muted-foreground",
                 )}
               >
-                {stage.state === "done" ? "\u2713" : stage.state === "skipped" ? "\u2013" : index + 1}
+                {stage.state === "done"
+                  ? "\u2713"
+                  : stage.state === "skipped"
+                    ? "\u2013"
+                    : index + 1}
               </span>
               <span
                 className={cn(
                   "text-2xs leading-tight",
                   stage.state === "current" &&
                     "font-semibold text-warning-foreground dark:text-warning",
-                  stage.state !== "current" && stage.state !== "done" && "text-muted-foreground",
+                  stage.state !== "current" &&
+                    stage.state !== "done" &&
+                    "text-muted-foreground",
                 )}
               >
                 {stage.label}
@@ -1098,7 +1230,10 @@ export function Stepper({
               <>
                 <span className="font-medium">{current.label}</span>
                 {current.detail ? (
-                  <span className="text-muted-foreground"> {current.detail}</span>
+                  <span className="text-muted-foreground">
+                    {" "}
+                    {current.detail}
+                  </span>
                 ) : null}
               </>
             ) : (
@@ -1109,7 +1244,9 @@ export function Stepper({
             ) : null}
           </div>
           {current?.action ? (
-            <div className="flex flex-wrap items-center gap-2">{current.action}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              {current.action}
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -1126,7 +1263,12 @@ export function Ring({
   total,
   label,
   detail,
-}: Readonly<{ done: number; total: number; label?: string; detail?: React.ReactNode }>) {
+}: Readonly<{
+  done: number;
+  total: number;
+  label?: string;
+  detail?: React.ReactNode;
+}>) {
   const safeTotal = Math.max(total, 1);
   const fraction = Math.min(Math.max(done / safeTotal, 0), 1);
   const radius = 26;
@@ -1141,7 +1283,14 @@ export function Ring({
         role="img"
         aria-label={`${done} of ${total}`}
       >
-        <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="6" className="stroke-muted" />
+        <circle
+          cx="32"
+          cy="32"
+          r={radius}
+          fill="none"
+          strokeWidth="6"
+          className="stroke-muted"
+        />
         <circle
           cx="32"
           cy="32"
@@ -1158,7 +1307,9 @@ export function Ring({
           {done} of {total}
         </div>
         {label ? <div className="text-sm font-medium">{label}</div> : null}
-        {detail ? <div className="mt-0.5 text-xs text-muted-foreground">{detail}</div> : null}
+        {detail ? (
+          <div className="mt-0.5 text-xs text-muted-foreground">{detail}</div>
+        ) : null}
       </div>
     </div>
   );
@@ -1204,14 +1355,20 @@ export function PageTitle({
   A refusal is shown as a refusal. It is never rendered as an empty answer,
   because an output without sources is a failed call, not a low-confidence one.
 */
-export function Refusal({ title, reason, reasons }: Readonly<{ title: string; reason?: string | null; reasons?: string[] }>) {
+export function Refusal({
+  title,
+  reason,
+  reasons,
+}: Readonly<{ title: string; reason?: string | null; reasons?: string[] }>) {
   return (
     <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 sm:p-5">
       <div className="flex items-center gap-2 text-base font-semibold text-destructive">
         <span aria-hidden>&#9940;</span>
         {title}
       </div>
-      {reason ? <p className="mt-1.5 text-sm leading-relaxed">{reason}</p> : null}
+      {reason ? (
+        <p className="mt-1.5 text-sm leading-relaxed">{reason}</p>
+      ) : null}
       {reasons?.length ? (
         <ul className="mt-2 space-y-1 text-sm">
           {reasons.map((item) => (
@@ -1251,7 +1408,9 @@ export function Notice({
     >
       {title ? <div className="text-sm font-semibold">{title}</div> : null}
       {children ? (
-        <div className={cn("text-sm leading-relaxed", title && "mt-1")}>{children}</div>
+        <div className={cn("text-sm leading-relaxed", title && "mt-1")}>
+          {children}
+        </div>
       ) : null}
     </div>
   );
@@ -1261,11 +1420,18 @@ export function Mono({
   children,
   className,
   title,
-}: Readonly<{ children: React.ReactNode; className?: string; title?: string }>) {
+}: Readonly<{
+  children: React.ReactNode;
+  className?: string;
+  title?: string;
+}>) {
   return (
     <span
       title={title}
-      className={cn("font-mono text-2xs tracking-tight text-muted-foreground", className)}
+      className={cn(
+        "font-mono text-2xs tracking-tight text-muted-foreground",
+        className,
+      )}
     >
       {children}
     </span>
@@ -1294,9 +1460,22 @@ export function Row({
   children: React.ReactNode;
 }>) {
   const role = head ? "columnheader" : "cell";
-  const cells = React.Children.map(children, (child) => {
+  const count = React.Children.count(children);
+  const cells = React.Children.map(children, (child, index) => {
+    const pinned = index === 0 || (stickyLast && index === count - 1);
+    if (pinned) {
+      const inner = React.isValidElement<{ className?: string }>(child)
+        ? React.cloneElement(child, { className: cn(child.props.className, "min-w-0") })
+        : child;
+      return (
+        <div role={role} className="row-pin flex min-w-0 items-center self-stretch">
+          {inner}
+        </div>
+      );
+    }
     if (!React.isValidElement(child)) return child;
-    const interactive = child.type === Link || child.type === "a" || child.type === "button";
+    const interactive =
+      child.type === Link || child.type === "a" || child.type === "button";
     if (typeof child.type === "string" && !interactive) {
       return React.cloneElement(child, { role } as Partial<never>);
     }
@@ -1305,12 +1484,12 @@ export function Row({
   return (
     <div
       role="row"
-      style={{ gridTemplateColumns: cols }}
+      style={{ gridTemplateColumns: cols, "--row-py": head ? "0.75rem" : "0.875rem" } as React.CSSProperties}
       className={cn(
-        "grid items-center gap-3 px-4 sm:gap-4 sm:px-5",
+        "grid items-center gap-3 px-4 py-[var(--row-py)] sm:gap-4 sm:px-5",
         head
-          ? "sticky top-0 z-10 border-b bg-muted py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-          : "border-b py-3.5 text-sm last:border-b-0 hover:bg-muted/30",
+          ? "sticky top-0 z-10 border-b bg-muted text-xs font-medium uppercase tracking-wide text-muted-foreground"
+          : "border-b text-sm hover:bg-muted/30",
         stickyLast && "row-sticky-last",
         className,
       )}
@@ -1405,13 +1584,21 @@ export function Modal({
             ) : null}
           </div>
           {dismissible ? (
-            <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close" data-dismiss>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onClose}
+              aria-label="Close"
+              data-dismiss
+            >
               &#10005;
             </Button>
           ) : null}
         </div>
         {React.Children.toArray(children).length ? (
-          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">{children}</div>
+          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
+            {children}
+          </div>
         ) : null}
         {footer ? (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t bg-muted/30 px-5 py-3.5">
@@ -1485,10 +1672,15 @@ export function Confirm({
     >
       {reasonLabel ? (
         <Field label={reasonLabel} required hint="Recorded on the audit trail.">
-          <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+          <Textarea
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
         </Field>
       ) : null}
-      {error ? <Refusal title="That action was refused" reason={error} /> : null}
+      {error ? (
+        <Refusal title="That action was refused" reason={error} />
+      ) : null}
     </Modal>
   );
 }
@@ -1509,6 +1701,123 @@ export function KeyValue({
           <span className="min-w-0 text-right font-medium">{value}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+export function Pagination({
+  page,
+  pageSize,
+  total,
+  noun,
+  onPage,
+}: Readonly<{
+  page: number;
+  pageSize: number;
+  total: number;
+  noun: string;
+  onPage: (page: number) => void;
+}>) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (pages === 1) return null;
+  const first = (page - 1) * pageSize + 1;
+  const last = Math.min(page * pageSize, total);
+  return (
+    <nav
+      aria-label={`${noun} pages`}
+      className="flex flex-col items-center gap-3 pt-2 text-sm text-muted-foreground sm:flex-row sm:justify-between"
+    >
+      <span aria-live="polite">
+        Showing {first} to {last} of {total} {noun}
+      </span>
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          Previous
+        </Button>
+        <span className="px-1 text-foreground">
+          Page {page} of {pages}
+        </span>
+        <Button
+          size="sm"
+          disabled={page >= pages}
+          onClick={() => onPage(page + 1)}
+        >
+          Next
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
+export const PAGE_SIZE = 25;
+
+export function usePaged<T>(rows: readonly T[], pageSize = PAGE_SIZE) {
+  const [page, setPage] = React.useState(1);
+  React.useEffect(() => setPage(1), [rows]);
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const current = Math.min(page, pages);
+  return {
+    page: current,
+    setPage,
+    pageSize,
+    total: rows.length,
+    pageRows: rows.slice((current - 1) * pageSize, current * pageSize),
+  };
+}
+
+export function FilterBar({ children }: Readonly<{ children: React.ReactNode }>) {
+  return (
+    <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center md:justify-between">
+      {children}
+    </div>
+  );
+}
+
+export function FilterSelect({
+  label,
+  value,
+  onChange,
+  options,
+}: Readonly<{
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { id: string; label: string }[];
+}>) {
+  const id = React.useId();
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor={id} className="whitespace-nowrap text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={cn(inputClass, "h-8 w-auto rounded-full py-0 pl-3.5 pr-8 text-xs")}
+      >
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+export function DataTable({
+  minWidth,
+  label,
+  children,
+}: Readonly<{
+  minWidth: string;
+  label?: string;
+  children: React.ReactNode;
+}>) {
+  return (
+    <div role="table" aria-label={label} className="table-scroll">
+      <div style={{ minWidth }}>{children}</div>
     </div>
   );
 }

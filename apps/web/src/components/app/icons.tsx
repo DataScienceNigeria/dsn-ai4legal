@@ -39,9 +39,13 @@ export type IconName =
   | "key"
   | "shield"
   | "suspend"
-  | "reinstate";
+  | "reinstate"
+  | "up"
+  | "down";
 
 const PATHS: Record<IconName, React.ReactNode> = {
+  up: <path d="M12 19V5M6 11l6-6 6 6" />,
+  down: <path d="M12 5v14M6 13l6 6 6-6" />,
   bell: (
     <>
       <path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" />

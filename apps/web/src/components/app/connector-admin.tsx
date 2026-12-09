@@ -10,23 +10,34 @@ import {
   CardBody,
   CardHeader,
   DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
   Modal,
   Notice,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { ConnectorHealth, ConnectorMasterRow } from "@/lib/types-master";
 import { formatDate, formatDateTime, titleCase } from "@/lib/utils";
 
-const CONNECTOR_COLS = "minmax(0,1.5fr) 10rem 8.75rem 10rem 8.75rem 10rem";
-const EGRESS_COLS = "11.25rem 10rem minmax(0,1fr) 8.125rem 7.5rem";
+const CONNECTOR_COLS = "minmax(0,1.7fr) minmax(0,1.2fr) 9rem 5.5rem 8.75rem 9.5rem 6rem 10.5rem";
+const EGRESS_COLS = "10.5rem 10rem minmax(0,1fr) 8.125rem 7.5rem";
+
+const CONNECTOR_STATES = [
+  { id: "all", label: "All" },
+  { id: "active", label: "Active" },
+  { id: "revoked", label: "Revoked" },
+];
 
 type EgressRow = {
   id: string;
@@ -59,8 +70,23 @@ export function ConnectorsSection() {
   const [revoking, setRevoking] = React.useState<ConnectorMasterRow | null>(null);
   const [reason, setReason] = React.useState("");
 
-  const rows = connectors.data ?? [];
-  const sent = egress.data ?? [];
+  const [stateFilter, setStateFilter] = React.useState("all");
+  const [resultFilter, setResultFilter] = React.useState("all");
+  const allRows = React.useMemo(() => connectors.data ?? [], [connectors.data]);
+  const rows = React.useMemo(
+    () =>
+      allRows.filter(
+        (row) => stateFilter === "all" || (stateFilter === "active") === row.active,
+      ),
+    [allRows, stateFilter],
+  );
+  const allSent = React.useMemo(() => egress.data ?? [], [egress.data]);
+  const sent = React.useMemo(
+    () => allSent.filter((row) => resultFilter === "all" || row.result === resultFilter),
+    [allSent, resultFilter],
+  );
+  const registerPage = usePaged(rows);
+  const sentPage = usePaged(sent);
   const canEdit = has("admin");
   const canRevoke = has("admin", "head_of_legal");
 
@@ -157,152 +183,163 @@ export function ConnectorsSection() {
         </CardBody>
       </Card>
 
-      <Card>
-        <CardHeader title="Connection register" />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[72rem]">
-            <Row cols={CONNECTOR_COLS} head>
-              <div>Connector</div>
-              <div>Scope and data</div>
-              <div>Owner</div>
-              <div>Review</div>
-              <div>Status</div>
-              <div>Actions</div>
-            </Row>
-            <DataState
-              loading={connectors.loading}
-              errorMessage={connectors.error?.message}
-              errorTitle="Connectors are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No connector is registered"
-            >
-              {rows.map((row) => (
-                <Row key={row.code} cols={CONNECTOR_COLS}>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">{row.name}</span>
-                      <span className="text-xs text-muted-foreground">{row.code}</span>
-                      {row.provider ? <Pill tone="neutral">{row.provider}</Pill> : null}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">{row.purpose}</div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {(row.permitted_data_classes ?? []).map((value) => (
-                        <Pill key={value} tone={value === "restricted" ? "bad" : "neutral"}>
-                          {titleCase(value)}
-                        </Pill>
-                      ))}
-                      <button
-                        type="button"
-                        className="text-xs tabular-nums underline-offset-2 hover:underline"
-                        onClick={() => setChosen(chosen === row.code ? "" : row.code)}
-                      >
-                        {`${row.calls} calls`}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="min-w-0 text-xs">
-                    <div className="truncate">{(row.scopes ?? []).join(", ") || "No scopes recorded"}</div>
-                    <div className="truncate text-muted-foreground">{row.data_scope ?? "No data scope recorded"}</div>
-                    <div className="truncate text-muted-foreground">
-                      {row.retention ? `Retention: ${row.retention}` : "No retention recorded"}
-                    </div>
-                  </div>
-                  <div className="truncate text-sm">
-                    {row.owner ?? <span className="text-muted-foreground">Unowned</span>}
-                  </div>
-                  <div>
-                    {row.review_date ? (
-                      row.review_overdue ? (
-                        <Pill tone="bad">Review overdue</Pill>
-                      ) : (
-                        <Pill tone="neutral">{formatDateTime(row.review_date)}</Pill>
-                      )
-                    ) : (
-                      <span className="text-xs text-muted-foreground">Never reviewed</span>
-                    )}
-                  </div>
-                  <div>
-                    {row.active ? (
-                      <Pill tone="good">Active</Pill>
-                    ) : (
-                      <span className="text-xs">
-                        {row.revoked_at ? `Revoked on ${formatDate(row.revoked_at)}` : "Revoked"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {canEdit ? (
-                      <Button size="sm" onClick={() => startEdit(row)}>Edit</Button>
-                    ) : null}
-                    {canRevoke && row.active ? (
-                      <Button size="sm" variant="destructive" onClick={() => { setRevoking(row); setReason(""); }}>
-                        Revoke
-                      </Button>
-                    ) : null}
-                    {canEdit && !row.active ? (
-                      <Button size="sm" onClick={() => void restore.run(row)}>Restore</Button>
-                    ) : null}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
-        </div>
-      </Card>
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${rows.length} of ${allRows.length} connectors`}</div>
+        <FilterSelect label="Status" value={stateFilter} onChange={setStateFilter} options={CONNECTOR_STATES} />
+      </FilterBar>
 
       <Card>
-        <CardHeader
-          title="Recent connection activity"
-          actions={
-            <Select value={chosen} onChange={(event) => setChosen(event.target.value)}>
-              <option value="">All connectors</option>
-              {rows.map((row) => (
-                <option key={row.code} value={row.code}>
-                  {row.name}
-                </option>
-              ))}
-            </Select>
-          }
-        />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[56rem]">
-            <Row cols={EGRESS_COLS} head>
-              <div>When</div>
-              <div>Connector</div>
-              <div>Purpose</div>
-              <div>Class</div>
-              <div>Result</div>
-            </Row>
-            <DataState
-              loading={egress.loading}
-              errorMessage={egress.error?.message}
-              errorTitle="The egress log is not available to you"
-              isEmpty={sent.length === 0}
-              emptyTitle="Nothing has travelled this route"
-              emptyDetail="Every outbound call writes a line here as it is made."
-            >
-              {sent.map((row) => (
-                <Row key={row.id} cols={EGRESS_COLS}>
-                  <div className="text-xs text-muted-foreground">{formatDateTime(row.occurred_at)}</div>
-                  <div className="text-sm">{row.connector_code}</div>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm">{row.purpose}</div>
-                    {row.record_reference ? (
-                      <div className="truncate text-xs text-muted-foreground">{row.record_reference}</div>
-                    ) : null}
-                    {row.detail ? (
-                      <div className="truncate text-xs text-muted-foreground">{row.detail}</div>
+        <CardHeader title="Connection register" />
+        <DataTable minWidth="80rem" label="Connection register">
+          <Row cols={CONNECTOR_COLS} head>
+            <div>Connector</div>
+            <div>Scope and data</div>
+            <div>Data classes</div>
+            <div>Calls</div>
+            <div>Owner</div>
+            <div>Review</div>
+            <div>Status</div>
+            <div>Actions</div>
+          </Row>
+          <DataState
+            loading={connectors.loading}
+            errorMessage={connectors.error?.message}
+            errorTitle="Connectors are not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle={allRows.length ? "No connector matches this filter" : "No connector is registered"}
+          >
+            {registerPage.pageRows.map((row) => (
+              <Row key={row.code} cols={CONNECTOR_COLS}>
+                <div className="min-w-0">
+                  <div className="flex h-6 min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium" title={row.name}>{row.name}</span>
+                    {row.provider ? (
+                      <span className="flex min-w-0 max-w-[55%] shrink-[4]" title={row.provider}>
+                        <Pill tone="neutral" className="min-w-0 max-w-full">
+                          <span className="truncate">{row.provider}</span>
+                        </Pill>
+                      </span>
                     ) : null}
                   </div>
-                  <div className="text-sm">{titleCase(row.data_class)}</div>
-                  <div>
-                    <Pill tone={row.result === "success" ? "good" : "bad"}>{titleCase(row.result)}</Pill>
+                  <div className="truncate text-xs text-muted-foreground" title={`${row.code}: ${row.purpose}`}>
+                    <span className="font-mono">{row.code}</span>
+                    {` ${row.purpose}`}
                   </div>
-                </Row>
-              ))}
-            </DataState>
-          </div>
+                </div>
+                <ScopeCell row={row} />
+                <DataClasses values={row.permitted_data_classes ?? []} />
+                <button
+                  type="button"
+                  className="whitespace-nowrap text-left text-xs tabular-nums underline-offset-2 hover:underline"
+                  title="Show this connector's activity"
+                  onClick={() => setChosen(chosen === row.code ? "" : row.code)}
+                >
+                  {`${row.calls} calls`}
+                </button>
+                <div className="truncate text-sm" title={row.owner ?? undefined}>
+                  {row.owner ?? <span className="text-muted-foreground">Unowned</span>}
+                </div>
+                <div>
+                  {row.review_date ? (
+                    row.review_overdue ? (
+                      <Pill tone="bad">Review overdue</Pill>
+                    ) : (
+                      <Pill tone="neutral">{formatDate(row.review_date)}</Pill>
+                    )
+                  ) : (
+                    <span className="whitespace-nowrap text-xs text-muted-foreground">Never reviewed</span>
+                  )}
+                </div>
+                <div>
+                  {row.active ? (
+                    <Pill tone="good">Active</Pill>
+                  ) : (
+                    <span title={row.revoked_at ? `Revoked on ${formatDate(row.revoked_at)}` : undefined}>
+                      <Pill tone="bad">Revoked</Pill>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-nowrap gap-1 whitespace-nowrap">
+                  {canEdit ? (
+                    <Button size="sm" onClick={() => startEdit(row)}>Edit</Button>
+                  ) : null}
+                  {canRevoke && row.active ? (
+                    <Button size="sm" variant="destructive" onClick={() => { setRevoking(row); setReason(""); }}>
+                      Revoke
+                    </Button>
+                  ) : null}
+                  {canEdit && !row.active ? (
+                    <Button size="sm" onClick={() => void restore.run(row)}>Restore</Button>
+                  ) : null}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={registerPage} noun="connectors" />
+      </Card>
+
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${sent.length} of ${allSent.length} calls`}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Connector"
+            value={chosen || "all"}
+            onChange={(value) => setChosen(value === "all" ? "" : value)}
+            options={[{ id: "all", label: "All" }, ...allRows.map((row) => ({ id: row.code, label: row.name }))]}
+          />
+          <FilterSelect
+            label="Result"
+            value={resultFilter}
+            onChange={setResultFilter}
+            options={[
+              { id: "all", label: "All" },
+              ...[...new Set(allSent.map((row) => row.result))].sort().map((id) => ({ id, label: titleCase(id) })),
+            ]}
+          />
         </div>
+      </FilterBar>
+
+      <Card>
+        <CardHeader title="Recent connection activity" />
+        <DataTable minWidth="56rem" label="Connection activity">
+          <Row cols={EGRESS_COLS} head>
+            <div>When</div>
+            <div>Connector</div>
+            <div>Purpose</div>
+            <div>Class</div>
+            <div>Result</div>
+          </Row>
+          <DataState
+            loading={egress.loading}
+            errorMessage={egress.error?.message}
+            errorTitle="The egress log is not available to you"
+            isEmpty={sent.length === 0}
+            emptyTitle={allSent.length ? "No call matches this filter" : "Nothing has travelled this route"}
+            emptyDetail="Every outbound call writes a line here as it is made."
+          >
+            {sentPage.pageRows.map((row) => (
+              <Row key={row.id} cols={EGRESS_COLS}>
+                <div className="whitespace-nowrap text-xs text-muted-foreground">{formatDateTime(row.occurred_at)}</div>
+                <div className="truncate font-mono text-xs" title={row.connector_code}>{row.connector_code}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm" title={row.purpose}>{row.purpose}</div>
+                  <div
+                    className="truncate text-xs text-muted-foreground"
+                    title={[row.record_reference, row.detail].filter(Boolean).join(": ") || undefined}
+                  >
+                    {[row.record_reference, row.detail].filter(Boolean).join(": ") || "No record reference"}
+                  </div>
+                </div>
+                <div className="truncate text-sm">{titleCase(row.data_class)}</div>
+                <div>
+                  <Pill tone={row.result === "success" ? "good" : "bad"}>{titleCase(row.result)}</Pill>
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        <Pager paged={sentPage} noun="calls" />
       </Card>
 
       <Modal
@@ -379,6 +416,49 @@ export function ConnectorsSection() {
           <p className="mt-2 text-xs text-muted-foreground">Give a reason of at least 10 characters.</p>
         ) : null}
       </Modal>
+    </div>
+  );
+}
+
+function DataClasses({ values }: Readonly<{ values: string[] }>) {
+  if (!values.length) return <span className="text-xs text-muted-foreground">None</span>;
+  const shown = values.includes("restricted") ? "restricted" : values[values.length - 1];
+  return (
+    <div className="flex min-w-0 flex-nowrap items-center gap-1" title={values.map(titleCase).join(", ")}>
+      <Pill tone={shown === "restricted" ? "bad" : "neutral"}>{titleCase(shown)}</Pill>
+      {values.length > 1 ? <Pill tone="neutral">{`+${values.length - 1}`}</Pill> : null}
+    </div>
+  );
+}
+
+function ScopeCell({ row }: Readonly<{ row: ConnectorMasterRow }>) {
+  const scopes = (row.scopes ?? []).join(", ") || "No scopes recorded";
+  const detail = [
+    row.data_scope ?? "No data scope recorded",
+    row.retention ? `Retention: ${row.retention}` : "No retention recorded",
+  ].join(". ");
+  return (
+    <div className="min-w-0 text-xs">
+      <div className="truncate" title={scopes}>{scopes}</div>
+      <div className="truncate text-muted-foreground" title={detail}>{detail}</div>
+    </div>
+  );
+}
+
+function Pager({
+  paged,
+  noun,
+}: Readonly<{ paged: ReturnType<typeof usePaged<unknown>>; noun: string }>) {
+  if (paged.total <= paged.pageSize) return null;
+  return (
+    <div className="border-t px-4 py-3 sm:px-5">
+      <Pagination
+        page={paged.page}
+        pageSize={paged.pageSize}
+        total={paged.total}
+        noun={noun}
+        onPage={paged.setPage}
+      />
     </div>
   );
 }

@@ -5,14 +5,17 @@ import * as React from "react";
 import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
-  DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Modal,
-  Notice,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
@@ -20,7 +23,21 @@ import type { QualityFindingRow, QualitySampleRow, UserRow } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 import { OUTCOME_LABELS, labelFor as copyLabel } from "@/lib/copy";
 
-const FINDING_COLS = "9rem minmax(0,1.6fr) 8rem 8rem 10rem 9rem";
+const FINDING_COLS = "9rem minmax(0,1.6fr) 6.5rem 10rem 10rem 12.5rem";
+
+const FINDING_STATUSES = [
+  { id: "all", label: "All" },
+  { id: "open", label: "Open" },
+  { id: "action_done", label: "Action done" },
+  { id: "verified", label: "Verified" },
+  { id: "closed", label: "Closed" },
+];
+
+const FINDING_SEVERITIES = [
+  { id: "all", label: "All" },
+  { id: "minor", label: "Minor" },
+  { id: "material", label: "Material" },
+];
 
 export function FindingActions({
   finding,
@@ -64,35 +81,38 @@ export function FindingActions({
   if (!isLegal) return null;
   if (finding.status === "closed") return <span className="text-xs text-muted-foreground">Closed</span>;
 
+  const actionHint = isOwner ? undefined : "Only the owner can record the action.";
+  let verifyHint: string | undefined;
+  if (finding.status === "open") verifyHint = "Verify is available after the action is recorded.";
+  else if ((isOwner || isReviewer) && finding.status === "action_done")
+    verifyHint = "A different Legal person must verify this.";
+
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap gap-1.5">
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={!isOwner || act.busy}
-          onClick={() => setMode("action")}
-        >
-          Action done
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={finding.status !== "action_done" || isOwner || isReviewer || act.busy}
-          onClick={() => setMode("verify")}
-        >
-          Verify
-        </Button>
+    <div>
+      <div className="flex flex-nowrap gap-1.5 whitespace-nowrap">
+        <span title={actionHint}>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-description={actionHint}
+            disabled={!isOwner || act.busy}
+            onClick={() => setMode("action")}
+          >
+            Action done
+          </Button>
+        </span>
+        <span title={verifyHint}>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-description={verifyHint}
+            disabled={finding.status !== "action_done" || isOwner || isReviewer || act.busy}
+            onClick={() => setMode("verify")}
+          >
+            Verify
+          </Button>
+        </span>
       </div>
-      {!isOwner && finding.status !== "closed" ? (
-        <p className="text-xs text-muted-foreground">Only the owner can record the action.</p>
-      ) : null}
-      {(isOwner || isReviewer) && finding.status === "action_done" ? (
-        <p className="text-xs text-muted-foreground">A different Legal person must verify this.</p>
-      ) : null}
-      {finding.status === "open" ? (
-        <p className="text-xs text-muted-foreground">Verify is available after the action is recorded.</p>
-      ) : null}
       <Modal
         open={mode !== null}
         title={mode === "action" ? "Record the action" : "Verify the finding"}
@@ -133,26 +153,48 @@ export function FindingsList({
 }>) {
   const byId = new Map(samples.map((s) => [s.id, s]));
   const nameOf = (id: string) => users.find((u) => u.id === id)?.name ?? "Legal owner";
+  const [status, setStatus] = React.useState("all");
+  const [severity, setSeverity] = React.useState("all");
+  const shown = React.useMemo(
+    () =>
+      findings.filter(
+        (finding) =>
+          (status === "all" || finding.status === status) &&
+          (severity === "all" || finding.severity === severity),
+      ),
+    [findings, status, severity],
+  );
+  const paged = usePaged(shown);
   if (!findings.length) {
     return <p className="text-sm text-muted-foreground">No findings recorded.</p>;
   }
   return (
-    <div role="table" className="table-scroll">
-      <div className="min-w-[56rem]">
+    <div className="space-y-3">
+      <FilterBar>
+        <div className="text-sm text-muted-foreground">{`${shown.length} of ${findings.length} findings`}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect label="Status" value={status} onChange={setStatus} options={FINDING_STATUSES} />
+          <FilterSelect label="Severity" value={severity} onChange={setSeverity} options={FINDING_SEVERITIES} />
+        </div>
+      </FilterBar>
+      <DataTable minWidth="60rem" label="Quality findings">
         <Row cols={FINDING_COLS} head>
           <div>Category</div>
           <div>Finding</div>
           <div>Severity</div>
           <div>Status</div>
-          <div>Owner and due date</div>
+          <div>Owner and due</div>
           <div>Action</div>
         </Row>
-        {findings.map((finding) => (
+        {shown.length === 0 ? (
+          <p className="px-4 py-6 text-sm text-muted-foreground sm:px-5">No finding matches these filters.</p>
+        ) : null}
+        {paged.pageRows.map((finding) => (
           <Row key={finding.id} cols={FINDING_COLS}>
-            <div className="text-sm">{copyLabel({ }, finding.category)}</div>
+            <div className="truncate text-sm">{copyLabel({ }, finding.category)}</div>
             <div className="min-w-0">
-              <div className="text-sm">{finding.description}</div>
-              <div className="text-xs text-muted-foreground">{finding.action}</div>
+              <div className="truncate text-sm" title={finding.description}>{finding.description}</div>
+              <div className="truncate text-xs text-muted-foreground" title={finding.action}>{finding.action}</div>
             </div>
             <div>
               <Pill tone={finding.severity === "material" ? "bad" : "warn"}>
@@ -163,7 +205,7 @@ export function FindingsList({
                   : copyLabel(OUTCOME_LABELS, finding.severity)}
               </Pill>
             </div>
-            <div>
+            <div className="flex flex-nowrap items-center gap-1.5">
               <Pill tone={finding.status === "closed" ? "good" : finding.overdue ? "bad" : "warn"}>
                 {finding.status === "action_done"
                   ? "Action done"
@@ -173,16 +215,25 @@ export function FindingsList({
                       ? "Closed"
                       : "Open"}
               </Pill>
-              {finding.overdue ? <div className="mt-0.5 text-xs text-destructive">Overdue</div> : null}
+              {finding.overdue ? <Pill tone="bad">Overdue</Pill> : null}
             </div>
-            <div className="text-xs">
-              {nameOf(finding.owner_id)}
-              <div className="text-muted-foreground">{formatDate(finding.due_date)}</div>
+            <div className="min-w-0 text-xs">
+              <div className="truncate" title={nameOf(finding.owner_id)}>{nameOf(finding.owner_id)}</div>
+              <div className="whitespace-nowrap text-muted-foreground">{formatDate(finding.due_date)}</div>
             </div>
             <FindingActions finding={finding} sample={byId.get(finding.sample_id)} users={users} onDone={onChanged} />
           </Row>
         ))}
-      </div>
+      </DataTable>
+      {paged.total > paged.pageSize ? (
+        <Pagination
+          page={paged.page}
+          pageSize={paged.pageSize}
+          total={paged.total}
+          noun="findings"
+          onPage={paged.setPage}
+        />
+      ) : null}
     </div>
   );
 }

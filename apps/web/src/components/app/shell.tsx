@@ -291,7 +291,10 @@ function SidebarBrand({
         /* Both dimensions in CSS as well as on the element. Tailwind's reset
            sets height:auto on every image, which changes one of the two and
            leaves the browser to guess the other. */
-        className="h-[34px] w-[34px] shrink-0 rounded-sm"
+        className={cn(
+          "h-[34px] w-[34px] shrink-0 rounded-sm",
+          entity === "EAI" && "rounded-full dark:bg-white",
+        )}
       />
       {collapsed ? null : (
         <div className="min-w-0 flex-1">

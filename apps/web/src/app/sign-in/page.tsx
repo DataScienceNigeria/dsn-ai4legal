@@ -1,9 +1,9 @@
 "use client";
 
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 
+import { SignInHero } from "@/components/app/sign-in-hero";
 import { Button, Card, CardBody, Input, Notice, PasswordInput } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import {
@@ -17,6 +17,7 @@ import {
   type SignInEnrolment,
 } from "@/lib/auth";
 import { useQueryParams } from "@/lib/hooks";
+import { cn } from "@/lib/utils";
 
 /* The demonstration accounts share one password that is in the repository, so
    they belong to the development build and nowhere else. Next decides this at
@@ -24,19 +25,52 @@ import { useQueryParams } from "@/lib/hooks";
    production bundle rather than merely hidden in it. */
 const DEMONSTRATION = process.env.NODE_ENV !== "production";
 
-const DEMO_ACCOUNTS = [
-  { email: "adaeze.okafor@dsn.example", role: "Legal lead, sees both entities" },
-  { email: "ifeoma.chukwu@dsn.example", role: "Legal" },
-  { email: "amaka.eze@dsn.example", role: "Legal" },
-  { email: "ngozi.adeyemi@dsn.example", role: "Department lead, the portal" },
-  { email: "fatima.bello@dsn.example", role: "Legal" },
-  { email: "bola.adeniyi@dsn.example", role: "Finance, confirms the money" },
-  { email: "kelechi.umeh@dsn.example", role: "Procurement, confirms the process" },
-  { email: "olumide.fashola@chambers.example", role: "External counsel, sees only what it is sent" },
-  { email: "chioma.nwankwo@dsn.example", role: "Management, reads outcomes" },
-  { email: "yusuf.danjuma@dsn.example", role: "Auditor, reads evidence" },
-  { email: "emeka.obi@dsn.example", role: "AI and platform administrator" },
+const DEMO_GROUPS: ReadonlyArray<{
+  title: string;
+  accounts: ReadonlyArray<{ email: string; role: string }>;
+}> = [
+  {
+    title: "Legal team",
+    accounts: [
+      { email: "adaeze.okafor@dsn.example", role: "Legal lead, sees both entities" },
+      { email: "ifeoma.chukwu@dsn.example", role: "Legal, both entities" },
+      { email: "chidi.nwosu@dsn.example", role: "Legal, DSN only" },
+    ],
+  },
+  {
+    title: "Requesters and approvers",
+    accounts: [
+      { email: "tunde.bakare@dsn.example", role: "Requester, the portal" },
+      { email: "ngozi.adeyemi@dsn.example", role: "Department lead, the portal" },
+      { email: "segun.lawal@dsn.example", role: "Requester and management" },
+      { email: "bola.adeniyi@dsn.example", role: "Finance, confirms the money" },
+      { email: "kelechi.umeh@dsn.example", role: "Procurement, confirms the process" },
+      { email: "chioma.nwankwo@dsn.example", role: "Management, reads outcomes" },
+    ],
+  },
+  {
+    title: "Oversight and outside access",
+    accounts: [
+      { email: "olumide.fashola@chambers.example", role: "External counsel, sees only what it is sent" },
+      { email: "yusuf.danjuma@dsn.example", role: "Auditor, reads evidence" },
+      { email: "emeka.obi@dsn.example", role: "AI and platform administrator" },
+    ],
+  },
 ];
+
+const personName = (email: string) =>
+  email
+    .split("@")[0]
+    .split(".")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+
+const initials = (email: string) =>
+  email
+    .split("@")[0]
+    .split(".")
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
 
 type Step = "credentials" | "enrol" | "codes";
 type Errors = { email?: string; password?: string; code?: string };
@@ -118,7 +152,6 @@ export default function SignIn() {
   const [enrolCode, setEnrolCode] = React.useState("");
 
   const [focusTarget, setFocusTarget] = React.useState<string | null>(null);
-
   React.useEffect(() => {
     if (!focusTarget) return;
     document.getElementById(focusTarget)?.focus();
@@ -236,25 +269,23 @@ export default function SignIn() {
   const codeHint = "Six digits from your authenticator, or one of your recovery codes.";
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
-      <div
-        className={
-          DEMONSTRATION && step === "credentials"
-            ? "grid w-full max-w-4xl gap-5 md:grid-cols-[minmax(0,1fr)_18rem]"
-            : "grid w-full max-w-lg gap-5"
-        }
-      >
-        <Card>
-          <CardBody className="p-6 sm:p-8">
-            <div className="mb-5 flex items-center gap-3">
-              <Image src="/dsn-logo.png" alt="" width={36} height={36} className="h-9 w-9 rounded-sm" />
-              <div>
-                <h1 className="text-xl font-semibold text-secondary">Legal Operations Platform</h1>
-                <p className="text-sm text-muted-foreground">
-                  Data Science Nigeria and EqualyzAI
+    <div className="min-h-screen md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] xl:grid-cols-2">
+      <SignInHero />
+      <main className="flex items-center justify-center px-5 py-8 sm:px-8 md:py-12">
+        <div
+          className={cn(
+            "flex w-full flex-col gap-5 motion-safe:animate-rise-in",
+            DEMONSTRATION && step === "credentials" ? "max-w-md xl:max-w-[46rem] xl:flex-row xl:items-center" : "max-w-md",
+          )}
+        >
+          <Card className="w-full max-w-md shadow-sm">
+            <CardBody className="p-6 sm:p-8">
+              <div className="mb-6">
+                <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Legal Operations Platform for Data Science Nigeria and EqualyzAI
                 </p>
               </div>
-            </div>
 
             {step === "credentials" ? (
               <form onSubmit={submit} noValidate className="space-y-4" aria-label="Sign in">
@@ -313,7 +344,7 @@ export default function SignIn() {
                     type="submit"
                     variant="primary"
                     loading={busy}
-                    className="w-full"
+                    className="h-10 w-full"
                     aria-describedby={formError ? "sign-in-form-error" : undefined}
                   >
                     {busy ? "Signing in" : "Sign in"}
@@ -410,7 +441,7 @@ export default function SignIn() {
                 <Button
                   id="sign-in-continue"
                   variant="primary"
-                  className="w-full"
+                  className="h-10 w-full"
                   onClick={() => {
                     setEnrolment(null);
                     router.replace(destination);
@@ -420,34 +451,73 @@ export default function SignIn() {
                 </Button>
               </div>
             ) : null}
-          </CardBody>
-        </Card>
-
-        {DEMONSTRATION && step === "credentials" ? (
-        <div className="space-y-3">
-          <Notice title="Demonstration accounts">
-            Every account uses the password{" "}
-            <span className="font-mono text-xs">Lop-Demo-2026</span>.
-          </Notice>
-          <Card>
-            <CardBody className="space-y-1 p-2">
-              {DEMO_ACCOUNTS.map((account) => (
-                <button
-                  key={account.email}
-                  onClick={() => setEmail(account.email)}
-                  className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
-                >
-                  <div className="font-medium capitalize">
-                    {account.email.split("@")[0].replaceAll(".", " ")}
-                  </div>
-                  <div className="text-xs text-muted-foreground">{account.role}</div>
-                </button>
-              ))}
             </CardBody>
           </Card>
+
+          {DEMONSTRATION && step === "credentials" ? (
+            <section
+              aria-labelledby="demo-accounts-title"
+              className="w-full max-w-md rounded-xl border border-dashed bg-card/60 p-4 xl:w-72 xl:shrink-0"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="demo-accounts-title" className="text-sm font-semibold">
+                  Demo accounts
+                </h2>
+                <span className="whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  Development only
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Choose one to fill the form.</p>
+              <div className="mt-3 space-y-3 xl:max-h-[calc(100vh-12rem)] xl:overflow-y-auto xl:pr-1">
+                {DEMO_GROUPS.map((group) => (
+                  <div key={group.title}>
+                    <h3 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {group.title}
+                    </h3>
+                    <ul className="mt-1 grid gap-0.5 sm:grid-cols-2 xl:grid-cols-1">
+                      {group.accounts.map((account) => {
+                        const chosen = email === account.email;
+                        return (
+                          <li key={account.email}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEmail(account.email);
+                                setPassword("Lop-Demo-2026");
+                              }}
+                              aria-current={chosen ? "true" : undefined}
+                              className={cn(
+                                "flex w-full items-center gap-2.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                chosen && "bg-muted ring-1 ring-inset ring-border",
+                              )}
+                            >
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold",
+                                  chosen ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
+                                )}
+                              >
+                                {initials(account.email)}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium">{personName(account.email)}</span>
+                                <span className="block truncate text-xs text-muted-foreground" title={account.role}>
+                                  {account.role}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
         </div>
-        ) : null}
-      </div>
+      </main>
     </div>
   );
 }

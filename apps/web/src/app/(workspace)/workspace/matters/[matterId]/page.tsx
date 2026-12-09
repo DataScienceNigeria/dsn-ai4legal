@@ -26,6 +26,7 @@ import {
   CardHeader,
   Confirm,
   DataState,
+  DataTable,
   Empty,
   Field,
   Input,
@@ -44,8 +45,6 @@ import {
   Stepper,
   Tabs,
   Textarea,
-  Timeline,
-  type TimelineStep,
 } from "@/components/ui";
 import { ApiError, api, query, view } from "@/lib/api";
 import { useAction, useApi, useRouteParams } from "@/lib/hooks";
@@ -504,7 +503,7 @@ function SignaturePanel({
         <CardBody className="border-b">
           <Notice tone="warn" title="The fields have not been placed yet">
             Signers were told to expect this, but nothing says where on the page they sign.
-            Open the placement screen, drag a signature box onto each party's line, and send
+            Open the placement screen, drag a signature box onto each party&apos;s line, and send
             from there.
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <PlaceFields
@@ -554,8 +553,7 @@ function SignaturePanel({
           />
         </CardBody>
       ) : null}
-      <div role="table" className="table-scroll">
-        <div className="min-w-[50rem]">
+      <DataTable minWidth="50rem" label="Signature requests">
           <Row cols={cols} head>
             <div>Reference</div>
             <div>Status</div>
@@ -600,8 +598,7 @@ function SignaturePanel({
               </Row>
             ))}
           </DataState>
-        </div>
-      </div>
+      </DataTable>
       {showTechnical && rows.length ? (
         <details className="border-t p-4">
           <summary className="cursor-pointer text-sm font-medium">Technical details</summary>
@@ -1235,11 +1232,11 @@ export default function MatterDetail() {
       {tab === "documents" ? (
         <Card>
           <CardHeader title="Documents" subtitle="Each carries the template and clause versions it used" />
-          <div>
-            <Row cols="minmax(0,1fr) 6.875rem 6.875rem 8.125rem 5.625rem" head>
+          <DataTable minWidth="50rem" label="Documents">
+            <Row cols="minmax(0,1fr) 9.5rem 10rem 9rem 5rem" head>
               <div>Name</div>
               <div>Type</div>
-              <div>Clauses not in the template</div>
+              <div>Not in template</div>
               <div>{has("head_of_legal", "auditor") ? "Hash" : "Template"}</div>
               <div>Version</div>
             </Row>
@@ -1254,7 +1251,7 @@ export default function MatterDetail() {
                   href={`/workspace/documents/${document.id}`}
                   className="block text-foreground no-underline hover:bg-muted/60"
                 >
-                  <Row cols="minmax(0,1fr) 6.875rem 6.875rem 8.125rem 5.625rem">
+                  <Row cols="minmax(0,1fr) 9.5rem 10rem 9rem 5rem">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate">{document.name}</span>
                       {/*
@@ -1289,7 +1286,7 @@ export default function MatterDetail() {
                     {has("head_of_legal", "auditor") ? (
                       <Mono>{document.content_hash.slice(0, 16)}</Mono>
                     ) : (
-                      <span className="text-xs text-muted-foreground">
+                      <span className="truncate text-xs text-muted-foreground">
                         {document.template_version_ref ?? "Not stated"}
                       </span>
                     )}
@@ -1298,7 +1295,7 @@ export default function MatterDetail() {
                 </Link>
               ))
             )}
-          </div>
+          </DataTable>
         </Card>
       ) : null}
 

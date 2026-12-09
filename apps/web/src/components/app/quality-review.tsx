@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { FindingsList } from "@/components/app/quality-findings";
-import { useRoles, useSession } from "@/components/app/session";
+import { useRoles } from "@/components/app/session";
 import {
   Button,
   Card,
@@ -11,16 +11,21 @@ import {
   CardHeader,
   Chips,
   DataState,
+  DataTable,
   Field,
+  FilterBar,
+  FilterSelect,
   Input,
   Modal,
   Notice,
+  Pagination,
   Pill,
   Refusal,
   Row,
   Select,
   Spinner,
   Textarea,
+  usePaged,
 } from "@/components/ui";
 import { api, query } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
@@ -259,7 +264,7 @@ function ReviewForm({
   );
 }
 
-const SAMPLE_COLS = "7rem minmax(0,1fr) 9rem 9rem 10rem";
+const SAMPLE_COLS = "6rem minmax(0,1fr) 8.5rem 9rem 13.5rem";
 
 export function QualityReview({ entity }: Readonly<{ entity: string }>) {
   const { has } = useRoles();
@@ -282,7 +287,8 @@ export function QualityReview({ entity }: Readonly<{ entity: string }>) {
   const users = useApi<UserRow[]>(canReview ? "/users" : null, [entity, canReview]);
   const report = useApi<QualityReport>("/quality/report", [entity]);
 
-  const rows = samples.data ?? [];
+  const rows = React.useMemo(() => samples.data ?? [], [samples.data]);
+  const paged = usePaged(rows);
   const reportPeriods = report.data?.periods;
   const periods = React.useMemo(() => {
     const known = new Set((reportPeriods ?? []).map((p) => p.period));
@@ -329,25 +335,7 @@ export function QualityReview({ entity }: Readonly<{ entity: string }>) {
         <Refusal title="Sampling was not run" reason={runError ?? runSampling.error?.message ?? "Try again."} />
       ) : null}
 
-      <div className="flex flex-wrap gap-3">
-        <Chips
-          label="Period"
-          active={period}
-          onChange={setPeriod}
-          options={[{ id: "all", label: "All" }, ...periods.map((p) => ({ id: p, label: p }))]}
-        />
-        <Chips
-          label="Selection"
-          active={selection}
-          onChange={setSelection}
-          options={[
-            { id: "all", label: "All" },
-            { id: "high_risk", label: "High risk" },
-            { id: "random", label: "Random" },
-            { id: "targeted", label: "Targeted" },
-            { id: "auto_issue", label: "Auto-issued" },
-          ]}
-        />
+      <FilterBar>
         <Chips
           label="Status"
           active={status}
@@ -358,54 +346,83 @@ export function QualityReview({ entity }: Readonly<{ entity: string }>) {
             { id: "reviewed", label: "Reviewed" },
           ]}
         />
-      </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Period"
+            value={period}
+            onChange={setPeriod}
+            options={[{ id: "all", label: "All" }, ...periods.map((p) => ({ id: p, label: p }))]}
+          />
+          <FilterSelect
+            label="Selection"
+            value={selection}
+            onChange={setSelection}
+            options={[
+              { id: "all", label: "All" },
+              { id: "high_risk", label: "High risk" },
+              { id: "random", label: "Random" },
+              { id: "targeted", label: "Targeted" },
+              { id: "auto_issue", label: "Auto-issued" },
+            ]}
+          />
+        </div>
+      </FilterBar>
 
       <Card>
         <CardHeader title="Samples" subtitle="Records selected for quality review." />
-        <div role="table" className="table-scroll">
-          <div className="min-w-[52rem]">
-            <Row cols={SAMPLE_COLS} head>
-              <div>Period</div>
-              <div>Record</div>
-              <div>Selection</div>
-              <div>Stage</div>
-              <div>Review</div>
-            </Row>
-            <DataState
-              loading={samples.loading}
-              errorMessage={samples.error?.message}
-              errorTitle="The quality samples are not available to you"
-              isEmpty={rows.length === 0}
-              emptyTitle="No samples match these filters"
-            >
-              {rows.map((row) => (
-                <Row key={row.id} cols={SAMPLE_COLS}>
-                  <div className="text-sm">{row.period}</div>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm">{row.object_reference}</div>
-                    <div className="truncate text-xs text-muted-foreground">{row.reason}</div>
-                  </div>
-                  <div>
-                    <Pill tone={row.selection === "high_risk" ? "bad" : "neutral"}>
-                      {labelFor(SELECTION_LABELS, row.selection ?? "random")}
-                    </Pill>
-                  </div>
-                  <div className="text-sm">{labelFor(TERMS.stage, STAGE_FOR_TYPE[row.object_type] ?? row.object_type)}</div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Pill tone={row.reviewed ? "good" : "warn"}>
-                      {row.reviewed ? labelFor(OUTCOME_LABELS, row.outcome ?? "reviewed") : "Awaiting review"}
-                    </Pill>
-                    {canReview && !row.reviewed ? (
-                      <Button size="sm" variant="ghost" onClick={() => setReviewing(row)}>
-                        Review
-                      </Button>
-                    ) : null}
-                  </div>
-                </Row>
-              ))}
-            </DataState>
+        <DataTable minWidth="54rem" label="Quality samples">
+          <Row cols={SAMPLE_COLS} head>
+            <div>Period</div>
+            <div>Record</div>
+            <div>Selection</div>
+            <div>Stage</div>
+            <div>Review</div>
+          </Row>
+          <DataState
+            loading={samples.loading}
+            errorMessage={samples.error?.message}
+            errorTitle="The quality samples are not available to you"
+            isEmpty={rows.length === 0}
+            emptyTitle="No samples match these filters"
+          >
+            {paged.pageRows.map((row) => (
+              <Row key={row.id} cols={SAMPLE_COLS}>
+                <div className="whitespace-nowrap text-sm">{row.period}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm" title={row.object_reference}>{row.object_reference}</div>
+                  <div className="truncate text-xs text-muted-foreground" title={row.reason}>{row.reason}</div>
+                </div>
+                <div>
+                  <Pill tone={row.selection === "high_risk" ? "bad" : "neutral"}>
+                    {labelFor(SELECTION_LABELS, row.selection ?? "random")}
+                  </Pill>
+                </div>
+                <div className="truncate text-sm">{labelFor(TERMS.stage, STAGE_FOR_TYPE[row.object_type] ?? row.object_type)}</div>
+                <div className="flex flex-nowrap items-center gap-2 whitespace-nowrap">
+                  <Pill tone={row.reviewed ? "good" : "warn"}>
+                    {row.reviewed ? labelFor(OUTCOME_LABELS, row.outcome ?? "reviewed") : "Awaiting review"}
+                  </Pill>
+                  {canReview && !row.reviewed ? (
+                    <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={() => setReviewing(row)}>
+                      Review
+                    </Button>
+                  ) : null}
+                </div>
+              </Row>
+            ))}
+          </DataState>
+        </DataTable>
+        {paged.total > paged.pageSize ? (
+          <div className="border-t px-4 py-3 sm:px-5">
+            <Pagination
+              page={paged.page}
+              pageSize={paged.pageSize}
+              total={paged.total}
+              noun="samples"
+              onPage={paged.setPage}
+            />
           </div>
-        </div>
+        ) : null}
       </Card>
 
       <Modal
