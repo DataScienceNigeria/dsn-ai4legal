@@ -57,7 +57,7 @@ function linesToList(text: string): string[] {
 export function ConnectorsSection() {
   const { has } = useRoles();
   const connectors = useApi<ConnectorMasterRow[]>("/connectors");
-  const health = useApi<ConnectorHealth>("/connectors/health");
+  const health = useApi<ConnectorHealth>(has("admin") ? "/connectors/health" : null);
   const [chosen, setChosen] = React.useState("");
   const egress = useApi<EgressRow[]>(
     `/connectors/egress${chosen ? `?connector=${encodeURIComponent(chosen)}` : ""}`,

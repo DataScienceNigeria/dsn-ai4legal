@@ -836,6 +836,8 @@ function Vendors({ entity }: Readonly<{ entity: string }>) {
 export default function Counterparties() {
   const { entity } = useSession();
   const [tab, setTab] = React.useState("counterparties");
+  const { has } = useRoles();
+  const decidesMerges = has("counsel", "head_of_legal");
 
   return (
     <div className="space-y-6">
@@ -847,7 +849,7 @@ export default function Counterparties() {
       <Tabs
         tabs={[
           { id: "counterparties", label: "Counterparties" },
-          { id: "merge-requests", label: "Merge requests" },
+          ...(decidesMerges ? [{ id: "merge-requests", label: "Merge requests" }] : []),
           { id: "vendors", label: "Vendors" },
           { id: "positions", label: "Positions" },
         ]}
@@ -856,7 +858,7 @@ export default function Counterparties() {
       />
 
       {tab === "counterparties" ? <Parties entity={entity} /> : null}
-      {tab === "merge-requests" ? <CounterpartyMergeRequests /> : null}
+      {tab === "merge-requests" && decidesMerges ? <CounterpartyMergeRequests /> : null}
       {tab === "vendors" ? <Vendors entity={entity} /> : null}
       {tab === "positions" ? <Positions /> : null}
     </div>

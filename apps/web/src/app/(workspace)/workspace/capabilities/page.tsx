@@ -764,7 +764,8 @@ export default function Capabilities() {
   const canToggle = has("admin", "head_of_legal");
   const canEditRegister = has("head_of_legal");
   const capabilities = useApi<Capability[]>("/capabilities");
-  const quality = useApi<QualityRow[]>("/reports/ai-quality");
+  const seesQuality = has("admin", "head_of_legal", "auditor");
+  const quality = useApi<QualityRow[]>(seesQuality ? "/reports/ai-quality" : null, [seesQuality]);
   const interactions = useApi<AiInteraction[]>("/ai/interactions?limit=25");
 
   const toggle = useAction(async (code: string, state: string, reason: string) => {
@@ -934,6 +935,7 @@ export default function Capabilities() {
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        {seesQuality ? (
         <Card>
           <CardHeader
             title="Usage and quality"
@@ -974,6 +976,7 @@ export default function Capabilities() {
             )}
           </DataTable>
         </Card>
+        ) : null}
 
         <Card>
           <CardHeader title="Recent interactions" subtitle="Review recent runs and any failures." />

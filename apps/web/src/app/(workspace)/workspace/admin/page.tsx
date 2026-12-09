@@ -138,6 +138,7 @@ function CertificateCell({ reference }: Readonly<{ reference: string | null }>) 
 }
 
 function Retention() {
+  const { has } = useRoles();
   const policies = useApi<RetentionRow[]>("/retention");
   const [reason, setReason] = React.useState<Record<string, string>>({});
   const rows = policies.data ?? [];
@@ -276,8 +277,12 @@ function Retention() {
         </DataTable>
       </Card>
 
-      <LegalHoldsSection />
-      <DisposalQueueSection />
+      {has("counsel", "head_of_legal", "auditor") ? (
+        <>
+          <LegalHoldsSection />
+          <DisposalQueueSection />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -1419,6 +1424,7 @@ const AUDIT_RANGES = [
 ];
 
 function Audit() {
+  const { has } = useRoles();
   const [search, setSearch] = React.useState("");
   const [opened, setOpened] = React.useState<string | null>(null);
   const [range, setRange] = React.useState("all");
@@ -1437,7 +1443,9 @@ function Audit() {
 
   const filter = query({ q: search.trim() || undefined, ...bounds });
   const events = useApi<AuditRow[]>(`/audit/events${filter}`, [filter]);
-  const verify = useApi<{ reconciled: boolean; message: string }>("/audit/verify");
+  const verify = useApi<{ reconciled: boolean; message: string }>(
+    has("admin", "auditor") ? "/audit/verify" : null,
+  );
   const [resultFilter, setResultFilter] = React.useState("all");
   const allEvents = React.useMemo(() => events.data ?? [], [events.data]);
   const rows = React.useMemo(
@@ -1591,6 +1599,7 @@ function OrganisationCard({
   record,
   onSaved,
 }: Readonly<{ record: OrganisationRow; onSaved: () => void }>) {
+  const { isHeadOfLegal } = useRoles();
   const master = record as OrganisationRow & {
     short_name?: string | null;
     former_names?: string[];
@@ -1735,7 +1744,7 @@ function OrganisationCard({
           ) : null}
         </Actions>
 
-        <OrganisationSignatories entityCode={record.entity_code} />
+        {isHeadOfLegal ? <OrganisationSignatories entityCode={record.entity_code} /> : null}
       </CardBody>
     </Card>
   );
@@ -2057,6 +2066,7 @@ export default function Administration() {
   const [tab, setTab] = React.useState("retention");
   const { has } = useRoles();
   const seesRetired = has("head_of_legal", "admin");
+  const seesPeople = has("admin", "head_of_legal", "counsel");
   const breaksGlass = has("head_of_legal");
 
   return (
@@ -2071,7 +2081,7 @@ export default function Administration() {
           { id: "retention", label: "Retention and holds" },
           { id: "boundary", label: "Export and deletion" },
           { id: "connectors", label: "Connectors" },
-          { id: "people", label: "People" },
+          ...(seesPeople ? [{ id: "people", label: "People" }] : []),
           { id: "organisation", label: "Organisation" },
           { id: "security", label: "Your security" },
           { id: "quality", label: "Quality sample" },
@@ -2087,7 +2097,7 @@ export default function Administration() {
       {tab === "retention" ? <Retention /> : null}
       {tab === "boundary" ? <Boundary /> : null}
       {tab === "connectors" ? <Connectors /> : null}
-      {tab === "people" ? <People /> : null}
+      {tab === "people" && seesPeople ? <People /> : null}
       {tab === "organisation" ? <Organisations /> : null}
       {tab === "security" ? <MfaEnrolment /> : null}
       {tab === "quality" ? <QualitySamples /> : null}

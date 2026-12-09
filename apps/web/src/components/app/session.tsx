@@ -83,9 +83,11 @@ export function SessionProvider({ children }: Readonly<{ children: React.ReactNo
     }
     try {
       const result = await api<Me>("/auth/me");
-      setMe(result);
       const stored = getEntity();
-      setEntityState(result.entities.includes(stored) ? stored : (result.entities[0] ?? "EAI"));
+      const allowed = result.entities.includes(stored) ? stored : (result.entities[0] ?? stored);
+      if (allowed !== stored) persistEntity(allowed);
+      setEntityState(allowed);
+      setMe(result);
       setError(null);
       setStatus("ready");
     } catch (exception) {

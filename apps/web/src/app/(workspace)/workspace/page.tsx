@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-import { useSession } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
   Card,
@@ -35,8 +35,10 @@ function greeting(name: string | null | undefined): string {
 
 export default function DeliveryDashboard() {
   const { entity, me } = useSession();
+  const { has } = useRoles();
+  const seesWeekly = has("head_of_legal", "management", "admin");
   const report = useApi<OperationalReport>("/reports/operational", [entity]);
-  const weekly = useApi<WeeklyUpdate>("/reports/weekly-update", [entity]);
+  const weekly = useApi<WeeklyUpdate>(seesWeekly ? "/reports/weekly-update" : null, [entity, seesWeekly]);
 
   if (report.loading) return <Spinner label="Computing from lifecycle events" />;
   if (report.error) {
@@ -190,6 +192,7 @@ export default function DeliveryDashboard() {
           </DataTable>
         </Card>
 
+        {seesWeekly ? (
         <Card>
           <CardHeader
             title="Weekly update"
@@ -226,6 +229,7 @@ export default function DeliveryDashboard() {
             ) : null}
           </CardBody>
         </Card>
+        ) : null}
       </div>
     </div>
   );

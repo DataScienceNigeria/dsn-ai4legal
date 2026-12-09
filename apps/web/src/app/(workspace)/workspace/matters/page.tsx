@@ -66,6 +66,36 @@ const FILTERS = [
 */
 const FILTER_IDS = new Set(FILTERS.map((option) => option.id));
 
+/*
+  Only open statuses are offered: concluded ones are not in this list at all,
+  so a filter for them could only ever show an empty table. Labels follow the
+  status pill in the table, so the filter reads the same word the row does.
+*/
+const OPEN_STATUSES = [
+  "submitted",
+  "returned_for_information",
+  "in_triage",
+  "accepted",
+  "drafting",
+  "in_review",
+  "escalated",
+  "in_approval",
+  "awaiting_signature",
+  "on_hold",
+];
+const OPEN_STATUS_IDS = new Set(OPEN_STATUSES);
+const STATUS_OPTIONS = [
+  { id: "all", label: "All" },
+  ...OPEN_STATUSES.map((id) => ({ id, label: titleCase(id) })),
+];
+
+const TIERS = ["tier_1", "tier_2", "tier_3", "tier_4"];
+const TIER_IDS = new Set(TIERS);
+const TIER_OPTIONS = [
+  { id: "all", label: "All" },
+  ...TIERS.map((id) => ({ id, label: titleCase(id) })),
+];
+
 function narrowedTo(ownerName: string | null, tier: string | null): string {
   const parts: string[] = [];
   if (ownerName) parts.push(`${ownerName}'s matters`);
@@ -79,17 +109,33 @@ export default function Matters() {
   const requested = params.get("filter") ?? "all";
   const owner = params.get("owner");
   const ownerName = params.get("owner_name");
-  const tier = params.get("tier");
+  const urlTier = params.get("tier");
+  const urlStatus = params.get("status");
   const [filter, setFilter] = React.useState(
     FILTER_IDS.has(requested) ? requested : "all",
   );
   const [recordClass, setRecordClass] = React.useState("all");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const [tierFilter, setTierFilter] = React.useState("all");
+  /*
+    A dashboard figure links here with ?tier= (and ?status= by the same route).
+    The parameters arrive after mount, so adopt them when they land, and only
+    values this page offers: anything else falls back to All rather than
+    silently narrowing the list to nothing.
+  */
+  React.useEffect(() => {
+    if (urlTier && TIER_IDS.has(urlTier)) setTierFilter(urlTier);
+  }, [urlTier]);
+  React.useEffect(() => {
+    if (urlStatus && OPEN_STATUS_IDS.has(urlStatus)) setStatusFilter(urlStatus);
+  }, [urlStatus]);
   const { data, loading, error } = useApi<Matter[]>("/matters", [entity]);
 
   const rows = React.useMemo(() => {
     let all = data ?? [];
     if (owner) all = all.filter((m) => m.responsible_lawyer_id === owner);
-    if (tier) all = all.filter((m) => m.risk_tier === tier);
+    if (tierFilter !== "all") all = all.filter((m) => m.risk_tier === tierFilter);
+    if (statusFilter !== "all") all = all.filter((m) => m.status === statusFilter);
     if (recordClass !== "all")
       all = all.filter((m) => (m.record_class ?? "live") === recordClass);
     const open = all.filter((m) => !CONCLUDED.has(m.status));
@@ -99,7 +145,7 @@ export default function Matters() {
     if (filter === "waiting")
       return open.filter((m) => m.blocker || m.sla?.running === false);
     return open;
-  }, [data, filter, owner, tier, recordClass, me?.id]);
+  }, [data, filter, owner, tierFilter, statusFilter, recordClass, me?.id]);
 
   /*
     Each chip carries how many it would leave. A filter that turns out to be
@@ -108,7 +154,8 @@ export default function Matters() {
   const chips = React.useMemo(() => {
     let scoped = data ?? [];
     if (owner) scoped = scoped.filter((m) => m.responsible_lawyer_id === owner);
-    if (tier) scoped = scoped.filter((m) => m.risk_tier === tier);
+    if (tierFilter !== "all") scoped = scoped.filter((m) => m.risk_tier === tierFilter);
+    if (statusFilter !== "all") scoped = scoped.filter((m) => m.status === statusFilter);
     if (recordClass !== "all")
       scoped = scoped.filter((m) => (m.record_class ?? "live") === recordClass);
     const open = scoped.filter((m) => !CONCLUDED.has(m.status));
@@ -122,7 +169,10 @@ export default function Matters() {
       ...option,
       count: sizes[option.id] ?? 0,
     }));
-  }, [data, owner, tier, recordClass, me?.id]);
+  }, [data, owner, tierFilter, statusFilter, recordClass, me?.id]);
+
+  const arrivedTier =
+    urlTier && TIER_IDS.has(urlTier) && tierFilter === urlTier ? urlTier : null;
 
   const paged = usePaged(rows);
 
@@ -133,8 +183,8 @@ export default function Matters() {
         subtitle="Track legal work, its owner, status and next action."
       />
 
-      {owner || tier ? (
-        <Notice tone="info" title={narrowedTo(ownerName, tier)}>
+      {owner || arrivedTier ? (
+        <Notice tone="info" title={narrowedTo(ownerName, arrivedTier)}>
           You arrived from the delivery dashboard.{" "}
           <Link href="/workspace/matters">Show everything</Link>.
         </Notice>
@@ -147,15 +197,29 @@ export default function Matters() {
           onChange={setFilter}
           label="Narrow the matters"
         />
-        <FilterSelect
-          label="Record type"
-          value={recordClass}
-          onChange={setRecordClass}
-          options={[
-            { id: "all", label: "All" },
-            ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelect
+            label="Status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={STATUS_OPTIONS}
+          />
+          <FilterSelect
+            label="Tier"
+            value={tierFilter}
+            onChange={setTierFilter}
+            options={TIER_OPTIONS}
+          />
+          <FilterSelect
+            label="Record type"
+            value={recordClass}
+            onChange={setRecordClass}
+            options={[
+              { id: "all", label: "All" },
+              ...RECORD_CLASS_OPTIONS.map(([id, label]) => ({ id, label })),
+            ]}
+          />
+        </div>
       </FilterBar>
 
       <Card>
