@@ -60,25 +60,10 @@ services:
       - "127.0.0.1:${DSNLAI_WEB_PORT:-3000}:3000"
 
   # Mailpit is a mailbox that goes nowhere, which is the right answer in
-  # development and the wrong one here: signature links are emailed to people
-  # outside the organisation. Production points OpenSign at a real relay
-  # through OPENSIGN_SMTP_HOST, so this never starts and OpenSign no longer
-  # waits on it.
+  # development and the wrong one here, where mail goes to real people through
+  # a real relay. So this never starts.
   mail:
     profiles: ["never"]
-
-  # The API calls OpenSign by service name, so it needs no published port.
-  # When signing is switched on, signers reach it through nginx and TLS, not
-  # through 8080 or 3200 directly.
-  opensign:
-    depends_on: !override
-      opensign-mongo: {condition: service_healthy}
-    ports: !override
-      - "127.0.0.1:${DSNLAI_OPENSIGN_PORT:-8080}:8080"
-
-  opensign-client:
-    ports: !override
-      - "127.0.0.1:${DSNLAI_OPENSIGN_CLIENT_PORT:-3200}:3000"
 
   # n8n holds the mailbox credential and can call the platform API, so it is
   # not published to the internet. Bound to the loopback, it is reached by an

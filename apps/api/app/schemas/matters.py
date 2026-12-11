@@ -480,11 +480,6 @@ class SignatureOut(ApiModel):
     signers: list[dict]
     status: str
     completed_at: datetime | None
-    #: Where the fields are placed on the page, for a provider that offers a
-    #: placement screen. Legal drags a signature box onto the document there
-    #: and sends from there; the platform decides what may be sent and to
-    #: whom, and does not try to reimplement dragging a box onto a PDF.
-    placement_url: str | None = None
 
 
 class PartyDetailsConfirm(BaseModel):

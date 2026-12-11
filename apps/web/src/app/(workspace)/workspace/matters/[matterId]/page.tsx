@@ -11,7 +11,6 @@ import { MatterExport } from "@/components/app/matter-export";
 import { MatterHistory } from "@/components/app/matter-history";
 import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Rename } from "@/components/app/rename";
-import { PlaceFields } from "@/components/app/place-fields";
 import { RequestPanel } from "@/components/app/request-panel";
 import { TermsPanel } from "@/components/app/terms-panel";
 import { ADMIN_NOT_LEGAL, useRoles } from "@/components/app/session";
@@ -109,8 +108,6 @@ function lifecycle(
   const approved = openChain.length > 0 && openChain.every((a) => a.decision === "approved");
   const signed = at.signatures.some((r) => r.status === "completed");
   const sent = at.signatures.some((r) => r.status === "sent");
-  // A request that is out but has nowhere to sign is not really out yet.
-  const placing = at.signatures.find((r) => r.placement_url)?.placement_url;
   const waitingOn = openChain.find((a) => a.actionable);
 
   /*
@@ -178,18 +175,12 @@ function lifecycle(
       done: signed,
       detail: signed
         ? "Executed by every party."
-        : placing
-          ? "Requested. Nothing yet says where on the page each party signs."
-          : sent
-            ? "Out for signature. Execution is recorded when the service reports it back."
-            : approved
-              ? "Both approvals are in, so this document can be sent."
-              : "Only an approved document can be sent, so approval comes first.",
-      action: !canAct ? undefined : placing ? (
-        <Button variant="primary" onClick={() => act("open-signature")}>
-          Place the signature fields
-        </Button>
-      ) : (
+        : sent
+          ? "Out for signature. Execution is recorded when the service reports it back."
+          : approved
+            ? "Both approvals are in, so this document can be sent."
+            : "Only an approved document can be sent, so approval comes first.",
+      action: !canAct ? undefined : (
         <>
           <Button variant="primary" disabled={!approved} onClick={() => act("signature")}>
             {sent ? "Send another request" : "Request a signature"}
@@ -352,7 +343,6 @@ type SignatureRow = {
   signers: { name?: string; email?: string; party?: string }[];
   status: string;
   completed_at: string | null;
-  placement_url: string | null;
 };
 
 type DecisionRow = {
@@ -469,7 +459,6 @@ function SignaturePanel({
   });
 
   const rows = requests.data ?? [];
-  const waiting = rows.find((row) => row.placement_url);
   const executedCopy = documents.find((document) => document.signed_copy_held);
 
   const openSigned = useAction(async () => {
@@ -483,39 +472,6 @@ function SignaturePanel({
         title="Signature requests"
         subtitle="Each is tied to the document that was approved. Cancelling one voids the counterparty link immediately."
       />
-      {/*
-        Where the fields go on the page.
-
-        Placing a signature box on a PDF is dragging a box onto a PDF, and the
-        signing service already does it: pdf.js on one side, the same code that
-        later stamps the signature on the other, so the coordinates are correct
-        by construction. Reimplementing it here would mean reverse-engineering
-        a coordinate system defined by somebody else's client, and getting the
-        page origin subtly wrong puts a signature in the margin of an executed
-        agreement, which is not a fault anybody finds before it matters.
-
-        So the platform decides what may be sent, to whom, and against which
-        approved hash. The placement screen decides where on the page. The
-        handoff is a link rather than an embedded frame, because their screen
-        wearing our chrome would be neither.
-      */}
-      {waiting ? (
-        <CardBody className="border-b">
-          <Notice tone="warn" title="The fields have not been placed yet">
-            Signers were told to expect this, but nothing says where on the page they sign.
-            Open the placement screen, drag a signature box onto each party&apos;s line, and send
-            from there.
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <PlaceFields
-                requestId={waiting.id}
-                fallbackUrl={waiting.placement_url!}
-                onClosed={() => requests.reload()}
-              />
-            </div>
-          </Notice>
-        </CardBody>
-      ) : null}
-
       {executedCopy ? (
         <CardBody className="border-b">
           <Notice tone="good" title="The signed agreement is held here">
@@ -867,9 +823,6 @@ export default function MatterDetail() {
   React.useEffect(() => {
     if (act === "open-approvals") {
       setTab("approvals");
-      setAct("");
-    } else if (act === "open-signature") {
-      setTab("signature");
       setAct("");
     }
   }, [act]);

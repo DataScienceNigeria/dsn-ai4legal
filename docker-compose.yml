@@ -48,10 +48,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       DSNLAI_STORAGE_BACKEND: ${DSNLAI_STORAGE_BACKEND:-local}
       DSNLAI_STORAGE_PATH: /var/lib/dsn-lai/storage
-      # By service name from inside the network. The .env value is the
-      # published port, which is what the host process needs and what a
-      # container would fail to resolve.
-      OPENSIGN_BASE_URL: http://opensign:8080/app
       # Verifies what n8n signs. The same variable n8n reads, never the
       # session key.
       DSNLAI_WEBHOOK_SECRET: ${DSNLAI_WEBHOOK_SECRET:-development-webhook-secret-do-not-use-in-production}
@@ -65,7 +61,6 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
-      opensign: {condition: service_started}
     command: >
       sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000"
@@ -82,7 +77,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       DSNLAI_STORAGE_BACKEND: ${DSNLAI_STORAGE_BACKEND:-local}
       DSNLAI_STORAGE_PATH: /var/lib/dsn-lai/storage
-      OPENSIGN_BASE_URL: http://opensign:8080/app
       DSNLAI_WEBHOOK_SECRET: ${DSNLAI_WEBHOOK_SECRET:-development-webhook-secret-do-not-use-in-production}
     volumes:
       - document_store:/var/lib/dsn-lai/storage
@@ -112,70 +106,10 @@ services:
     depends_on:
       api: {condition: service_healthy}
 
-  opensign-mongo:
-    restart: unless-stopped
-    # OpenSign is Parse Server on Mongo. The platform's own records stay in
-    # Postgres; this holds the signature service's state and nothing else.
-    image: mongo:7.0.48
-    command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
-    volumes:
-      - opensign_mongo:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
-
-  opensign:
-    restart: unless-stopped
-    # Signature, self-hosted and unrestricted.
-    #
-    # DocuSeal was here first and could not do the job in its free edition:
-    # every route that accepts a document, from PDF, DOCX or HTML, answers 404
-    # with a link to its pricing page, and its Alpine image ships no converter.
-    # OpenSign is AGPL-3.0 with no feature gate in the self-hosted build, and
-    # carries LibreOffice, so the .docx the platform renders becomes the PDF
-    # the counterparty signs. That matters more than convenience: the PDF
-    # derives from the same blocks the content hash was computed over, so what
-    # is signed is what was approved.
-    image: opensign/opensignserver@sha256:c4c5d3a0935dd9dd2753e17e944217dbb4f40e48698281daf1cbace28b4381d5
-    environment:
-      NODE_ENV: production
-      APP_ID: ${OPENSIGN_APP_ID:-opensign}
-      appName: open_sign_server
-      MASTER_KEY: ${OPENSIGN_MASTER_KEY:-change-me-in-every-environment}
-      MONGODB_URI: mongodb://opensign-mongo:27017/opensign
-      PARSE_MOUNT: /app
-      # Where OpenSign believes it lives. A signer opens the link in a browser
-      # on the host, so it is the published address rather than the service
-      # name, even though the platform calls it by service name.
-      SERVER_URL: http://localhost:${DSNLAI_OPENSIGN_PORT:-8080}/app
-      PUBLIC_URL: http://localhost:${DSNLAI_OPENSIGN_CLIENT_PORT:-3200}
-      # The certificate embedded into a signed PDF. Unset, the Finish button
-      # throws Buffer.from(undefined) after somebody has already drawn their
-      # signature, which reads as the signature failing rather than as the
-      # deployment missing a certificate.
-      PFX_BASE64: ${OPENSIGN_PFX_BASE64:-}
-      PASS_PHRASE: ${OPENSIGN_PFX_PASSPHRASE:-}
-      SMTP_ENABLE: ${OPENSIGN_SMTP_ENABLE:-true}
-      SMTP_HOST: ${OPENSIGN_SMTP_HOST:-mail}
-      SMTP_PORT: ${OPENSIGN_SMTP_PORT:-1025}
-      SMTP_USER_EMAIL: ${OPENSIGN_SMTP_USER:-signatures@dsn.example}
-      SMTP_USERNAME: ${OPENSIGN_SMTP_USERNAME:-}
-      SMTP_PASS: ${OPENSIGN_SMTP_PASS:-anything}
-    ports:
-      - "${DSNLAI_OPENSIGN_PORT:-8080}:8080"
-    volumes:
-      - opensign_files:/usr/src/app/files
-    depends_on:
-      opensign-mongo: {condition: service_healthy}
-      mail: {condition: service_healthy}
-
   mail:
-    # A mailbox that goes nowhere. The signing service emails each signer a
-    # link, and in development those addresses are made up, so a real sender
-    # would either bounce or, worse, reach somebody. Everything lands here and
-    # is read in a browser instead.
+    # A mailbox that goes nowhere. Point SMTP_HOST at it in development and
+    # mail to made-up addresses lands here, read in a browser, instead of
+    # bouncing or reaching somebody.
     image: axllent/mailpit:v1.34.0
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
@@ -187,21 +121,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-
-  opensign-client:
-    restart: unless-stopped
-    # The signing surface a counterparty opens. The platform never renders it;
-    # it hands over a link.
-    image: opensign/opensign@sha256:ff2e639820d7fe12f4099103399f4c3220d6873dedba14aed9a899fcd38781f5
-    environment:
-      REACT_APP_SERVERURL: http://localhost:${DSNLAI_OPENSIGN_PORT:-8080}/app
-      REACT_APP_APPID: ${OPENSIGN_APP_ID:-opensign}
-      PUBLIC_URL: http://localhost:${DSNLAI_OPENSIGN_CLIENT_PORT:-3200}
-      GENERATE_SOURCEMAP: "false"
-    ports:
-      - "${DSNLAI_OPENSIGN_CLIENT_PORT:-3200}:3000"
-    depends_on:
-      - opensign
 
   n8n:
     restart: unless-stopped
@@ -260,6 +179,4 @@ volumes:
   db_data:
   redis_data:
   document_store:
-  opensign_mongo:
-  opensign_files:
   n8n_data:

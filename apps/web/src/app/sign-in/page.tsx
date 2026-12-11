@@ -271,14 +271,14 @@ export default function SignIn() {
   return (
     <div className="min-h-screen md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] xl:grid-cols-2">
       <SignInHero />
-      <main className="flex items-center justify-center px-5 py-8 sm:px-8 md:py-12">
+      <main className="sign-in-canvas flex items-center justify-center px-5 py-8 sm:px-8 md:py-12">
         <div
           className={cn(
             "flex w-full flex-col gap-5 motion-safe:animate-rise-in",
             DEMONSTRATION && step === "credentials" ? "max-w-md xl:max-w-[46rem] xl:flex-row xl:items-center" : "max-w-md",
           )}
         >
-          <Card className="w-full max-w-md shadow-sm">
+          <Card className="w-full max-w-md shadow-md">
             <CardBody className="p-6 sm:p-8">
               <div className="mb-6">
                 <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
@@ -457,7 +457,7 @@ export default function SignIn() {
           {DEMONSTRATION && step === "credentials" ? (
             <section
               aria-labelledby="demo-accounts-title"
-              className="w-full max-w-md rounded-xl border border-dashed bg-card/60 p-4 xl:w-72 xl:shrink-0"
+              className="w-full max-w-md rounded-xl border border-dashed bg-card/80 p-4 backdrop-blur-sm xl:w-72 xl:shrink-0"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2 id="demo-accounts-title" className="text-sm font-semibold">

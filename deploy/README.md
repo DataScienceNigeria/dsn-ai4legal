@@ -142,8 +142,7 @@ with a 413 the interface never sees and cannot explain.
 
 **Only 80 and 443 should be open.** The API, the interface, the database and
 Redis are reached through nginx or not at all. The production overlay binds
-every published port (database, Redis, API, interface, OpenSign and its client,
-n8n) to `127.0.0.1`, because Docker writes its own iptables rules and a port
+every published port (database, Redis, API, interface, n8n) to `127.0.0.1`, because Docker writes its own iptables rules and a port
 published on all interfaces is reachable whatever `ufw` says. Check the Azure
 NSG as well: it should allow 22, 80 and 443 inbound and nothing else.
 
@@ -269,16 +268,14 @@ leaves the documents to the container's own versioning and immutability.
 audit chain. A backup nobody has restored is a hope. Put the backup on a timer
 and run the drill quarterly, which is itself a compliance item in the platform.
 
-**Two things are configured to do nothing until you point them somewhere:**
+**Two things are deliberately limited:**
 
 - `DSNLAI_NOTIFY_TRANSPORT=log` writes notifications to the log and reports
   them as written to the log rather than as sent. Obligation reminders will not
   reach anybody until this is `smtp`.
-- **Signature is off** until `OPENSIGN_EMAIL` and `OPENSIGN_PASSWORD` are set.
-  Until then the platform issues a reference internally and says nothing left
-  it. Turning it on needs a mail relay, public `SERVER_URL` and `PUBLIC_URL` in
-  `docker-compose.yml` instead of localhost, and `OPENSIGN_PFX_BASE64`. Wet-ink
-  execution is recorded either way.
+- **Signature is internal only.** No external signing service is connected,
+  so the platform issues a reference internally and says nothing left it.
+  Wet-ink execution is recorded either way.
 
 **The legal mailbox** is connected separately, once the deployment is up:
 `integrations/n8n/OUTLOOK.md` covers the Entra registration, the n8n

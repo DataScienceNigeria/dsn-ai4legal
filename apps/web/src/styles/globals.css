@@ -357,6 +357,58 @@
   .table-scroll--no-sticky .row-sticky-last > :last-child::before {
     content: none;
   }
+
+  /* Sign-in backdrop layers: soft brand glows, then a dot grid fading at the edges. */
+  .sign-in-canvas {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: hsl(var(--background));
+  }
+
+  .sign-in-canvas::before,
+  .sign-in-canvas::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  .sign-in-canvas::before {
+    background:
+      radial-gradient(ellipse 55% 45% at 0% 0%, rgb(4 135 240 / 0.1), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 100% 100%, rgb(135 213 246 / 0.12), transparent 70%);
+  }
+
+  .sign-in-canvas::after {
+    background-image: radial-gradient(hsl(var(--foreground) / 0.07) 1px, transparent 1px);
+    background-size: 22px 22px;
+    mask-image: radial-gradient(ellipse 70% 60% at 50% 45%, #000 30%, transparent 75%);
+    -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 45%, #000 30%, transparent 75%);
+  }
+
+  .dark .sign-in-canvas::before {
+    background:
+      radial-gradient(ellipse 55% 45% at 0% 0%, rgb(4 135 240 / 0.14), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 100% 100%, rgb(1 77 189 / 0.18), transparent 70%);
+  }
+
+  .dark .sign-in-canvas::after {
+    background-image: radial-gradient(hsl(var(--foreground) / 0.08) 1px, transparent 1px);
+  }
+
+  [data-entity="EAI"] .sign-in-canvas::before {
+    background:
+      radial-gradient(ellipse 55% 45% at 0% 0%, hsl(var(--ring) / 0.1), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 100% 100%, hsl(var(--ring) / 0.12), transparent 70%);
+  }
+
+  .dark[data-entity="EAI"] .sign-in-canvas::before {
+    background:
+      radial-gradient(ellipse 55% 45% at 0% 0%, hsl(var(--ring) / 0.14), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 100% 100%, hsl(var(--ring) / 0.18), transparent 70%);
+  }
 }
 
 @layer components {

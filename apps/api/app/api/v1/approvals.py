@@ -440,77 +440,19 @@ def list_approvals(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list
     return _decorate(approvals, db)
 
 
-def _placement_url(request: SignatureRequest) -> str | None:
-    """Where a person places the fields on the page for this request.
-
-    Only while it is out. Once it is completed, declined or cancelled there is
-    nothing left to place, and a live link to a finished document invites
-    somebody to change one.
-    """
-    if request.provider != "opensign" or request.status != "sent":
-        return None
-    if not request.external_reference:
-        return None
-    document = request.external_reference.removeprefix("OS-")
-    return f"{settings.opensign_client_url.rstrip('/')}/placeHolderSign/{document}"
-
-
-def _signature_out(request: SignatureRequest) -> SignatureOut:
-    model = SignatureOut.model_validate(request)
-    model.placement_url = _placement_url(request)
-    return model
-
-
 @router.get("/matters/{matter_id}/signature-requests", response_model=list[SignatureOut])
 def list_signature_requests(
     matter_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> list[SignatureOut]:
     """Open and closed signature requests on a matter, newest first."""
     return [
-        _signature_out(request)
+        SignatureOut.model_validate(request)
         for request in db.execute(
             select(SignatureRequest)
             .where(SignatureRequest.matter_id == matter_id)
             .order_by(SignatureRequest.created_at.desc())
         ).scalars()
     ]
-
-
-@router.post("/signature/requests/{request_id}/placement-session")
-def placement_session(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
-    """A session for the placement screen, so nobody signs in twice.
-
-    Held to the same roles that may issue a request in the first place, and
-    only while the request is still out. The session it hands back is the
-    platform's own account on the signing service, which is what every
-    document there already belongs to, so this grants nothing that issuing the
-    request did not.
-    """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
-
-    record = db.get(SignatureRequest, request_id)
-    if record is None:
-        raise NotFound("That signature request was not found.")
-    if record.status != "sent":
-        raise Conflict(f"That request is {record.status}. There is nothing left to place on it.")
-
-    opened = signature_service.selected().placement_session()
-    if opened is None:
-        raise Conflict("The signing service would not open a session.")
-
-    audit.record(
-        db,
-        action="placement_session_opened",
-        object_type="signature_request",
-        object_id=str(record.id),
-        actor_id=principal.user_id,
-        actor_label=principal.name,
-        after_state={"reference": record.external_reference},
-    )
-    return {
-        **opened,
-        "document": (record.external_reference or "").removeprefix("OS-"),
-    }
 
 
 @router.post("/approvals/{approval_id}/decision")
@@ -714,7 +656,7 @@ def request_signature(
         },
     )
     db.flush()
-    return _signature_out(request)
+    return SignatureOut.model_validate(request)
 
 
 @router.post("/signature/requests/{request_id}/cancel")
@@ -726,10 +668,14 @@ def cancel_signature(request_id: uuid.UUID, reason: str, db: Db, principal: Curr
     if request.status == "completed":
         raise Conflict("That signature request is already complete.")
 
-    provider = signature_service.PROVIDERS.get(
-        request.provider, signature_service.PROVIDERS["internal"]
-    )
-    withdrawn = provider.cancel(request.external_reference or "", reason)
+    provider = signature_service.PROVIDERS.get(request.provider)
+    if provider is None:
+        withdrawn = (
+            f"It was sent through {request.provider}, which is no longer connected, "
+            "so it may still be live there and need withdrawing by hand."
+        )
+    else:
+        withdrawn = provider.cancel(request.external_reference or "", reason)
 
     request.status = "cancelled"
     request.cancelled_reason = reason
@@ -754,31 +700,14 @@ async def signature_webhook(
 ) -> Ack:
     """Webhooks are signed and replay-protected (PRD section 12.1).
 
-    DocuSeal signs with its own secret and its own header, so both shapes are
-    accepted, each against its own key. An unsigned callback is refused
-    whichever provider it claims to be from.
+    An unsigned callback, or one whose signature does not verify against the
+    platform's key, is refused whichever provider it claims to be from.
     """
     body = await http_request.body()
-    # OpenSign signs its callbacks with whatever secret its webhook is
-    # configured with, sent in this header. Both shapes are accepted, each
-    # against its own key, and an unsigned callback is refused whichever
-    # provider it claims to be from.
-    opensign_signature = http_request.headers.get(
-        "x-opensign-signature"
-    ) or http_request.headers.get("x-webhook-signature", "")
-
-    if x_signature and verify_webhook(body, x_signature):
-        payload = json.loads(body)
-        reference = payload.get("external_reference")
-    elif (
-        opensign_signature
-        and settings.opensign_webhook_secret
-        and verify_webhook(body, opensign_signature, settings.opensign_webhook_secret)
-    ):
-        payload = _from_opensign(json.loads(body))
-        reference = payload.get("external_reference")
-    else:
+    if not (x_signature and verify_webhook(body, x_signature)):
         raise Forbidden("The webhook signature did not verify.")
+    payload = json.loads(body)
+    reference = payload.get("external_reference")
     request = db.execute(
         select(SignatureRequest).where(SignatureRequest.external_reference == reference)
     ).scalar_one_or_none()
@@ -883,28 +812,6 @@ def _render_for_signature(document: Document) -> bytes | None:
         raise Refused(
             "The external copy could not be prepared for signature.", [str(exc)]
         ) from exc
-
-
-def _from_opensign(payload: dict) -> dict:
-    """Translate an OpenSign callback into the shape this endpoint already reads.
-
-    OpenSign posts the document object it changed. The reference is its Parse
-    object id, prefixed the same way the adapter prefixes it when the request
-    is issued, so the two ends agree without either knowing the other's shape.
-    """
-    body = payload.get("body") or payload.get("data") or payload
-    reference = body.get("objectId") or payload.get("objectId")
-    return {
-        "external_reference": f"OS-{reference}",
-        "certificate": {
-            "provider": "opensign",
-            "event": payload.get("event") or payload.get("event_type"),
-            "audit_trail": body.get("AuditTrail") or [],
-            "signed_url": body.get("SignedUrl"),
-            "completed_at": body.get("completedAt") or body.get("updatedAt"),
-            "signers": body.get("Signers") or [],
-        },
-    }
 
 
 def _fetch_signed(certificate: dict) -> tuple[bytes | None, bytes | None]:
