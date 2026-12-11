@@ -6,10 +6,10 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select
 
+from app.core.security import Principal
 from app.db.models.contract import Contract
 from app.db.models.document import Document
 from app.db.models.matter import Matter
-from app.core.security import Principal
 from app.db.models.organisation import User
 from app.db.session import owner_session
 from app.services.execution import create_executed_record
@@ -81,7 +81,8 @@ def test_execution_creates_a_verification_required_record():
 
         assert _verification_out(db, contract, caller(recorder.id, ["counsel"])).can_verify
         admin = _verification_out(db, contract, caller(uuid.uuid4(), ["admin"]))
-        assert not admin.can_verify and "counsel or the Head of Legal" in admin.cannot_verify_reason
+        assert not admin.can_verify
+        assert "Legal Associate or the Head of Legal" in admin.cannot_verify_reason
         db.rollback()
 
 

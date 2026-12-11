@@ -15,7 +15,8 @@ from sqlalchemy import func, select, text
 
 from app.api.v1 import document_review as review_routes
 from app.api.v1.counterparties import registered_address
-from app.core import access, audit, portal
+from app.core import access, assignment, audit, portal
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import (
     Conflict,
@@ -189,6 +190,7 @@ def _store_counterparty_paper(
     content_type: str,
     data: bytes,
     source: str,
+    source_link: str | None = None,
 ) -> Document:
     """Turn their file into a document the review can walk.
 
@@ -284,12 +286,34 @@ def _store_counterparty_paper(
             "hash": digest,
             "clauses": len(blocks),
             "source": source,
+            "source_link": source_link,
         },
     )
     return document
 
 
-@router.post("/matters/{matter_id}/paper", status_code=201)
+def _admit_paper(principal, matter: Matter, filename: str, content_type: str, data: bytes) -> None:
+    storage.validate_upload(filename, content_type, data)
+    clean, scan_detail = storage.scan_upload(data)
+    if not clean:
+        # On its own connection: the refusal below rolls this transaction
+        # back, and a quarantined upload that leaves no trace is the one
+        # upload anybody would want a record of.
+        audit.record_refusal(
+            action="upload_quarantined",
+            object_type="matter",
+            object_id=matter.number,
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=matter.entity,
+            detail=scan_detail,
+        )
+        raise ValidationFailed(
+            "This file was refused and has been quarantined.", {"file": scan_detail}
+        )
+
+
+@router.post("/matters/{matter_id}/paper", status_code=201, dependencies=[Assigned])
 def add_counterparty_paper(
     matter_id: uuid.UUID,
     db: Db,
@@ -310,25 +334,7 @@ def add_counterparty_paper(
 
     data = file.file.read()
     content_type = file.content_type or DOCX_MEDIA_TYPE
-    storage.validate_upload(file.filename or "", content_type, data)
-
-    clean, scan_detail = storage.scan_upload(data)
-    if not clean:
-        # On its own connection: the refusal below rolls this transaction
-        # back, and a quarantined upload that leaves no trace is the one
-        # upload anybody would want a record of.
-        audit.record_refusal(
-            action="upload_quarantined",
-            object_type="matter",
-            object_id=matter.number,
-            actor_id=principal.user_id,
-            actor_label=principal.name,
-            entity=matter.entity,
-            detail=scan_detail,
-        )
-        raise ValidationFailed(
-            "This file was refused and has been quarantined.", {"file": scan_detail}
-        )
+    _admit_paper(principal, matter, file.filename or "", content_type, data)
 
     document = _store_counterparty_paper(
         db,
@@ -342,7 +348,48 @@ def add_counterparty_paper(
     return _to_out(document)
 
 
-@router.post("/matters/{matter_id}/paper/from-attachment/{attachment_id}", status_code=201)
+@router.post("/matters/{matter_id}/paper/from-drive", status_code=201, dependencies=[Assigned])
+def add_counterparty_paper_from_drive(
+    matter_id: uuid.UUID, payload: DriveLinkIn, db: Db, principal: CurrentUser
+) -> DocumentOut:
+    """Fetch their draft from a Google Docs or Drive link and add it as counterparty paper.
+
+    The file must be in a Shared Drive the platform's service account belongs
+    to. It is read once, as it stands now, and goes through the same checks and
+    malware scan as an upload. A Google Doc is exported as Word.
+    """
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+
+    matter = db.get(Matter, matter_id)
+    if matter is None or not principal.in_entity(matter.entity):
+        raise NotFound("That matter was not found.")
+    access.ensure_matter(db, principal, matter, "That matter was not found.")
+
+    file_id = drive.file_id_from_link(payload.url)
+    fetched = drive.fetch(file_id, session=db, entity=matter.entity)
+    name = (fetched.meta.name or "counterparty-paper").strip()
+    if not name.lower().endswith(".docx"):
+        name = f"{name}.docx"
+    _admit_paper(principal, matter, name, DOCX_MEDIA_TYPE, fetched.data)
+
+    document = _store_counterparty_paper(
+        db,
+        principal,
+        matter,
+        filename=name,
+        content_type=DOCX_MEDIA_TYPE,
+        data=fetched.data,
+        source="google_drive",
+        source_link=payload.url.strip(),
+    )
+    return _to_out(document)
+
+
+@router.post(
+    "/matters/{matter_id}/paper/from-attachment/{attachment_id}",
+    status_code=201,
+    dependencies=[Assigned],
+)
 def adopt_attachment_as_paper(
     matter_id: uuid.UUID, attachment_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> DocumentOut:
@@ -411,7 +458,7 @@ def template_values(
     The generate form asks only for what is left, and shows where every other
     value comes from so Legal can overwrite one that is wrong.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound("That matter was not found.")
@@ -457,6 +504,7 @@ def generate_document(payload: GenerateRequest, db: Db, principal: CurrentUser) 
     if matter is None or not principal.in_entity(matter.entity):
         raise NotFound("That matter was not found.")
     access.ensure_matter(db, principal, matter, "That matter was not found.")
+    assignment.ensure_assigned(db, principal, matter.id)
     if counterparty_route.draft_needed(db, matter):
         raise Refused(
             "Counterparty draft needed.",
@@ -768,7 +816,7 @@ def get_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Docu
     return _with_drive_state(db, document)
 
 
-@router.post("/documents/{document_id}/party-details-confirm")
+@router.post("/documents/{document_id}/party-details-confirm", dependencies=[Assigned])
 def confirm_party_details(
     document_id: uuid.UUID, payload: PartyDetailsConfirm, db: Db, principal: CurrentUser
 ) -> DocumentOut:
@@ -858,14 +906,7 @@ def get_hash(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     }
 
 
-@router.get("/documents/{document_id}/download")
-def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response:
-    document = db.get(Document, document_id)
-    if document is None:
-        raise NotFound(DOCUMENT_NOT_FOUND)
-    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
-    portal.ensure_waiting_document(db, principal, document.id, DOCUMENT_NOT_FOUND)
-
+def _document_bytes(document: Document) -> bytes:
     # Their file, where we hold it.
     #
     # Rebuilding a counterparty draft from the blocks we split it into returns
@@ -893,7 +934,7 @@ def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response
                     number=b["number"],
                     heading=b["heading"],
                     text=b["text"],
-                    provenance=b["provenance"],
+                    provenance=b.get("provenance", "template_text"),
                     source_reference=b.get("source_reference"),
                 )
                 for b in document.blocks
@@ -905,6 +946,18 @@ def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response
             clause_references=document.clause_versions,
         )
         data = render_docx(result, document.name)
+    return data
+
+
+@router.get("/documents/{document_id}/download")
+def download(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response:
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    portal.ensure_waiting_document(db, principal, document.id, DOCUMENT_NOT_FOUND)
+
+    data = _document_bytes(document)
 
     audit.record(
         db,
@@ -944,7 +997,7 @@ def list_documents(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list
     return [_to_out(d) for d in documents]
 
 
-@router.put("/documents/{document_id}/source")
+@router.put("/documents/{document_id}/source", dependencies=[Assigned])
 def save_document_source(document_id: uuid.UUID, principal: CurrentUser) -> None:
     """Refused. Edits are made in Google Drive and brought in with a pull."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
@@ -989,7 +1042,7 @@ def drive_closed_reason(db, document: Document) -> str | None:
 
 
 def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     document = db.get(Document, document_id)
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
@@ -1003,6 +1056,7 @@ def _editable_agreement(db, document_id: uuid.UUID, principal) -> Document:
         )
     if document.matter_id is None:
         raise Conflict("Only a draft on a matter is reviewed in Google Drive.")
+    document_review.refuse_unaccepted_ai_draft(document, "use Google Drive")
     return document
 
 
@@ -1050,7 +1104,11 @@ def _drive_state(document: Document, meta: drive.DriveMeta, trigger: str) -> dic
     }
 
 
-@router.put("/documents/{document_id}/drive-link", response_model=DocumentOut)
+@router.put(
+    "/documents/{document_id}/drive-link",
+    response_model=DocumentOut,
+    dependencies=[Assigned],
+)
 def save_drive_link(
     document_id: uuid.UUID, payload: DriveLinkIn, db: Db, principal: CurrentUser
 ) -> DocumentOut:
@@ -1239,11 +1297,73 @@ def _with_drive_state(db, document: Document) -> DocumentOut:
     return model
 
 
-@router.post("/documents/{document_id}/drive-pull", response_model=DocumentOut)
+@router.post(
+    "/documents/{document_id}/drive-pull",
+    response_model=DocumentOut,
+    dependencies=[Assigned],
+)
 def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
     """Fetch the Drive file as it stands now and save it as the next version."""
     document = _editable_agreement(db, document_id, principal)
     return _with_drive_state(db, pull_latest(db, document, principal, "pull"))
+
+
+@router.post(
+    "/documents/{document_id}/drive-push",
+    response_model=DocumentOut,
+    dependencies=[Assigned],
+)
+def push_to_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
+    """Upload this draft to the matter's folder in the legal Shared Drive as a Google Doc."""
+    document = _editable_agreement(db, document_id, principal)
+    matter = db.get(Matter, document.matter_id)
+    if matter is None:
+        raise NotFound("That matter was not found.")
+    # One push at a time per matter, so two clicks never make two folders or
+    # two copies of the same version.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"drive-push:{matter.id}"},
+    )
+    db.refresh(document)
+    if document.drive_file_id:
+        raise Conflict("This version is already in Google Drive. Open it from the link.")
+
+    with _drive_failure_reference(document, "upload"):
+        folder = drive.matter_folder(matter.number)
+        uploaded = drive.upload_google_doc(
+            folder,
+            f"{document.name} (version {document.version})",
+            _document_bytes(document),
+            session=db,
+            entity=document.entity,
+        )
+
+    document.drive_url = uploaded.url
+    document.drive_file_id = uploaded.file_id
+    document.drive_version = uploaded.meta.version or None
+    document.drive_modified_at = _drive_modified_at(uploaded.meta)
+    document.drive_modified_by_name = uploaded.meta.modified_by_name or None
+    document.drive_modified_by_email = uploaded.meta.modified_by_email or None
+    audit.record(
+        db,
+        action="document_pushed_to_drive",
+        object_type="document",
+        object_id=str(document.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=document.entity,
+        matter_id=matter.id,
+        principal=principal,
+        after_state={
+            "version": document.version,
+            "hash": document.content_hash,
+            "folder": matter.number,
+            **_drive_state(document, uploaded.meta, "push"),
+        },
+    )
+    db.flush()
+    return _with_drive_state(db, document)
 
 
 def _revision_number(value: str | None) -> int | None:
@@ -1253,7 +1373,7 @@ def _revision_number(value: str | None) -> int | None:
 @router.get("/documents/{document_id}/drive-status", response_model=DriveStatusOut)
 def drive_status(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DriveStatusOut:
     """The Drive file's revision and last change, read without downloading it."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     document = db.get(Document, document_id)
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
@@ -1300,7 +1420,7 @@ def export_findings(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> Res
     format all of those tools already read, and to re-read the returned file to
     find out what was settled.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     matter = db.get(Matter, matter_id)
     if matter is None:
@@ -1451,7 +1571,7 @@ def list_rounds(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list[Ro
     return summaries
 
 
-@router.post("/findings/{finding_id}/decision", response_model=FindingOut)
+@router.post("/findings/{finding_id}/decision", response_model=FindingOut, dependencies=[Assigned])
 def decide_finding(
     finding_id: uuid.UUID, payload: FindingDecision, db: Db, principal: CurrentUser
 ) -> ReviewFinding:
@@ -1554,7 +1674,11 @@ def decide_finding(
     return finding
 
 
-@router.post("/documents/{document_id}/recheck", response_model=DocumentOut)
+@router.post(
+    "/documents/{document_id}/recheck",
+    response_model=DocumentOut,
+    dependencies=[Assigned],
+)
 def recheck_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
     """Run the mechanical checks again over a document already assembled.
 
@@ -1620,7 +1744,7 @@ def recheck_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
     return _to_out(document)
 
 
-@router.post("/matters/{matter_id}/auto-issue", status_code=201)
+@router.post("/matters/{matter_id}/auto-issue", status_code=201, dependencies=[Assigned])
 def auto_issue(
     matter_id: uuid.UUID,
     payload: AutoIssueRequest,
@@ -1754,7 +1878,7 @@ def quality_sample(
     db: Db, principal: CurrentUser, entity: WorkingEntity, period: str | None = None
 ) -> list[dict]:
     """What tier 1 automation issued, and whether anyone has looked at it yet."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN, Role.AUDITOR)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.AUDITOR)
 
     stmt = select(QualitySample).where(QualitySample.entity == entity)
     if period:

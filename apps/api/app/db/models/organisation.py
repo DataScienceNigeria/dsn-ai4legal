@@ -94,6 +94,12 @@ class User(UUIDPrimaryKey, Timestamped, Base):
     last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notification_channel: Mapped[str] = mapped_column(String(32), default="email")
     delegate_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delegate_reason: Mapped[str | None] = mapped_column(String(500))
+    delegate_granted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    # Every session token issued before this moment is refused.
+    sessions_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Multi-factor authentication. The secret is held here because the
     # platform is the verifier in local mode; in OIDC mode the provider owns

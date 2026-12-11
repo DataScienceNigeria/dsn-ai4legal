@@ -26,7 +26,7 @@ import {
 } from "@/components/ui";
 import { api, ApiError, download, postForm, type TemplateProblem } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
-import type { Clause, Fallback, OpenDraft, Playbook, RequiredClause } from "@/lib/types";
+import type { Clause, Fallback, OpenDraft, Playbook, RequiredClause, UserRow } from "@/lib/types";
 import { cn, formatDate, titleCase } from "@/lib/utils";
 
 const AUTHORITIES = ["house", "fallback_1", "fallback_2", "fallback_3", "outside"];
@@ -450,6 +450,17 @@ export function VersionDecision({
 
   const canReview = has("counsel", "head_of_legal");
   const isOwn = [proposedById, submittedById].some((id) => id && id === me?.id);
+  const associateOnly = canReview && !has("head_of_legal");
+  const people = useApi<UserRow[]>(
+    associateOnly && status === "under_review" ? "/users" : null,
+    [associateOnly, status],
+  );
+  const preparedByHead = (people.data ?? []).some(
+    (person) =>
+      (person.id === proposedById || person.id === submittedById) &&
+      person.roles.includes("head_of_legal"),
+  );
+  const mayReview = canReview && !isOwn && (!associateOnly || preparedByHead);
   const missing = [
     !ownerId ? "owner" : null,
     !reviewDate ? "review date" : null,
@@ -478,11 +489,19 @@ export function VersionDecision({
       </Button>,
     );
   }
-  if (status === "under_review" && canReview && !isOwn) {
+  if (status === "under_review" && mayReview) {
     buttons.push(
       <Button key="review" size="sm" variant="primary" onClick={() => setConfirming("review")}>
         Review
       </Button>,
+    );
+  }
+  if (status === "under_review" && associateOnly && !isOwn && people.data && !preparedByHead) {
+    buttons.push(
+      <span key="review-note" className="text-xs text-muted-foreground">
+        The Head of Legal reviews this version. A Legal Associate reviews only a version the Head
+        of Legal prepared.
+      </span>,
     );
   }
   if (status === "reviewed" && has("head_of_legal")) {

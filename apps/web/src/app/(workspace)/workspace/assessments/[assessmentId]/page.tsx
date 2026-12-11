@@ -3,7 +3,7 @@
 import Link from "next/link";
 import * as React from "react";
 
-import { useRoles } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
   Card,
@@ -44,6 +44,7 @@ export default function AssessDpia() {
   const params = useRouteParams<{ assessmentId: string }>();
   const id = params.assessmentId;
   const { has } = useRoles();
+  const { me } = useSession();
 
   const form = useApi<DpiaForm>("/assessments/form/dpia");
   const record = useApi<Assessment>(`/assessments/${id}`, [id]);
@@ -55,6 +56,8 @@ export default function AssessDpia() {
     return <Refusal title="That assessment is not available" reason={record.error?.message} />;
   }
 
+  const raisedBy = (record.data as Assessment & { raised_by_id?: string | null }).raised_by_id;
+  const raisedByMe = Boolean(me && raisedBy && raisedBy === me.id);
   const answers = record.data.captured ?? {};
   const reviews = record.data.dpo_review ?? {};
   const assessable = form.data.sections.filter((section) => section.assessed);
@@ -168,12 +171,22 @@ export default function AssessDpia() {
       ))}
 
       {canAssess && !record.data.final_decision ? (
-        <FinalDecision
-          assessmentId={id}
-          decisions={form.data.decisions}
-          outstanding={outstanding.map((section) => section.title)}
-          onSaved={record.reload}
-        />
+        !has("head_of_legal") ? (
+          <Notice tone="info" title="The final decision is the Head of Legal's">
+            You can assess each section. Only the Head of Legal records the final decision.
+          </Notice>
+        ) : raisedByMe ? (
+          <Notice tone="info" title="Another Head of Legal decides this one">
+            You raised this assessment, so another Head of Legal decides it.
+          </Notice>
+        ) : (
+          <FinalDecision
+            assessmentId={id}
+            decisions={form.data.decisions}
+            outstanding={outstanding.map((section) => section.title)}
+            onSaved={record.reload}
+          />
+        )
       ) : null}
     </div>
   );

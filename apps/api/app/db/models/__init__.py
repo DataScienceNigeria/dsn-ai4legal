@@ -41,6 +41,7 @@ from app.db.models.library import (
     TemplateVersion,
 )
 from app.db.models.matter import (
+    AuditEngagement,
     CompletionDateChange,
     ConsultantReview,
     DecisionRecord,
@@ -49,6 +50,7 @@ from app.db.models.matter import (
     MatterAccess,
     MatterLink,
     MatterTransition,
+    SigningDelegation,
 )
 from app.db.models.organisation import (
     ConfigSetting,
@@ -118,6 +120,8 @@ __all__ = [
     "Mailbox",
     "Matter",
     "EmergencyAccess",
+    "SigningDelegation",
+    "AuditEngagement",
     "MatterAccess",
     "MatterLink",
     "MatterTransition",

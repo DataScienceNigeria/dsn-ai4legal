@@ -309,7 +309,7 @@ def _legal_owner(session, owner_id, entity: str, field: str = "owner_id") -> Use
     if not legal & set(user.roles or []):
         raise ValidationFailed(
             "The owner must be Legal.",
-            {field: "Choose somebody who holds the counsel or head of legal role."},
+            {field: "Choose a Legal Associate or the Head of Legal."},
         )
     if entity not in (user.entity_codes or []):
         raise ValidationFailed(

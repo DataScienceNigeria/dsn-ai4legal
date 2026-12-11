@@ -3,8 +3,9 @@
 import Link from "next/link";
 import * as React from "react";
 
+import { DrivePaperField } from "@/components/app/drive-paper";
 import { RecordClassDialog } from "@/components/app/record-class-action";
-import { useRoles } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import { ReviewPlaybookSelect, useReviewPlaybooks } from "@/components/app/workbook-import";
 import { StepUpGate } from "@/components/app/step-up";
 import {
@@ -34,6 +35,7 @@ import { api, postForm, query, upload } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type {
   AttachmentBrief,
+  ConsultantReview,
   CounterpartyRow,
   DocumentRecord,
   Finding,
@@ -44,6 +46,69 @@ import type {
 import { titleCase } from "@/lib/utils";
 
 const TIERS = ["tier_1", "tier_2", "tier_3", "tier_4"];
+const MAX_REVIEW_DAYS = 180;
+const MAX_SIGNERS = 20;
+
+export function localDay(offsetDays = 0): string {
+  const day = new Date();
+  day.setDate(day.getDate() + offsetDays);
+  const month = String(day.getMonth() + 1).padStart(2, "0");
+  const date = String(day.getDate()).padStart(2, "0");
+  return `${day.getFullYear()}-${month}-${date}`;
+}
+
+function reasonProblem(reason: string): string | null {
+  const length = reason.trim().length;
+  if (length < 10) return "Give a reason of at least 10 characters.";
+  if (length > 500) return "Keep the reason to 500 characters.";
+  return null;
+}
+
+function reviewDueProblem(due: string): string | null {
+  if (!due) return "Choose the date you want it back by.";
+  if (due < localDay()) return "Choose today or a later date.";
+  if (due > localDay(MAX_REVIEW_DAYS)) return `Choose a date within ${MAX_REVIEW_DAYS} days.`;
+  return null;
+}
+
+function focusFirst(container: HTMLElement | null, keys: string[]) {
+  for (const key of keys) {
+    const target = container?.querySelector<HTMLElement>(`[data-field="${key}"]`);
+    if (target) {
+      target.focus();
+      return;
+    }
+  }
+}
+
+export const NOT_ASSIGNED_NOTICE =
+  "Only the lawyer assigned to this matter or the Head of Legal can change it. You can read everything here. Ask the Head of Legal to assign it to you.";
+
+/*
+  Mirrors the API's assignment rule. A Legal Associate changes a matter only
+  when it is assigned to them, or when they are the active delegate of the
+  lawyer it is assigned to. The Head of Legal changes any matter.
+*/
+export function useMatterAssignment(matter: Matter | null) {
+  const { me } = useSession();
+  const { has } = useRoles();
+  const bound = has("counsel") && !has("head_of_legal");
+  const lawyer = matter?.responsible_lawyer_id ?? null;
+  const direct = Boolean(me && lawyer && lawyer === me.id);
+  const people = useApi<UserRow[]>(
+    bound && !direct && lawyer ? "/users" : null,
+    [bound, direct, lawyer],
+  );
+  const assigned = (people.data ?? []).find((person) => person.id === lawyer);
+  const viaDelegate = Boolean(
+    me && assigned && assigned.delegation_active && assigned.delegate_id === me.id,
+  );
+  return {
+    canChange: !bound || direct || viaDelegate,
+    checking: bound && !direct && Boolean(lawyer) && people.loading,
+    lawyerName: assigned?.name ?? null,
+  };
+}
 const LINK_TYPES = ["related", "supersedes", "amends", "parent", "child"];
 
 type Variable = {
@@ -476,6 +541,14 @@ function PaperDialog({
         />
       </Field>
 
+      <DrivePaperField
+        matterId={matterId}
+        onDone={() => {
+          onDone();
+          onClose();
+        }}
+      />
+
       {failed ? (
         <Refusal
           title="That paper was not added"
@@ -755,6 +828,28 @@ function ReviewDialog({
   );
 }
 
+type Signer = { id: string; name: string; email: string; party: string };
+
+function signerProblems(signers: Signer[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (signers.length === 0) errors.signers = "Add at least one signer.";
+  else if (signers.length > MAX_SIGNERS)
+    errors.signers = `A signature request takes at most ${MAX_SIGNERS} signers.`;
+  signers.forEach((signer, index) => {
+    const key = `signers.${index}`;
+    const name = signer.name.trim();
+    const email = signer.email.trim();
+    if (name.length < 2 || name.length > 200) errors[`${key}.name`] = "Give the signer's full name.";
+    if (!EMAIL_FORMAT.test(email) || email.length > 320)
+      errors[`${key}.email`] = "Give a valid email address.";
+    if (signer.party !== "us" && signer.party !== "counterparty")
+      errors[`${key}.party`] = "Choose us or counterparty.";
+  });
+  if (!errors.signers && !signers.some((signer) => signer.party === "us"))
+    errors.signers = "Add at least one signer for our side.";
+  return errors;
+}
+
 function SignatureDialog({
   documents,
   open,
@@ -767,26 +862,81 @@ function SignatureDialog({
   onDone: () => void;
 }>) {
   const [documentId, setDocumentId] = React.useState("");
-  const [signers, setSigners] = React.useState([
+  const [signers, setSigners] = React.useState<Signer[]>([
     { id: crypto.randomUUID(), name: "", email: "", party: "us" },
   ]);
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
   const gate = useReviewGate(documentId, "send this document for signature");
+  const form = React.useRef<HTMLDivElement>(null);
 
   const send = useAction(async () => {
     await api("/signature/requests", {
       method: "POST",
-      body: { document_id: documentId, signers: signers.filter((signer) => signer.email) },
+      body: {
+        document_id: documentId,
+        signers: signers.map((signer) => ({
+          name: signer.name.trim(),
+          email: signer.email.trim(),
+          party: signer.party,
+        })),
+      },
     });
+    setErrors({});
     onDone();
     onClose();
   });
 
-  const update = (index: number, key: string, value: string) =>
+  const server = send.error?.fieldErrors ?? {};
+  const errorFor = (key: string) => errors[key] || server[key] || null;
+  const order = [
+    "document_id",
+    "signers",
+    ...signers.flatMap((_, index) => [
+      `signers.${index}.name`,
+      `signers.${index}.email`,
+      `signers.${index}.party`,
+    ]),
+  ];
+
+  React.useEffect(() => {
+    const keys = Object.keys(server);
+    if (keys.length) focusFirst(form.current, order.filter((key) => keys.includes(key)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [send.error]);
+
+  const submit = () => {
+    const found = signerProblems(signers);
+    if (!documentId) found.document_id = "Choose the approved document.";
+    setErrors(found);
+    const first = order.filter((key) => found[key]);
+    if (first.length) {
+      focusFirst(form.current, first);
+      return;
+    }
+    void send.run();
+  };
+
+  const update = (index: number, key: keyof Signer, value: string) => {
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[`signers.${index}.${key}`];
+      delete next.signers;
+      return next;
+    });
     setSigners((previous) =>
       previous.map((signer, position) =>
         position === index ? { ...signer, [key]: value } : signer,
       ),
     );
+  };
+
+  const remove = (index: number) => {
+    setErrors({});
+    setSigners((previous) => previous.filter((_, position) => position !== index));
+  };
+
+  const formLevel =
+    send.error && !Object.keys(server).length ? send.error : null;
 
   return (
     <Modal
@@ -795,79 +945,129 @@ function SignatureDialog({
       subtitle="A signature request is tied to the approved document. If the document changes afterwards, the request is void."
       onClose={onClose}
       footer={
-        <>
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          {Object.keys(server).length ? (
+            <span className="mr-auto text-sm text-destructive">{send.error?.message}</span>
+          ) : null}
+          {gate.blocked ? (
+            <span className="mr-auto text-xs text-muted-foreground">
+              The document review above blocks signature until it is cleared.
+            </span>
+          ) : null}
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!documentId || send.busy || gate.blocked || gate.checking}
-            onClick={() => void send.run()}
+            loading={send.busy}
+            disabled={send.busy || gate.blocked || gate.checking}
+            onClick={submit}
           >
             Send for signature
           </Button>
-        </>
+        </div>
       }
     >
-      <Field label="Document" required>
-        <Select value={documentId} onChange={(event) => setDocumentId(event.target.value)}>
-          <option value="">Choose the approved document</option>
-          {documents.map((document) => (
-            <option key={document.id} value={document.id}>
-              {document.name}, v{document.version}
-            </option>
+      <div ref={form} className="space-y-4">
+        <Field label="Document" required error={errorFor("document_id")}>
+          <Select
+            data-field="document_id"
+            value={documentId}
+            onChange={(event) => {
+              setDocumentId(event.target.value);
+              setErrors((previous) => ({ ...previous, document_id: "" }));
+            }}
+          >
+            <option value="">Choose the approved document</option>
+            {documents.map((document) => (
+              <option key={document.id} value={document.id}>
+                {document.name}, v{document.version}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <div className="space-y-3">
+          {signers.map((signer, index) => (
+            <div key={signer.id} className="space-y-1 rounded-md border p-3">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Field label={`Signer ${index + 1}`} required error={errorFor(`signers.${index}.name`)}>
+                  <Input
+                    data-field={`signers.${index}.name`}
+                    value={signer.name}
+                    maxLength={200}
+                    placeholder="Full name"
+                    onChange={(event) => update(index, "name", event.target.value)}
+                  />
+                </Field>
+                <Field label="Email" required error={errorFor(`signers.${index}.email`)}>
+                  <Input
+                    data-field={`signers.${index}.email`}
+                    type="email"
+                    maxLength={320}
+                    value={signer.email}
+                    onChange={(event) => update(index, "email", event.target.value)}
+                  />
+                </Field>
+                <Field
+                  label="Party"
+                  required
+                  error={errorFor(`signers.${index}.party`)}
+                  hint={
+                    signer.party === "us"
+                      ? "Our side signs through the Head of Legal, a member of Management, or someone with a signing delegation for this version. Use their platform email."
+                      : null
+                  }
+                >
+                  <Select
+                    data-field={`signers.${index}.party`}
+                    value={signer.party}
+                    onChange={(event) => update(index, "party", event.target.value)}
+                  >
+                    <option value="us">Us</option>
+                    <option value="counterparty">Counterparty</option>
+                  </Select>
+                </Field>
+              </div>
+              {signers.length > 1 ? (
+                <Button size="sm" variant="ghost" onClick={() => remove(index)}>
+                  Remove signer {index + 1}
+                </Button>
+              ) : null}
+            </div>
           ))}
-        </Select>
-      </Field>
+          {errorFor("signers") ? (
+            <p data-field="signers" tabIndex={-1} className="text-xs text-destructive">
+              {errorFor("signers")}
+            </p>
+          ) : null}
+          {signers.length < MAX_SIGNERS ? (
+            <Button
+              size="sm"
+              onClick={() =>
+                setSigners((previous) => [
+                  ...previous,
+                  { id: crypto.randomUUID(), name: "", email: "", party: "counterparty" },
+                ])
+              }
+            >
+              Add another signer
+            </Button>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              A signature request takes at most {MAX_SIGNERS} signers.
+            </p>
+          )}
+        </div>
 
-      <div className="space-y-3">
-        {signers.map((signer, index) => (
-          <div key={signer.id} className="grid gap-2 sm:grid-cols-3">
-            <Field label={`Signer ${index + 1}`}>
-              <Input
-                value={signer.name}
-                placeholder="Full name"
-                onChange={(event) => update(index, "name", event.target.value)}
-              />
-            </Field>
-            <Field label="Email">
-              <Input
-                type="email"
-                value={signer.email}
-                onChange={(event) => update(index, "email", event.target.value)}
-              />
-            </Field>
-            <Field label="Party">
-              <Select
-                value={signer.party}
-                onChange={(event) => update(index, "party", event.target.value)}
-              >
-                <option value="us">Us</option>
-                <option value="counterparty">Counterparty</option>
-              </Select>
-            </Field>
-          </div>
-        ))}
-        <Button
-          size="sm"
-          onClick={() =>
-            setSigners((previous) => [
-              ...previous,
-              { id: crypto.randomUUID(), name: "", email: "", party: "counterparty" },
-            ])
-          }
-        >
-          Add another signer
-        </Button>
+        {gate.notice}
+
+        {formLevel ? (
+          <Refusal
+            title="That request was refused"
+            reason={formLevel.message}
+            reasons={formLevel.reasons}
+          />
+        ) : null}
       </div>
-
-      {gate.notice}
-
-      {send.error ? (
-        <Refusal
-          title="That request was refused"
-          reason={send.error.message}
-          reasons={send.error.reasons}
-        />
-      ) : null}
       <StepUpGate action="Issuing a signature request" state={send} />
     </Modal>
   );
@@ -1275,6 +1475,8 @@ export function ConsultantDialog({
   const [documentId, setDocumentId] = React.useState("");
   const [brief, setBrief] = React.useState("");
   const [due, setDue] = React.useState("");
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const form = React.useRef<HTMLDivElement>(null);
 
   const send = useAction(async () => {
     await api(`/matters/${matter.id}/consultant-review`, {
@@ -1283,18 +1485,47 @@ export function ConsultantDialog({
         consultant_id: consultant,
         document_id: documentId || null,
         brief: brief.trim(),
-        due_date: due || null,
+        due_date: due,
       },
     });
     setBrief("");
     setDue("");
+    setErrors({});
     onClose();
     onDone();
   });
 
+  const server = send.error?.fieldErrors ?? {};
+  const errorFor = (key: string) => errors[key] || server[key] || null;
+  const order = ["consultant_id", "document_id", "brief", "due_date"];
+
+  const submit = () => {
+    const found: Record<string, string> = {};
+    if (!consultant) found.consultant_id = "Choose the consultant.";
+    if (brief.trim().length < 25)
+      found.brief = "Write at least 25 characters naming the clause and the question.";
+    const dueProblem = reviewDueProblem(due);
+    if (dueProblem) found.due_date = dueProblem;
+    setErrors(found);
+    const first = order.filter((key) => found[key]);
+    if (first.length) {
+      focusFirst(form.current, first);
+      return;
+    }
+    void send.run();
+  };
+
+  const clear = (key: string) =>
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+
   const counsel = (users.data ?? []).filter(
     (person) => person.active && person.roles.includes("consultant"),
   );
+  const formLevel = send.error && !Object.keys(server).length ? send.error : null;
 
   return (
     <Modal
@@ -1304,71 +1535,220 @@ export function ConsultantDialog({
       width="lg"
       onClose={onClose}
       footer={
-        <>
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          {Object.keys(server).length ? (
+            <span className="mr-auto text-sm text-destructive">{send.error?.message}</span>
+          ) : null}
           <Button onClick={onClose}>Cancel</Button>
-          <Button
-            variant="primary"
-            disabled={!consultant || brief.trim().length < 25 || send.busy}
-            onClick={() => void send.run()}
-          >
+          <Button variant="primary" loading={send.busy} disabled={send.busy} onClick={submit}>
             Send it
           </Button>
-        </>
+        </div>
       }
     >
-      {send.error ? (
-        <Refusal
-          title="That was not sent"
-          reason={send.error.message}
-          reasons={send.error.reasons}
-        />
-      ) : null}
+      <div ref={form} className="space-y-4">
+        {counsel.length === 0 && !users.loading ? (
+          <Notice tone="warn" title="Nobody holds the consultant role">
+            External counsel has to be on the platform before a draft can go to them.
+            Administration, People.
+          </Notice>
+        ) : null}
 
-      {counsel.length === 0 && !users.loading ? (
-        <Notice tone="warn" title="Nobody holds the consultant role">
-          External counsel has to be on the platform before a draft can go to them.
-          Administration, People.
-        </Notice>
-      ) : null}
+        <Field label="Which consultant" required error={errorFor("consultant_id")}>
+          <Select
+            data-field="consultant_id"
+            value={consultant}
+            onChange={(event) => {
+              setConsultant(event.target.value);
+              clear("consultant_id");
+            }}
+          >
+            <option value="">Choose</option>
+            {counsel.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
 
-      <Field label="Which consultant" required>
-        <Select value={consultant} onChange={(event) => setConsultant(event.target.value)}>
-          <option value="">Choose</option>
-          {counsel.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
+        <Field
+          label="Which document"
+          hint="Optional. Leave it blank to ask about the matter as a whole."
+          error={errorFor("document_id")}
+        >
+          <Select
+            data-field="document_id"
+            value={documentId}
+            onChange={(event) => setDocumentId(event.target.value)}
+          >
+            <option value="">The matter as a whole</option>
+            {documents.map((document) => (
+              <option key={document.id} value={document.id}>
+                {document.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
 
-      <Field label="Which document" hint="Optional. Leave it blank to ask about the matter as a whole.">
-        <Select value={documentId} onChange={(event) => setDocumentId(event.target.value)}>
-          <option value="">The matter as a whole</option>
-          {documents.map((document) => (
-            <option key={document.id} value={document.id}>
-              {document.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
+        <Field
+          label="What do you want them to look at"
+          required
+          error={errorFor("brief")}
+          hint="Name the clause and the question, in at least 25 characters. A brief that says only review is one that comes back about something else, at their hourly rate."
+        >
+          <Textarea
+            data-field="brief"
+            value={brief}
+            onChange={(event) => {
+              setBrief(event.target.value);
+              clear("brief");
+            }}
+            className="min-h-[7rem] leading-relaxed"
+          />
+        </Field>
 
-      <Field
-        label="What do you want them to look at"
-        required
-        hint="Name the clause and the question. A brief that says only review is one that comes back about something else, at their hourly rate."
-      >
-        <Textarea
-          value={brief}
-          onChange={(event) => setBrief(event.target.value)}
-          className="min-h-[7rem] leading-relaxed"
-        />
-      </Field>
+        <Field
+          label="Wanted by"
+          required
+          error={errorFor("due_date")}
+          hint={`From today to ${MAX_REVIEW_DAYS} days ahead. The consultant's access ends at the end of this date, or earlier when you assess their review.`}
+        >
+          <Input
+            data-field="due_date"
+            type="date"
+            min={localDay()}
+            max={localDay(MAX_REVIEW_DAYS)}
+            value={due}
+            onChange={(event) => {
+              setDue(event.target.value);
+              clear("due_date");
+            }}
+          />
+        </Field>
 
-      <Field label="Wanted by">
-        <Input type="date" value={due} onChange={(event) => setDue(event.target.value)} />
-      </Field>
+        {formLevel ? (
+          <Refusal
+            title="That was not sent"
+            reason={formLevel.message}
+            reasons={formLevel.reasons}
+          />
+        ) : null}
+      </div>
     </Modal>
+  );
+}
+
+/*
+  More time for external counsel. Their access to the matter runs to the end
+  of the due date and stops when the review is assessed, so extending the date
+  is the only way to keep it open.
+*/
+export function ExtendConsultantReview({
+  review,
+  onDone,
+}: Readonly<{ review: ConsultantReview; onDone: () => void }>) {
+  const [open, setOpen] = React.useState(false);
+  const [due, setDue] = React.useState(review.due_date ?? "");
+  const [reason, setReason] = React.useState("");
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const form = React.useRef<HTMLDivElement>(null);
+
+  const extend = useAction(async () => {
+    await api(`/consultant-reviews/${review.id}/extend`, {
+      method: "POST",
+      body: { due_date: due, reason: reason.trim() },
+    });
+    setOpen(false);
+    setReason("");
+    setErrors({});
+    onDone();
+  });
+
+  const server = extend.error?.fieldErrors ?? {};
+  const errorFor = (key: string) => errors[key] || server[key] || null;
+
+  const submit = () => {
+    const found: Record<string, string> = {};
+    const dueProblem = reviewDueProblem(due);
+    if (dueProblem) found.due_date = dueProblem;
+    const why = reasonProblem(reason);
+    if (why) found.reason = why;
+    setErrors(found);
+    const first = ["due_date", "reason"].filter((key) => found[key]);
+    if (first.length) {
+      focusFirst(form.current, first);
+      return;
+    }
+    void extend.run();
+  };
+
+  const formLevel = extend.error && !Object.keys(server).length ? extend.error : null;
+
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Extend
+      </Button>
+      <Modal
+        open={open}
+        title={`Give ${review.consultant_name ?? "the consultant"} more time`}
+        subtitle="Their access to this matter ends at the end of the due date, or when you assess their review. A new date moves that end."
+        width="sm"
+        onClose={() => setOpen(false)}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            {formLevel ? (
+              <span className="mr-auto text-sm text-destructive">{formLevel.message}</span>
+            ) : Object.keys(server).length ? (
+              <span className="mr-auto text-sm text-destructive">{extend.error?.message}</span>
+            ) : null}
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="primary" loading={extend.busy} disabled={extend.busy} onClick={submit}>
+              Extend
+            </Button>
+          </div>
+        }
+      >
+        <div ref={form} className="space-y-4">
+          <Field
+            label="New due date"
+            required
+            error={errorFor("due_date")}
+            hint={`From today to ${MAX_REVIEW_DAYS} days ahead.`}
+          >
+            <Input
+              data-field="due_date"
+              type="date"
+              min={localDay()}
+              max={localDay(MAX_REVIEW_DAYS)}
+              value={due}
+              onChange={(event) => {
+                setDue(event.target.value);
+                setErrors((previous) => ({ ...previous, due_date: "" }));
+              }}
+            />
+          </Field>
+          <Field
+            label="Reason"
+            required
+            error={errorFor("reason")}
+            hint="Between 10 and 500 characters. Recorded in the audit trail."
+          >
+            <Textarea
+              data-field="reason"
+              value={reason}
+              maxLength={500}
+              onChange={(event) => {
+                setReason(event.target.value);
+                setErrors((previous) => ({ ...previous, reason: "" }));
+              }}
+            />
+          </Field>
+        </div>
+        <StepUpGate action="Extending a consultant review" state={extend} />
+      </Modal>
+    </>
   );
 }
 
@@ -1384,6 +1764,7 @@ export function MatterActions({
   requested = "",
   onRequestHandled,
   onChanged,
+  canChange = true,
 }: Readonly<{
   matter: Matter;
   documents: DocumentRecord[];
@@ -1391,6 +1772,7 @@ export function MatterActions({
   requested?: string;
   onRequestHandled?: () => void;
   onChanged: () => void;
+  canChange?: boolean;
 }>) {
   const { has, readOnly } = useRoles();
   const [dialog, setDialog] = React.useState<string | null>(null);
@@ -1412,7 +1794,7 @@ export function MatterActions({
     close();
   });
 
-  if (readOnly || !has("counsel", "head_of_legal")) return null;
+  if (readOnly || !has("counsel", "head_of_legal") || !canChange) return null;
 
   const canSign = has("counsel", "head_of_legal");
 

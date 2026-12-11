@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.api.v1.counterparties import registered_address
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db
 from app.core.errors import NotFound, Refused, ValidationFailed
 from app.db.models.counterparty import Counterparty
@@ -36,7 +37,7 @@ TEMPLATE_NOT_FOUND = "That template version was not found."
 FINDING_NOT_FOUND = "That finding was not found."
 REVIEW_NOT_FOUND = "That review was not found."
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
 
 class CheckRequest(BaseModel):
@@ -245,7 +246,7 @@ def generation_state(db, matter: Matter, version: TemplateVersion, facts: dict) 
     )
 
 
-@router.post("/matters/{matter_id}/generation-check")
+@router.post("/matters/{matter_id}/generation-check", dependencies=[Assigned])
 def generation_check(
     matter_id: uuid.UUID, payload: CheckRequest, db: Db, principal: CurrentUser
 ) -> dict:
@@ -264,7 +265,7 @@ def generation_check(
     return _pre_payload(generation_state(db, matter, version, payload.facts))
 
 
-@router.post("/matters/{matter_id}/generation-review")
+@router.post("/matters/{matter_id}/generation-review", dependencies=[Assigned])
 def run_generation_review(
     matter_id: uuid.UUID, payload: CheckRequest, db: Db, principal: CurrentUser
 ) -> dict:
@@ -313,7 +314,7 @@ def run_generation_review(
     return _pre_payload(state)
 
 
-@router.post("/matters/{matter_id}/confirmed-values")
+@router.post("/matters/{matter_id}/confirmed-values", dependencies=[Assigned])
 def confirm_value(
     matter_id: uuid.UUID, payload: ConfirmValue, db: Db, principal: CurrentUser
 ) -> dict:
@@ -575,7 +576,7 @@ def document_review_state(document_id: uuid.UUID, db: Db, principal: CurrentUser
     return payload
 
 
-@router.post("/documents/{document_id}/review")
+@router.post("/documents/{document_id}/review", dependencies=[Assigned])
 def rerun_document_review(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     document = _document(db, principal, document_id)
     if document.matter_id is None:
@@ -589,6 +590,7 @@ def rerun_document_review(document_id: uuid.UUID, db: Db, principal: CurrentUser
 def download_external_copy(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Response:
     """The copy that leaves the platform, with the internal drafting material removed."""
     document = _document(db, principal, document_id)
+    review_service.refuse_unaccepted_ai_draft(document, "send an external copy")
     copy, problem = _external(document)
     if copy is None:
         raise Refused("There is no external copy for this document.", [problem or NO_EXTERNAL])

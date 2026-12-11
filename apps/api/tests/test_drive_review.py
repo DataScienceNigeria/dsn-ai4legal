@@ -176,3 +176,213 @@ def test_signed_and_superseded_copies_refuse_a_pull_and_source_saves_are_closed(
     )
     assert saved.status_code == 409
     assert "Google Drive" in saved.json()["message"]
+
+
+class _FakeGoogle:
+    """Answers the Drive calls the push makes, and records them."""
+
+    def __init__(self, folders: list[dict], create_status: int = 200):
+        self.folders = folders
+        self.create_status = create_status
+        self.calls: list[tuple[str, str, dict, bytes]] = []
+
+    def __call__(self, method, url, params=None, headers=None, timeout=None, **kw):
+        import httpx
+
+        body = kw.get("content") or (str(kw.get("json")).encode() if kw.get("json") else b"")
+        self.calls.append((method, url, params or {}, body))
+        request = httpx.Request(method, url)
+        if method == "GET":
+            return httpx.Response(200, json={"files": self.folders}, request=request)
+        if url == drive.FILES:
+            return httpx.Response(200, json={"id": "new-folder"}, request=request)
+        if self.create_status != 200:
+            return httpx.Response(
+                self.create_status, json={"error": {"errors": [{}]}}, request=request
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": FILE_ID,
+                "webViewLink": f"https://docs.google.com/document/d/{FILE_ID}/edit",
+                "mimeType": drive.GOOGLE_DOC,
+                "version": "3",
+                "modifiedTime": "2026-12-11T09:00:00Z",
+                "lastModifyingUser": {"displayName": "Platform", "emailAddress": "sa@x.example"},
+            },
+            request=request,
+        )
+
+
+def test_a_push_reuses_the_matter_folder_or_makes_one_and_uploads_a_google_doc(monkeypatch):
+    import json
+
+    import httpx
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "google_drive_shared_drive_id", "shared-drive-1")
+    monkeypatch.setattr(drive, "_access_token", lambda: "token")
+
+    existing = _FakeGoogle([{"id": "old-folder"}])
+    monkeypatch.setattr(httpx, "request", existing)
+    assert drive.matter_folder("MAT-2026-0001") == "old-folder"
+    assert [c[0] for c in existing.calls] == ["GET"]
+    assert "'MAT-2026-0001'" in existing.calls[0][2]["q"]
+    assert existing.calls[0][2]["driveId"] == "shared-drive-1"
+
+    empty = _FakeGoogle([])
+    monkeypatch.setattr(httpx, "request", empty)
+    assert drive.matter_folder("O'Brien") == "new-folder"
+    assert "'O\\'Brien'" in empty.calls[0][2]["q"]
+    assert [c[0] for c in empty.calls] == ["GET", "POST"]
+
+    uploaded = drive.upload_google_doc("new-folder", "NDA (version 2)", b"PK\x03\x04docx")
+    method, url, params, body = empty.calls[-1]
+    assert (method, url, params["uploadType"]) == ("POST", drive.UPLOAD, "multipart")
+    metadata = json.loads(body.split(b"\r\n\r\n", 2)[1].split(b"\r\n", 1)[0])
+    assert metadata == {
+        "name": "NDA (version 2)",
+        "mimeType": drive.GOOGLE_DOC,
+        "parents": ["new-folder"],
+    }
+    assert b"PK\x03\x04docx" in body
+    assert (uploaded.file_id, uploaded.meta.version) == (FILE_ID, "3")
+
+    monkeypatch.setattr(httpx, "request", _FakeGoogle([], create_status=403))
+    with pytest.raises(drive.DriveRefused, match="Contributor"):
+        drive.upload_google_doc("new-folder", "NDA", b"PK")
+
+    monkeypatch.setattr(settings, "google_drive_shared_drive_id", "")
+    with pytest.raises(drive.DriveUnavailable, match="GOOGLE_DRIVE_SHARED_DRIVE_ID"):
+        drive.matter_folder("MAT-2026-0001")
+
+
+@needs_database
+def test_push_links_the_draft_once_and_a_failed_upload_changes_nothing(monkeypatch, own_eai_draft):
+    from sqlalchemy import text
+
+    from app.db.session import owner_engine
+
+    client, headers = _client_and_headers()
+    document_id, matter_id = own_eai_draft
+    with owner_engine.begin() as connection:
+        connection.execute(
+            text(
+                "update document set drive_url = null, drive_file_id = null, "
+                "drive_version = null where id = :id"
+            ),
+            {"id": document_id},
+        )
+    number = _first(f"select number from matter where id = '{matter_id}'")[0]
+
+    def no_upload(*a, **kw):
+        raise drive.DriveUnavailable("Google Drive could not be reached. Try again shortly.")
+
+    monkeypatch.setattr(drive, "matter_folder", lambda name: "folder-1")
+    monkeypatch.setattr(drive, "upload_google_doc", no_upload)
+    failed = client.post(f"/api/v1/documents/{document_id}/drive-push", headers=headers)
+    assert failed.status_code == 503
+    assert "Reference: " in failed.json()["message"]
+    assert _first(f"select drive_url from document where id = '{document_id}'")[0] is None
+
+    folders: list[str] = []
+
+    def to_folder(name):
+        folders.append(name)
+        return "folder-1"
+
+    def upload(folder, name, data, **kw):
+        assert data[:4] == b"PK\x03\x04"
+        return drive.Uploaded(
+            file_id=FILE_ID,
+            url=f"https://docs.google.com/document/d/{FILE_ID}/edit",
+            meta=_meta("3"),
+        )
+
+    monkeypatch.setattr(drive, "matter_folder", to_folder)
+    monkeypatch.setattr(drive, "upload_google_doc", upload)
+    pushed = client.post(f"/api/v1/documents/{document_id}/drive-push", headers=headers)
+    assert pushed.status_code == 200, pushed.text
+    assert folders == [number]
+    assert pushed.json()["drive_url"].endswith(f"{FILE_ID}/edit")
+    assert pushed.json()["drive_version"] == "3"
+
+    again = client.post(f"/api/v1/documents/{document_id}/drive-push", headers=headers)
+    assert again.status_code == 409
+
+    monkeypatch.setattr(drive, "metadata", lambda file_id, **kw: _meta("3"))
+    untouched = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
+    assert untouched.status_code == 200
+    assert untouched.json()["id"] == str(document_id)
+
+
+@needs_database
+def test_counterparty_paper_is_fetched_from_a_drive_link_and_checked_like_an_upload(
+    monkeypatch, own_eai_draft
+):
+    from app.services.generation import GeneratedBlock, GenerationResult, render_docx
+
+    client, headers = _client_and_headers()
+    _, matter_id = own_eai_draft
+    paper = render_docx(
+        GenerationResult(
+            blocks=[
+                GeneratedBlock(
+                    key="1",
+                    number="1",
+                    heading="Confidentiality",
+                    text=f"Their clause {uuid.uuid4()}.",
+                    provenance="counterparty",
+                    source_reference=None,
+                )
+            ],
+            values={},
+            checks=[],
+            content_hash="x",
+            template_reference="",
+            clause_references=[],
+        ),
+        "Their NDA",
+    )
+    link = f"https://docs.google.com/document/d/{FILE_ID}/edit"
+
+    def their_file(file_id, **kw):
+        assert file_id == FILE_ID
+        return drive.DriveFile(data=paper, meta=_meta("5"))
+
+    monkeypatch.setattr(drive, "fetch", their_file)
+    added = client.post(
+        f"/api/v1/matters/{matter_id}/paper/from-drive", json={"url": link}, headers=headers
+    )
+    assert added.status_code == 201, added.text
+    body = added.json()
+    assert (body["document_type"], body["name"], body["drive_url"]) == (
+        "counterparty",
+        "Agreement.docx",
+        None,
+    )
+    source = _first(
+        "select after_state->>'source_link' from audit_event "
+        f"where action = 'counterparty_paper_added' and object_id = '{body['id']}'"
+    )
+    assert source[0] == link
+
+    bad = client.post(
+        f"/api/v1/matters/{matter_id}/paper/from-drive",
+        json={"url": "https://docs.google.com.evil.example/document/d/x"},
+        headers=headers,
+    )
+    assert bad.status_code == 422 and "url" in bad.json()["field_errors"]
+
+    monkeypatch.setattr(
+        drive,
+        "fetch",
+        lambda file_id, **kw: drive.DriveFile(
+            data=b"<!DOCTYPE html><html>Sign in</html>", meta=_meta("6")
+        ),
+    )
+    refused = client.post(
+        f"/api/v1/matters/{matter_id}/paper/from-drive", json={"url": link}, headers=headers
+    )
+    assert refused.status_code == 422

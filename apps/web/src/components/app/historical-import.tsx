@@ -271,7 +271,9 @@ export function HistoricalImport({
           <Notice title="What filing does">
             Each file is scanned and stored unchanged so that it cannot be changed. It is recorded as signed
             before the platform, with no matter, approvals or signature record behind it, and its
-            text is indexed so Memory can answer from it and cite the page.
+            text is indexed so Memory can answer from it and cite the page. It waits for Head of
+            Legal approval before it joins the register, and the Head of Legal who approves it
+            cannot be the person who filed it.
           </Notice>
         ) : null}
       </div>
@@ -315,8 +317,8 @@ function FileRow({
           {row.state === "reading" ? <Pill tone="neutral">Reading</Pill> : null}
           {row.state === "filing" ? <Pill tone="neutral">Filing</Pill> : null}
           {row.state === "filed" && row.filed ? (
-            <Pill tone="good">
-              Filed as <Mono>{row.filed.reference}</Mono>
+            <Pill tone="warn">
+              Filed as <Mono>{row.filed.reference}</Mono>, awaiting Head of Legal approval
             </Pill>
           ) : null}
           {reading?.already_archived ? (
@@ -346,8 +348,8 @@ function FileRow({
       {row.state === "filed" && row.filed ? (
         <p className="text-xs text-muted-foreground">
           {row.filed.searchable
-            ? `Stored unchanged. ${row.filed.passages} passages can now be found in Memory.`
-            : "Stored unchanged. Its text could not be read, so it will not appear in Memory."}
+            ? `Stored unchanged and waiting for Head of Legal approval before it joins the register. ${row.filed.passages} passages can now be found in Memory.`
+            : "Stored unchanged and waiting for Head of Legal approval before it joins the register. Its text could not be read, so it will not appear in Memory."}
         </p>
       ) : null}
 

@@ -87,7 +87,7 @@ def test_a_matter_hold_blocks_a_deletion_request_and_a_disposal():
             "test/retention/contract.pdf"
         ]
 
-        counsel = _principal(["counsel"], ["DSN"])
+        holder = _principal(["head_of_legal"], ["DSN"])
         place_hold(
             HoldCreate(
                 object_type="contract",
@@ -95,7 +95,7 @@ def test_a_matter_hold_blocks_a_deletion_request_and_a_disposal():
                 reason="Hold for the retention test contract dispute.",
             ),
             session,
-            counsel,
+            holder,
             "DSN",
         )
         assert retention.is_on_hold(session, "matter", matter.id)
@@ -109,7 +109,7 @@ def test_a_matter_hold_blocks_a_deletion_request_and_a_disposal():
                 reason="Hold for the retention test dispute.",
             ),
             session,
-            counsel,
+            holder,
             "DSN",
         )
         assert retention.is_on_hold(session, "document", document.id)
@@ -198,12 +198,12 @@ def test_a_signed_export_link_is_refused_for_another_user_and_after_expiry():
         if len(users) < 2:
             pytest.skip("The demo accounts are not seeded in this database.")
         requester = _principal(["counsel"], ["DSN"], users["chidi.nwosu@dsn.example"])
-        admin = _principal(["admin"], ["DSN"], users["emeka.obi@dsn.example"])
+        other = _principal(["auditor"], ["DSN"], users["emeka.obi@dsn.example"])
         record.requested_by_id = users["chidi.nwosu@dsn.example"]
         session.flush()
         assert export_download_link(export_id, session, requester)["export_id"] == str(export_id)
         with pytest.raises(NotFound):
-            export_download_link(export_id, session, admin)
+            export_download_link(export_id, session, other)
 
         bulk = ExportRequest(
             id=uuid.uuid4(),

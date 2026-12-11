@@ -17,6 +17,7 @@ from sqlalchemy import or_, select
 
 from app.api.v1.counterparties import find_duplicates
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.config import settings
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
@@ -357,7 +358,7 @@ def _verification_out(db, contract: Contract, principal) -> VerificationOut:
     if contract.status != "verification_required":
         reason = "This agreement has already been verified."
     elif not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL):
-        reason = "Only counsel or the Head of Legal can verify an execution."
+        reason = "Only a Legal Associate or the Head of Legal can verify an execution."
     else:
         can = True
     return VerificationOut(
@@ -392,12 +393,16 @@ def _contract_for_verification(db, contract_id, principal) -> Contract:
 @router.get("/contracts/{contract_id}/verification", response_model=VerificationOut)
 def get_verification(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> VerificationOut:
     contract = _contract_for_verification(db, contract_id, principal)
-    if not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN):
+    if not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL):
         raise NotFound("That contract was not found.")
     return _verification_out(db, contract, principal)
 
 
-@router.post("/contracts/{contract_id}/verify", response_model=VerificationOut)
+@router.post(
+    "/contracts/{contract_id}/verify",
+    response_model=VerificationOut,
+    dependencies=[Assigned],
+)
 def verify_execution(
     contract_id: uuid.UUID, payload: VerifyExecution, db: Db, principal: CurrentUser
 ) -> VerificationOut:
@@ -405,6 +410,11 @@ def verify_execution(
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     if contract.status != "verification_required":
         raise Conflict("This agreement has already been verified.")
+    if contract.recorded_by_id is not None and str(contract.recorded_by_id) == principal.user_id:
+        raise Forbidden(
+            "You recorded this execution, so another Legal team member has to verify it. "
+            "Nobody approves their own work."
+        )
 
     errors: dict[str, str] = {}
     if not payload.confirm:
@@ -574,7 +584,7 @@ def _change_action(db, matter: Matter) -> str | None:
     return None
 
 
-@router.post("/contracts/{contract_id}/signed-file")
+@router.post("/contracts/{contract_id}/signed-file", dependencies=[Assigned])
 def attach_signed_file(
     contract_id: uuid.UUID,
     db: Db,
@@ -758,7 +768,7 @@ def _proposal_failed(detail: str, model: str | None = None, latency_ms: int = 0)
     }
 
 
-@router.post("/contracts/{contract_id}/verification/propose")
+@router.post("/contracts/{contract_id}/verification/propose", dependencies=[Assigned])
 def propose_execution_details(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     contract = _contract_for_verification(db, contract_id, principal)
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
@@ -999,10 +1009,52 @@ def archive_historical(
     return {
         "id": str(contract.id),
         "reference": contract.reference,
+        "status": contract.status,
         "searchable": reading.readable,
         "passages": len(reading.passages),
         "unreadable_reason": reading.reason,
     }
+
+
+class ImportDecision(_BaseModel):
+    approve: bool
+    reason: str = _Field(min_length=10, max_length=500)
+
+
+@router.post("/contracts/{contract_id}/import-decision")
+def decide_import(
+    contract_id: uuid.UUID, payload: ImportDecision, db: Db, principal: CurrentUser
+) -> dict:
+    """The Head of Legal accepts an imported agreement into the register, or refuses it.
+
+    Never the person who imported it: nobody approves their own work.
+    """
+    principal.require_role(Role.HEAD_OF_LEGAL)
+    contract = db.get(Contract, contract_id)
+    if contract is None or not principal.in_entity(contract.entity):
+        raise NotFound("That contract was not found.")
+    if contract.status != "import_pending":
+        raise Conflict("This agreement is not waiting for an import decision.")
+    if contract.recorded_by_id is not None and str(contract.recorded_by_id) == principal.user_id:
+        raise Forbidden(
+            "You imported this agreement, so another Head of Legal has to approve it. "
+            "Nobody approves their own work."
+        )
+    contract.status = "executed" if payload.approve else "import_refused"
+    contract.verified_by_id = uuid.UUID(principal.user_id)
+    contract.verified_at = datetime.now(UTC)
+    audit.record(
+        db,
+        action="historical_import_decided",
+        object_type="contract",
+        object_id=contract.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=contract.entity,
+        before_state={"status": "import_pending"},
+        after_state={"status": contract.status, "reason": payload.reason.strip()},
+    )
+    return {"id": str(contract.id), "reference": contract.reference, "status": contract.status}
 
 
 @router.get("/contracts/{contract_id}/original")

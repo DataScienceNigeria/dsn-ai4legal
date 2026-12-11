@@ -150,8 +150,8 @@ export const ENTITY_NAMES: Record<string, string> = {
 export const ROLE_LABELS: Record<string, string> = {
   requester: "Requester",
   management: "Management",
-  counsel: "Legal",
-  head_of_legal: "Legal lead",
+  counsel: "Legal Associate",
+  head_of_legal: "Head of Legal",
   finance: "Finance",
   procurement: "Procurement",
   consultant: "Legal consultant",

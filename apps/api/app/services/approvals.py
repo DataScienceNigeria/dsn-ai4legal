@@ -88,7 +88,7 @@ PROCUREMENT_STEP = {
 }
 
 HEAD_STEP = {
-    "name": "Legal lead",
+    "name": "Head of Legal approves",
     "mode": "sequential",
     "role": "head_of_legal",
     "due_hours": 24,
@@ -107,9 +107,8 @@ def derive_chain(context: ChainContext) -> tuple[str, list[dict], list[str]]:
 
     The notes are part of the record rather than an aside. A matter that never
     went to its requester should say so on its face instead of looking like one
-    where the step is outstanding, and a matter the legal lead drafted and
-    signed off themselves should say that too, since the step is there and only
-    the note distinguishes it from a second pair of eyes.
+    where the step is outstanding, and a matter the Head of Legal drafted
+    should say that another Head of Legal approves it.
     """
     steps: list[dict] = []
     notes: list[str] = []
@@ -153,9 +152,8 @@ def derive_chain(context: ChainContext) -> tuple[str, list[dict], list[str]]:
 
     if context.drafter_is_head:
         notes.append(
-            "The legal lead drafted this, so their step is their own sign-off "
-            "rather than a second pair of eyes. Routing it to somebody who did not "
-            "read it would look like review and be none."
+            "The Head of Legal drafted this, so another Head of Legal approves it. "
+            "Nobody approves their own work."
         )
     steps.append(HEAD_STEP)
 

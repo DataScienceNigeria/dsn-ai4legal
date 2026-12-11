@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { Delegation, EmergencyAccessSection } from "@/components/app/access-admin";
+import { AuditEngagements } from "@/components/app/audit-engagements";
 import { ConnectorsSection } from "@/components/app/connector-admin";
 import { Icon, type IconName } from "@/components/app/icons";
 import { DisposalQueueSection, LegalHoldsSection } from "@/components/app/legal-hold-admin";
@@ -50,7 +51,18 @@ import type {
   UserRow,
 } from "@/lib/types";
 import type { OrganisationSignatoryRow } from "@/lib/types-master";
-import { cn, decisionTone, entityTone, formatDateTime, titleCase } from "@/lib/utils";
+import { ROLE_LABELS, cn, decisionTone, entityTone, formatDateTime, titleCase } from "@/lib/utils";
+
+type ExportListRow = ExportRow & {
+  requested_by_me?: boolean;
+  scope?: { matter_number?: string } | null;
+  can_download?: boolean;
+  expires_at?: string | null;
+};
+
+type DeletionListRow = DeletionRow & { requested_by_me?: boolean };
+
+const roleLabel = (role: string) => ROLE_LABELS[role] ?? titleCase(role);
 
 const RETENTION_COLS = "minmax(10rem,1fr) 6.875rem 8.75rem 8.125rem minmax(20rem,1.6fr)";
 const EXPORT_COLS = "9.375rem minmax(0,1.4fr) 7.5rem 10rem 11rem";
@@ -100,21 +112,35 @@ const RECORD_CLASSES = [
   "audit_event",
 ];
 
+const WAITING_FOR_OTHER = "Waiting for another Head of Legal or a member of Management";
+
 function SecondApproval({
   status,
   decidedAt,
   busy,
+  canDecide,
+  mine,
   onDecide,
 }: Readonly<{
   status: string;
   decidedAt: string | null;
   busy: boolean;
+  canDecide: boolean;
+  mine: boolean;
   onDecide: (approve: boolean) => void;
 }>) {
   if (status !== "pending") {
     return (
       <span className="whitespace-nowrap text-xs text-muted-foreground">
         {decidedAt === null ? "Not decided" : formatDateTime(decidedAt)}
+      </span>
+    );
+  }
+  if (!canDecide || mine) {
+    const text = mine ? WAITING_FOR_OTHER : "Awaiting the Head of Legal or Management";
+    return (
+      <span className="block truncate text-xs text-muted-foreground" title={text}>
+        {text}
       </span>
     );
   }
@@ -139,6 +165,7 @@ function CertificateCell({ reference }: Readonly<{ reference: string | null }>) 
 
 function Retention() {
   const { has } = useRoles();
+  const holds = has("head_of_legal");
   const policies = useApi<RetentionRow[]>("/retention");
   const [reason, setReason] = React.useState<Record<string, string>>({});
   const rows = policies.data ?? [];
@@ -157,7 +184,9 @@ function Retention() {
   return (
     <div className="space-y-4">
       <Notice tone="info" title="Legal holds">
-        A legal hold prevents deletion until it is lifted by an authorised person.
+        {holds
+          ? "A legal hold prevents deletion until it is lifted by an authorised person."
+          : "A legal hold prevents deletion until it is lifted. Only the Head of Legal places or lifts one."}
       </Notice>
 
       {toggle.error ? (
@@ -228,7 +257,14 @@ function Retention() {
                   </Pill>
                 </div>
                 <div className="flex min-w-0 items-center gap-2">
-                  {policy.legal_hold ? (
+                  {!holds ? (
+                    <p
+                      className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                      title={policy.hold_reason ?? undefined}
+                    >
+                      {policy.legal_hold ? policy.hold_reason : "Head of Legal only"}
+                    </p>
+                  ) : policy.legal_hold ? (
                     <>
                       <p
                         className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
@@ -288,8 +324,13 @@ function Retention() {
 }
 
 function Boundary() {
-  const exports = useApi<ExportRow[]>("/exports");
-  const deletions = useApi<DeletionRow[]>("/deletions");
+  const { has } = useRoles();
+  const canDecide = has("head_of_legal", "management");
+  const canRequestExport = has("head_of_legal", "auditor");
+  const canCertify = has("head_of_legal");
+  const exports = useApi<ExportListRow[]>("/exports");
+  const seesDeletions = has("admin", "head_of_legal", "auditor", "management");
+  const deletions = useApi<DeletionListRow[]>(seesDeletions ? "/deletions" : null);
   const [form, setForm] = React.useState({ record_class: RECORD_CLASSES[0], reason: "" });
   const [certificates, setCertificates] = React.useState<Record<string, string>>({});
 
@@ -357,7 +398,9 @@ function Boundary() {
   return (
     <div className="space-y-4">
       <Notice tone="warn" title="Export and deletion">
-        Exports and deletions require a second authorised approver.
+        {canDecide
+          ? "Exports and deletions need a second approval from another Head of Legal or a member of Management. Nobody approves their own request."
+          : "Exports and deletions need a second approval from the Head of Legal or Management. This view is read only for your role."}
       </Notice>
 
       {error ? <Refusal title="That action was refused" reason={error.message} /> : null}
@@ -396,6 +439,7 @@ function Boundary() {
         }}
       />
 
+      {canRequestExport ? (
       <Card>
         <CardHeader
           title="Request an export"
@@ -435,6 +479,7 @@ function Boundary() {
           </div>
         </CardBody>
       </Card>
+      ) : null}
 
       <FilterBar>
         <div className="text-sm text-muted-foreground">
@@ -475,7 +520,14 @@ function Boundary() {
           >
             {exportPage.pageRows.map((row) => (
               <Row key={row.id} cols={EXPORT_COLS}>
-                <div className="truncate text-sm">{titleCase(row.record_class)}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm">
+                    {row.record_class === "matter_export" ? "Matter export" : titleCase(row.record_class)}
+                  </div>
+                  {row.record_class === "matter_export" && row.scope?.matter_number ? (
+                    <Mono className="block truncate">{row.scope.matter_number}</Mono>
+                  ) : null}
+                </div>
                 <div className="truncate text-sm" title={row.reason}>{row.reason}</div>
                 <div>
                   <Pill tone={decisionTone(row.status)}>{titleCase(row.status)}</Pill>
@@ -485,11 +537,13 @@ function Boundary() {
                     status={row.status}
                     decidedAt={row.decided_at}
                     busy={decideExport.busy}
+                    canDecide={canDecide}
+                    mine={Boolean(row.requested_by_me)}
                     onDecide={(approve) => setDeciding({ kind: "export", id: row.id, approve })}
                   />
                 </div>
                 <div>
-                  {(row as unknown as { can_download?: boolean }).can_download ? (
+                  {row.can_download ? (
                     <div className="flex min-w-0 items-center gap-2">
                       <Button
                         size="sm"
@@ -500,7 +554,7 @@ function Boundary() {
                       >
                         Download
                       </Button>
-                      <ExpiryNote expiresAt={(row as unknown as { expires_at?: string | null }).expires_at ?? null} />
+                      <ExpiryNote expiresAt={row.expires_at ?? null} />
                     </div>
                   ) : (
                     <span
@@ -518,6 +572,7 @@ function Boundary() {
         <Pager paged={exportPage} noun="exports" />
       </Card>
 
+      {seesDeletions ? (
       <Card>
         <CardHeader
           title="Deletion requests"
@@ -553,8 +608,16 @@ function Boundary() {
                     reference={row.certificate_reference ?? certificates[row.id] ?? null}
                   />
                 </div>
-                <div className="flex gap-2 whitespace-nowrap">
-                  {row.status === "pending" ? (
+                <div className="flex min-w-0 gap-2 whitespace-nowrap">
+                  {row.status === "pending" && (!canDecide || row.requested_by_me) ? (
+                    <span
+                      className="block truncate text-xs text-muted-foreground"
+                      title={row.requested_by_me ? WAITING_FOR_OTHER : "Awaiting the Head of Legal or Management"}
+                    >
+                      {row.requested_by_me ? WAITING_FOR_OTHER : "Awaiting the Head of Legal or Management"}
+                    </span>
+                  ) : null}
+                  {row.status === "pending" && canDecide && !row.requested_by_me ? (
                     <>
                       <Button
                         size="sm"
@@ -574,7 +637,7 @@ function Boundary() {
                       </Button>
                     </>
                   ) : null}
-                  {row.status === "approved" && row.certificate_reference === null ? (
+                  {canCertify && row.status === "approved" && row.certificate_reference === null ? (
                     <Button
                       size="sm"
                       disabled={issueCertificate.busy} loading={issueCertificate.busy}
@@ -590,6 +653,7 @@ function Boundary() {
         </DataTable>
         <Pager paged={deletionPage} noun="deletions" />
       </Card>
+      ) : null}
     </div>
   );
 }
@@ -621,6 +685,24 @@ function Connectors() {
   it enrols nothing in its place. The next privileged act that person attempts
   refuses until they have enrolled a new device.
 */
+const IDENTITY_CHECKS = [
+  { id: "video_call", label: "Video call" },
+  { id: "in_person", label: "In person" },
+  { id: "call_back_known_number", label: "Called back on a known number" },
+  { id: "line_manager", label: "Confirmed by their line manager" },
+];
+
+function textProblem(value: string, what: string): string | null {
+  const length = value.trim().length;
+  if (length < 10) return `Give ${what} of at least 10 characters.`;
+  if (length > 500) return `Keep ${what} to 500 characters or fewer.`;
+  return null;
+}
+
+function focusById(id: string) {
+  globalThis.document?.getElementById(id)?.focus();
+}
+
 function ResetSecondFactor({
   user,
   onDone,
@@ -628,14 +710,61 @@ function ResetSecondFactor({
   const { has } = useRoles();
   const { me } = useSession();
   const [open, setOpen] = React.useState(false);
+  const [form, setForm] = React.useState({ reason: "", identity_check: "", identity_note: "" });
+  const [local, setLocal] = React.useState<Record<string, string>>({});
+  const prefix = `mfa-reset-${user.id}`;
 
-  const reset = useAction(async (reason: string) => {
-    await api(`/users/${user.id}/mfa/reset`, { method: "POST", body: { reason } });
+  const reset = useAction(async () => {
+    await api(`/users/${user.id}/mfa/reset`, {
+      method: "POST",
+      body: {
+        reason: form.reason.trim(),
+        identity_check: form.identity_check,
+        identity_note: form.identity_note.trim(),
+      },
+    });
     onDone();
     setOpen(false);
   });
 
   if (!has("admin") || user.id === me?.id) return null;
+
+  const server = reset.error?.fieldErrors ?? {};
+  const errorFor = (field: string) => local[field] ?? server[field] ?? null;
+  const formError =
+    Object.keys(local).length > 0
+      ? "Correct the fields marked in red."
+      : reset.error && Object.keys(server).length === 0
+        ? reset.error.message
+        : null;
+
+  function submit() {
+    const problems: Record<string, string> = {};
+    const reason = textProblem(form.reason, "a reason");
+    if (reason) problems.reason = reason;
+    if (!IDENTITY_CHECKS.some((one) => one.id === form.identity_check)) {
+      problems.identity_check = "Say how you confirmed it is really them.";
+    }
+    const note = textProblem(form.identity_note, "a note on the check");
+    if (note) problems.identity_note = note;
+    setLocal(problems);
+    const first = ["reason", "identity_check", "identity_note"].find((field) => problems[field]);
+    if (first) {
+      focusById(`${prefix}-${first}`);
+      return;
+    }
+    void reset.run();
+  }
+
+  const change = (field: keyof typeof form, value: string) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setLocal((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  };
 
   return (
     <>
@@ -643,20 +772,75 @@ function ResetSecondFactor({
         icon="shield"
         tone="destructive"
         label={`Reset the second factor for ${user.name}`}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setForm({ reason: "", identity_check: "", identity_note: "" });
+          setLocal({});
+          setOpen(true);
+        }}
       />
-      <Confirm
+      <Modal
         open={open}
         title={`Reset the second factor for ${user.name}`}
-        detail="Their authenticator and every recovery code stop working. They enrol a new device themselves, and until they do, anything needing a step-up refuses."
-        confirmLabel="Reset it"
-        destructive
-        reasonLabel="Why"
-        busy={reset.busy}
-        error={reset.error?.message}
-        onCancel={() => setOpen(false)}
-        onConfirm={(reason: string) => void reset.run(reason)}
-      />
+        subtitle="Their authenticator and every recovery code stop working, and every session they hold ends at once, so they are signed out everywhere. They enrol a new device themselves, and until they do, anything needing a step-up refuses."
+        width="sm"
+        onClose={() => setOpen(false)}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-3">
+            {formError ? (
+              <span role="alert" className="mr-auto text-xs text-destructive">
+                {formError}
+              </span>
+            ) : null}
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="destructive" loading={reset.busy} onClick={submit}>
+              Reset it and sign them out
+            </Button>
+          </div>
+        }
+      >
+        <Field
+          label="Why"
+          required
+          error={errorFor("reason")}
+          hint="Between 10 and 500 characters. Recorded against both accounts."
+        >
+          <Textarea
+            id={`${prefix}-reason`}
+            rows={2}
+            maxLength={500}
+            value={form.reason}
+            onChange={(event) => change("reason", event.target.value)}
+          />
+        </Field>
+        <Field label="How you confirmed it is them" required error={errorFor("identity_check")}>
+          <Select
+            id={`${prefix}-identity_check`}
+            value={form.identity_check}
+            onChange={(event) => change("identity_check", event.target.value)}
+          >
+            <option value="">Choose the check you made</option>
+            {IDENTITY_CHECKS.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          label="What the check showed"
+          required
+          error={errorFor("identity_note")}
+          hint="Between 10 and 500 characters. For example who you spoke to and when."
+        >
+          <Textarea
+            id={`${prefix}-identity_note`}
+            rows={2}
+            maxLength={500}
+            value={form.identity_note}
+            onChange={(event) => change("identity_note", event.target.value)}
+          />
+        </Field>
+      </Modal>
       <StepUpGate action="Resetting someone else's second factor" state={reset} />
     </>
   );
@@ -766,12 +950,21 @@ const ENTITIES = ["DSN", "EAI"];
   role says.
 */
 function EntityChoice({
+  id,
   value,
+  disabled,
   onChange,
-}: Readonly<{ value: string[]; onChange: (next: string[]) => void }>) {
+}: Readonly<{
+  id?: string;
+  value: string[];
+  disabled?: boolean;
+  onChange: (next: string[]) => void;
+}>) {
   const current = value.length === 2 ? "both" : (value[0] ?? "DSN");
   return (
     <Select
+      id={id}
+      disabled={disabled}
       value={current}
       onChange={(event) =>
         onChange(event.target.value === "both" ? [...ENTITIES] : [event.target.value])
@@ -784,35 +977,102 @@ function EntityChoice({
   );
 }
 
+const LEGAL_ROLES = ["counsel", "head_of_legal"];
+
+const OWN_ROLES_NOTE =
+  "You cannot change your own roles. Another administrator makes that change, so every grant is somebody else's decision.";
+const LEGAL_ONLY_NOTE =
+  "The Head of Legal manages Legal roles only. Ask an administrator to change this person's roles or entities.";
+
 function RoleChoice({
+  id,
   value,
+  allowed,
+  disabled,
   onChange,
-}: Readonly<{ value: string[]; onChange: (next: string[]) => void }>) {
+}: Readonly<{
+  id?: string;
+  value: string[];
+  allowed: readonly string[];
+  disabled?: boolean;
+  onChange: (next: string[]) => void;
+}>) {
+  const shown = ASSIGNABLE_ROLES.filter((role) => allowed.includes(role) || value.includes(role));
   return (
     <div className="flex flex-wrap gap-1.5">
-      {ASSIGNABLE_ROLES.map((role) => {
+      {shown.map((role, index) => {
         const held = value.includes(role);
+        const locked = disabled || !allowed.includes(role);
         return (
           <button
             key={role}
+            id={index === 0 ? id : undefined}
             type="button"
+            disabled={locked}
+            aria-pressed={held}
             onClick={() =>
               onChange(held ? value.filter((one) => one !== role) : [...value, role])
             }
             className={cn(
-              "rounded-full border px-2.5 py-1 text-xs transition-colors",
+              "rounded-full border px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60",
               held
                 ? "border-primary bg-primary/15 text-foreground"
                 : "border-border text-muted-foreground hover:text-foreground",
             )}
           >
-            {titleCase(role)}
+            {roleLabel(role)}
           </button>
         );
       })}
     </div>
   );
 }
+
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+function nameProblem(value: string): string | null {
+  const length = value.trim().length;
+  if (length < 2) return "Give a name of at least 2 characters.";
+  if (length > 255) return "Keep the name to 255 characters or fewer.";
+  return null;
+}
+
+function ceilingProblem(value: string): string | null {
+  if (!/^\d+$/.test(value.trim())) return "Give a whole number from 1 to 100.";
+  const number = Number(value);
+  if (number < 1 || number > 100) return "Give a whole number from 1 to 100.";
+  return null;
+}
+
+function rolesProblem(roles: string[], allowed: readonly string[]): string | null {
+  if (roles.length === 0) return "Give at least one role.";
+  const outside = roles.filter((role) => !allowed.includes(role));
+  if (outside.length) return `You cannot give ${outside.map(roleLabel).join(", ")}.`;
+  return null;
+}
+
+function firstProblem(order: readonly string[], problems: Record<string, string>, prefix: string) {
+  const first = order.find((field) => problems[field]);
+  if (first) focusById(`${prefix}-${first}`);
+}
+
+function withoutKey(current: Record<string, string>, key: string) {
+  if (!(key in current)) return current;
+  const next = { ...current };
+  delete next[key];
+  return next;
+}
+
+function FormError({ message }: Readonly<{ message: string | null }>) {
+  if (!message) return null;
+  return (
+    <span role="alert" className="mr-auto text-xs text-destructive">
+      {message}
+    </span>
+  );
+}
+
+const ADD_ORDER = ["name", "work_email", "roles", "entities", "workload_ceiling", "password"] as const;
 
 /*
   Adding somebody used to mean editing the seed file, which in practice meant
@@ -821,44 +1081,90 @@ function RoleChoice({
   rather than what it was.
 */
 function AddPerson({ onDone }: Readonly<{ onDone: () => void }>) {
-  const [open, setOpen] = React.useState(false);
-  const [form, setForm] = React.useState({
+  const { has } = useRoles();
+  const allowed = has("admin") ? ASSIGNABLE_ROLES : LEGAL_ROLES;
+  const blank = () => ({
     name: "",
     work_email: "",
-    roles: ["requester"] as string[],
+    roles: [has("admin") ? "requester" : "counsel"] as string[],
     entities: ["DSN"] as string[],
     specialisms: [] as string[],
     workload_ceiling: "10",
     password: "",
   });
+  const [open, setOpen] = React.useState(false);
+  const [form, setForm] = React.useState(blank);
+  const [local, setLocal] = React.useState<Record<string, string>>({});
 
   const add = useAction(async () => {
     await api("/users", {
       method: "POST",
       body: {
-        name: form.name,
-        work_email: form.work_email,
+        name: form.name.trim(),
+        work_email: form.work_email.trim(),
         roles: form.roles,
         entities: form.entities,
         specialisms: form.specialisms,
-        workload_ceiling: Number(form.workload_ceiling) || 10,
+        workload_ceiling: Number(form.workload_ceiling),
         password: form.password,
       },
     });
     onDone();
     setOpen(false);
-    setForm({ ...form, name: "", work_email: "", password: "", specialisms: [] });
   });
 
-  const ready =
-    form.name.trim().length > 1 &&
-    /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.work_email.trim()) &&
-    form.roles.length > 0 &&
-    form.password.length >= 12;
+  const server = add.error?.fieldErrors ?? {};
+  const errorFor = (field: string) => local[field] ?? server[field] ?? null;
+  const formError =
+    Object.keys(local).length > 0
+      ? "Correct the fields marked in red."
+      : add.error && Object.keys(server).length === 0
+        ? add.error.message
+        : add.error
+          ? "Correct the fields marked in red."
+          : null;
+
+  React.useEffect(() => {
+    if (add.error) firstProblem(ADD_ORDER, add.error.fieldErrors, "add-person");
+  }, [add.error]);
+
+  const set = <K extends keyof ReturnType<typeof blank>>(key: K, value: ReturnType<typeof blank>[K]) => {
+    setForm((current) => ({ ...current, [key]: value }));
+    setLocal((current) => withoutKey(current, key));
+  };
+
+  function submit() {
+    const problems: Record<string, string> = {};
+    const name = nameProblem(form.name);
+    if (name) problems.name = name;
+    const email = form.work_email.trim();
+    if (!EMAIL_PATTERN.test(email)) problems.work_email = "Give a work email such as name@dsn.example.";
+    else if (email.length > 320) problems.work_email = "Keep the email to 320 characters or fewer.";
+    const roles = rolesProblem(form.roles, allowed);
+    if (roles) problems.roles = roles;
+    if (form.entities.length === 0) problems.entities = "Choose at least one entity.";
+    const ceiling = ceilingProblem(form.workload_ceiling);
+    if (ceiling) problems.workload_ceiling = ceiling;
+    if (form.password.length < 12) problems.password = "Use at least 12 characters.";
+    else if (form.password.length > 200) problems.password = "Keep the password to 200 characters or fewer.";
+    setLocal(problems);
+    if (Object.keys(problems).length) {
+      firstProblem(ADD_ORDER, problems, "add-person");
+      return;
+    }
+    void add.run();
+  }
 
   return (
     <>
-      <Button variant="primary" onClick={() => setOpen(true)}>
+      <Button
+        variant="primary"
+        onClick={() => {
+          setForm(blank());
+          setLocal({});
+          setOpen(true);
+        }}
+      >
         Add a person
       </Button>
       <Modal
@@ -867,56 +1173,71 @@ function AddPerson({ onDone }: Readonly<{ onDone: () => void }>) {
         subtitle="Roles say what they may do. Entities say where. Reach is the intersection, never the wider of the two."
         onClose={() => setOpen(false)}
         footer={
-          <>
+          <div className="flex w-full flex-wrap items-center justify-end gap-3">
+            <FormError message={formError} />
             <Button onClick={() => setOpen(false)}>Cancel</Button>
-            <Button variant="primary" disabled={!ready || add.busy} onClick={() => void add.run()}>
+            <Button variant="primary" loading={add.busy} onClick={submit}>
               {add.busy ? "Adding" : "Add them"}
             </Button>
-          </>
+          </div>
         }
       >
-        {add.error ? (
-          <Refusal
-            title="That person was not added"
-            reason={add.error.message}
-            reasons={Object.values(add.error.fieldErrors)}
-          />
-        ) : null}
-
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Name" required>
+          <Field label="Name" required error={errorFor("name")}>
             <Input
+              id="add-person-name"
+              maxLength={255}
               value={form.name}
-              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              onChange={(event) => set("name", event.target.value)}
             />
           </Field>
-          <Field label="Work email" required hint="This is also how they sign in.">
+          <Field label="Work email" required hint="This is also how they sign in." error={errorFor("work_email")}>
             <Input
+              id="add-person-work_email"
+              type="email"
+              maxLength={320}
               value={form.work_email}
-              onChange={(event) => setForm({ ...form, work_email: event.target.value })}
+              onChange={(event) => set("work_email", event.target.value)}
             />
           </Field>
         </div>
 
-        <Field label="Roles" required>
-          <RoleChoice value={form.roles} onChange={(roles) => setForm({ ...form, roles })} />
+        <Field
+          label="Roles"
+          required
+          error={errorFor("roles")}
+          hint={
+            has("admin")
+              ? null
+              : "The Head of Legal adds Legal Associates and Heads of Legal only. An administrator gives any other role."
+          }
+        >
+          <RoleChoice
+            id="add-person-roles"
+            value={form.roles}
+            allowed={allowed}
+            onChange={(roles) => set("roles", roles)}
+          />
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Entities" required>
+          <Field label="Entities" required error={errorFor("entities")}>
             <EntityChoice
+              id="add-person-entities"
               value={form.entities}
-              onChange={(entities) => setForm({ ...form, entities })}
+              onChange={(entities) => set("entities", entities)}
             />
           </Field>
           <Field
             label="Most open matters at once"
-            hint="The proposal will not put an eleventh matter on somebody set to ten."
+            hint="From 1 to 100. The proposal will not put an eleventh matter on somebody set to ten."
+            error={errorFor("workload_ceiling")}
           >
             <Input
+              id="add-person-workload_ceiling"
               inputMode="numeric"
               value={form.workload_ceiling}
-              onChange={(event) => setForm({ ...form, workload_ceiling: event.target.value })}
+              onChange={(event) => set("workload_ceiling", event.target.value)}
             />
           </Field>
         </div>
@@ -927,7 +1248,7 @@ function AddPerson({ onDone }: Readonly<{ onDone: () => void }>) {
         >
           <SpecialismChoice
             value={form.specialisms}
-            onChange={(specialisms) => setForm({ ...form, specialisms })}
+            onChange={(specialisms) => set("specialisms", specialisms)}
           />
         </Field>
 
@@ -935,11 +1256,14 @@ function AddPerson({ onDone }: Readonly<{ onDone: () => void }>) {
           label="First password"
           required
           hint="At least 12 characters. You will know it, so they are expected to change it."
+          error={errorFor("password")}
         >
           <PasswordInput
+            id="add-person-password"
             autoComplete="new-password"
+            maxLength={200}
             value={form.password}
-            onChange={(event) => setForm({ ...form, password: event.target.value })}
+            onChange={(event) => set("password", event.target.value)}
           />
         </Field>
       </Modal>
@@ -948,10 +1272,22 @@ function AddPerson({ onDone }: Readonly<{ onDone: () => void }>) {
   );
 }
 
+const EDIT_ORDER = ["name", "roles", "entities", "workload_ceiling", "reason"] as const;
+
 function EditPerson({
   user,
   onDone,
 }: Readonly<{ user: UserRow; onDone: () => void }>) {
+  const { has } = useRoles();
+  const { me } = useSession();
+  const actorIsAdmin = has("admin");
+  const self = user.id === me?.id;
+  const legalOnly = user.roles.length > 0 && user.roles.every((role) => LEGAL_ROLES.includes(role));
+  const rolesLocked = self || (!actorIsAdmin && !legalOnly);
+  const entitiesLocked = !actorIsAdmin && !legalOnly;
+  const allowed = actorIsAdmin ? ASSIGNABLE_ROLES : LEGAL_ROLES;
+  const prefix = `edit-person-${user.id}`;
+
   const [open, setOpen] = React.useState(false);
   const [roles, setRoles] = React.useState(user.roles);
   const [entities, setEntities] = React.useState(user.entities);
@@ -959,23 +1295,67 @@ function EditPerson({
   const [specialisms, setSpecialisms] = React.useState(user.specialisms);
   const [ceiling, setCeiling] = React.useState(String(user.workload_ceiling));
   const [reason, setReason] = React.useState("");
+  const [local, setLocal] = React.useState<Record<string, string>>({});
 
   const save = useAction(async () => {
     await api(`/users/${user.id}`, {
       method: "PATCH",
       body: {
-        name,
-        roles,
-        entities,
+        name: name.trim(),
+        ...(rolesLocked ? {} : { roles }),
+        ...(entitiesLocked ? {} : { entities }),
         specialisms,
-        workload_ceiling: Number(ceiling) || user.workload_ceiling,
-        reason,
+        workload_ceiling: Number(ceiling),
+        reason: reason.trim(),
       },
     });
     onDone();
     setOpen(false);
     setReason("");
   });
+
+  const server = save.error?.fieldErrors ?? {};
+  const errorFor = (field: string) => local[field] ?? server[field] ?? null;
+  const formError =
+    Object.keys(local).length > 0
+      ? "Correct the fields marked in red."
+      : save.error && Object.keys(server).length === 0
+        ? save.error.message
+        : save.error
+          ? "Correct the fields marked in red."
+          : null;
+
+  React.useEffect(() => {
+    if (save.error) firstProblem(EDIT_ORDER, save.error.fieldErrors, prefix);
+  }, [save.error, prefix]);
+
+  const clear = (field: string) => setLocal((current) => withoutKey(current, field));
+
+  function submit() {
+    const problems: Record<string, string> = {};
+    const nameIssue = nameProblem(name);
+    if (nameIssue) problems.name = nameIssue;
+    if (!rolesLocked) {
+      const changed = [
+        ...roles.filter((role) => !user.roles.includes(role)),
+        ...user.roles.filter((role) => !roles.includes(role)),
+      ];
+      if (roles.length === 0) problems.roles = "Give at least one role.";
+      else if (changed.some((role) => !allowed.includes(role))) problems.roles = LEGAL_ONLY_NOTE;
+    }
+    if (!entitiesLocked && entities.length === 0) problems.entities = "Choose at least one entity.";
+    const ceilingIssue = ceilingProblem(ceiling);
+    if (ceilingIssue) problems.workload_ceiling = ceilingIssue;
+    const length = reason.trim().length;
+    if (length < 4) problems.reason = "Say why, in at least 4 characters.";
+    else if (length > 500) problems.reason = "Keep the reason to 500 characters or fewer.";
+    setLocal(problems);
+    if (Object.keys(problems).length) {
+      firstProblem(EDIT_ORDER, problems, prefix);
+      return;
+    }
+    void save.run();
+  }
 
   return (
     <>
@@ -988,6 +1368,8 @@ function EditPerson({
           setEntities(user.entities);
           setSpecialisms(user.specialisms);
           setCeiling(String(user.workload_ceiling));
+          setReason("");
+          setLocal({});
           setOpen(true);
         }}
       />
@@ -997,43 +1379,79 @@ function EditPerson({
         subtitle={user.work_email}
         onClose={() => setOpen(false)}
         footer={
-          <>
+          <div className="flex w-full flex-wrap items-center justify-end gap-3">
+            <FormError message={formError} />
             <Button onClick={() => setOpen(false)}>Cancel</Button>
-            <Button
-              variant="primary"
-              disabled={roles.length === 0 || reason.trim().length < 4 || save.busy}
-              onClick={() => void save.run()}
-            >
+            <Button variant="primary" loading={save.busy} onClick={submit}>
               {save.busy ? "Saving" : "Save"}
             </Button>
-          </>
+          </div>
         }
       >
-        {save.error ? (
-          <Refusal
-            title="That change was refused"
-            reason={save.error.message}
-            reasons={Object.values(save.error.fieldErrors)}
+        <Field label="Name" required error={errorFor("name")}>
+          <Input
+            id={`${prefix}-name`}
+            maxLength={255}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              clear("name");
+            }}
           />
-        ) : null}
-
-        <Field label="Name" required>
-          <Input value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
 
-        <Field label="Roles" required>
-          <RoleChoice value={roles} onChange={setRoles} />
+        <Field
+          label="Roles"
+          required={!rolesLocked}
+          error={errorFor("roles")}
+          hint={
+            self
+              ? OWN_ROLES_NOTE
+              : rolesLocked
+                ? LEGAL_ONLY_NOTE
+                : actorIsAdmin
+                  ? null
+                  : "The Head of Legal gives or removes Legal Associate and Head of Legal only."
+          }
+        >
+          <RoleChoice
+            id={`${prefix}-roles`}
+            value={roles}
+            allowed={allowed}
+            disabled={rolesLocked}
+            onChange={(next) => {
+              setRoles(next);
+              clear("roles");
+            }}
+          />
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Entities" required>
-            <EntityChoice value={entities} onChange={setEntities} />
+          <Field
+            label="Entities"
+            required={!entitiesLocked}
+            error={errorFor("entities")}
+            hint={entitiesLocked ? "Only an administrator changes the entities of somebody outside the Legal team." : null}
+          >
+            <EntityChoice
+              id={`${prefix}-entities`}
+              value={entities}
+              disabled={entitiesLocked}
+              onChange={(next) => {
+                setEntities(next);
+                clear("entities");
+              }}
+            />
           </Field>
-          <Field label="Most open matters at once">
+          <Field label="Most open matters at once" hint="From 1 to 100." error={errorFor("workload_ceiling")}>
             <Input
+              id={`${prefix}-workload_ceiling`}
               inputMode="numeric"
               value={ceiling}
-              onChange={(event) => setCeiling(event.target.value)}
+              onChange={(event) => {
+                setCeiling(event.target.value);
+                clear("workload_ceiling");
+              }}
             />
           </Field>
         </div>
@@ -1045,8 +1463,21 @@ function EditPerson({
           <SpecialismChoice value={specialisms} onChange={setSpecialisms} />
         </Field>
 
-        <Field label="Why" required hint="Recorded beside what it was before.">
-          <Textarea value={reason} onChange={(event) => setReason(event.target.value)} />
+        <Field
+          label="Why"
+          required
+          hint="Between 4 and 500 characters. Recorded beside what it was before."
+          error={errorFor("reason")}
+        >
+          <Textarea
+            id={`${prefix}-reason`}
+            maxLength={500}
+            value={reason}
+            onChange={(event) => {
+              setReason(event.target.value);
+              clear("reason");
+            }}
+          />
         </Field>
       </Modal>
       <StepUpGate action="Changing what somebody reaches" state={save} />
@@ -1166,7 +1597,10 @@ function Suspend({ user, onDone }: Readonly<{ user: UserRow; onDone: () => void 
 
 function People() {
   const { has } = useRoles();
+  const { me } = useSession();
   const canWrite = has("admin", "head_of_legal");
+  const isAdmin = has("admin");
+  const delegates = has("head_of_legal");
   const users = useApi<UserRow[]>("/users");
   const [roleFilter, setRoleFilter] = React.useState("all");
   const [entityFilter, setEntityFilter] = React.useState("all");
@@ -1186,7 +1620,11 @@ function People() {
   return (
     <div className="space-y-4">
       <Notice tone="info" title="People and access">
-        Manage roles, organisation access and practice areas.
+        {isAdmin
+          ? "Manage accounts, roles, organisation access and practice areas. Nobody changes their own roles."
+          : canWrite
+            ? "The Head of Legal manages Legal Associate and Head of Legal roles and sets delegations. An administrator changes any other role, passwords and suspensions. Nobody changes their own roles."
+            : "Roles, organisation access and practice areas."}
       </Notice>
 
       <FilterBar>
@@ -1196,7 +1634,12 @@ function People() {
             label="Role"
             value={roleFilter}
             onChange={setRoleFilter}
-            options={optionsFrom(everyone.flatMap((user) => user.roles))}
+            options={[
+              ALL_OPTION,
+              ...[...new Set(everyone.flatMap((user) => user.roles))]
+                .sort()
+                .map((id) => ({ id, label: roleLabel(id) })),
+            ]}
           />
           <FilterSelect
             label="Entity"
@@ -1280,14 +1723,16 @@ function People() {
                 {canWrite ? (
                   <div className="flex items-center gap-1.5 whitespace-nowrap">
                     <EditPerson user={user} onDone={() => users.reload()} />
-                    <SetPassword user={user} onDone={() => users.reload()} />
+                    {isAdmin ? <SetPassword user={user} onDone={() => users.reload()} /> : null}
                     <ResetSecondFactor user={user} onDone={() => users.reload()} />
-                    <Suspend user={user} onDone={() => users.reload()} />
-                    <Delegation
-                      user={user}
-                      people={users.data ?? []}
-                      onDone={() => users.reload()}
-                    />
+                    {isAdmin ? <Suspend user={user} onDone={() => users.reload()} /> : null}
+                    {delegates ? (
+                      <Delegation
+                        user={user}
+                        people={everyone.filter((person) => person.id !== me?.id)}
+                        onDone={() => users.reload()}
+                      />
+                    ) : null}
                   </div>
                 ) : null}
               </Row>
@@ -1303,8 +1748,8 @@ function People() {
 function RolePills({ roles }: Readonly<{ roles: string[] }>) {
   const [first, ...rest] = roles;
   return (
-    <div className="flex min-w-0 flex-nowrap items-center gap-1" title={roles.map(titleCase).join(", ")}>
-      {first ? <Pill tone="neutral">{titleCase(first)}</Pill> : null}
+    <div className="flex min-w-0 flex-nowrap items-center gap-1" title={roles.map(roleLabel).join(", ")}>
+      {first ? <Pill tone="neutral">{roleLabel(first)}</Pill> : null}
       {rest.length ? <Pill tone="neutral">{`+${rest.length}`}</Pill> : null}
     </div>
   );
@@ -1385,7 +1830,7 @@ function AuditDetail({ event }: Readonly<{ event: AuditRow }>) {
               ["Session", event.session_id ?? "Not recorded"],
               ["Entity", event.entity ?? "None"],
               ["Position", `#${event.sequence}`],
-              ["Action", event.action.replaceAll("_", " ")],
+              ["Action", actionLabel(event.action)],
               ["Object", `${event.object_type}${event.object_id ? ` ${event.object_id}` : ""}`],
             ]}
           />
@@ -1423,6 +1868,22 @@ const AUDIT_RANGES = [
   { id: "custom", label: "Between" },
 ];
 
+const AUDIT_RESULTS = [
+  { id: "all", label: "All" },
+  { id: "success", label: "Success" },
+  { id: "failure", label: "Failure" },
+];
+
+const ACTION_LABELS: Record<string, string> = {
+  access_refused: "Access refused",
+  approval_attempt_failed: "Approval attempt failed",
+  signature_attempt_failed: "Signature attempt failed",
+  export_attempt_failed: "Export attempt failed",
+  deletion_attempt_failed: "Deletion attempt failed",
+};
+
+const actionLabel = (action: string) => ACTION_LABELS[action] ?? action.replaceAll("_", " ");
+
 function Audit() {
   const { has } = useRoles();
   const [search, setSearch] = React.useState("");
@@ -1441,17 +1902,17 @@ function Audit() {
     return {};
   }, [range, from, to]);
 
-  const filter = query({ q: search.trim() || undefined, ...bounds });
+  const [resultFilter, setResultFilter] = React.useState("all");
+  const filter = query({
+    q: search.trim() || undefined,
+    ...bounds,
+    result: resultFilter === "all" ? undefined : resultFilter,
+  });
   const events = useApi<AuditRow[]>(`/audit/events${filter}`, [filter]);
   const verify = useApi<{ reconciled: boolean; message: string }>(
     has("admin", "auditor") ? "/audit/verify" : null,
   );
-  const [resultFilter, setResultFilter] = React.useState("all");
-  const allEvents = React.useMemo(() => events.data ?? [], [events.data]);
-  const rows = React.useMemo(
-    () => allEvents.filter((event) => resultFilter === "all" || event.result === resultFilter),
-    [allEvents, resultFilter],
-  );
+  const rows = React.useMemo(() => events.data ?? [], [events.data]);
   const paged = usePaged(rows);
 
   /*
@@ -1509,7 +1970,7 @@ function Audit() {
             label="Result"
             value={resultFilter}
             onChange={setResultFilter}
-            options={optionsFrom(allEvents.map((event) => event.result))}
+            options={AUDIT_RESULTS}
           />
           <Button size="sm" className="whitespace-nowrap" disabled={save.busy} loading={save.busy} onClick={() => void save.run()}>
             <Icon name="archive" className="h-4 w-4" />
@@ -1552,7 +2013,7 @@ function Audit() {
                   <div className="truncate text-sm" title={event.actor_label}>{event.actor_label}</div>
                   <div className="min-w-0">
                     <div className="truncate text-sm" title={event.description || undefined}>
-                      {event.description || event.action.replaceAll("_", " ")}
+                      {event.description || actionLabel(event.action)}
                     </div>
                     <div className="truncate text-xs text-muted-foreground" title={event.detail ?? undefined}>
                       {event.detail || event.object_type.replaceAll("_", " ")}
@@ -1683,6 +2144,7 @@ function OrganisationCard({
           {ORGANISATION_FIELDS.map((field) => (
             <Field key={field.name} label={field.label} hint={field.hint}>
               <Input
+                readOnly={!isHeadOfLegal}
                 value={value(field.name)}
                 onChange={(event) =>
                   setDraft((previous) => ({ ...previous, [field.name]: event.target.value }))
@@ -1694,14 +2156,23 @@ function OrganisationCard({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Short name" error={save.error?.fieldErrors?.short_name}>
-            <Input value={shortName} onChange={(event) => setShortName(event.target.value)} />
+            <Input
+              readOnly={!isHeadOfLegal}
+              value={shortName}
+              onChange={(event) => setShortName(event.target.value)}
+            />
           </Field>
           <Field
             label="Former names"
             hint="One name per line."
             error={save.error?.fieldErrors?.former_names}
           >
-            <Textarea rows={2} value={formerText} onChange={(event) => setFormerText(event.target.value)} />
+            <Textarea
+              rows={2}
+              readOnly={!isHeadOfLegal}
+              value={formerText}
+              onChange={(event) => setFormerText(event.target.value)}
+            />
           </Field>
         </div>
 
@@ -1726,8 +2197,19 @@ function OrganisationCard({
           />
         ) : null}
 
+        {isHeadOfLegal ? null : (
+          <p className="text-xs text-muted-foreground">
+            Read only. Only the Head of Legal changes an organisation&apos;s details.
+          </p>
+        )}
+        {isHeadOfLegal ? (
         <Actions>
-          <Button variant="primary" disabled={!changed || save.busy} onClick={() => setConfirmingSave(true)}>
+          <Button
+            variant="primary"
+            disabled={!changed || save.busy}
+            title={changed ? undefined : "Change a field to save."}
+            onClick={() => setConfirmingSave(true)}
+          >
             {save.busy ? "Saving" : "Save organisation details"}
           </Button>
           {changed ? (
@@ -1743,6 +2225,7 @@ function OrganisationCard({
             </Button>
           ) : null}
         </Actions>
+        ) : null}
 
         {isHeadOfLegal ? <OrganisationSignatories entityCode={record.entity_code} /> : null}
       </CardBody>
@@ -1915,7 +2398,7 @@ function Organisations() {
         ) : null}
       </DataState>
       <p className="text-xs text-muted-foreground">
-        {`Switch organisation to view or edit ${other}'s details.`}
+        {`Switch organisation to see ${other}'s details.`}
       </p>
     </div>
   );
@@ -2063,47 +2546,64 @@ function QualitySamples() {
 }
 
 export default function Administration() {
-  const [tab, setTab] = React.useState("retention");
   const { has } = useRoles();
-  const seesRetired = has("head_of_legal", "admin");
-  const seesPeople = has("admin", "head_of_legal", "counsel");
-  const breaksGlass = has("head_of_legal");
+  const admin = has("admin");
+  const headOfLegal = has("head_of_legal");
+  const auditor = has("auditor");
+  const counsel = has("counsel");
+  const management = has("management");
+  const runsPlatform = admin || headOfLegal;
+
+  const tabs = [
+    ...(runsPlatform || auditor || counsel ? [{ id: "retention", label: "Retention and holds" }] : []),
+    ...(runsPlatform || auditor || counsel || management
+      ? [{ id: "boundary", label: "Export and deletion" }]
+      : []),
+    ...(runsPlatform ? [{ id: "connectors", label: "Connectors" }] : []),
+    ...(runsPlatform || counsel ? [{ id: "people", label: "People" }] : []),
+    ...(runsPlatform ? [{ id: "organisation", label: "Organisation" }] : []),
+    ...(runsPlatform || auditor || counsel ? [{ id: "security", label: "Your security" }] : []),
+    ...(headOfLegal || counsel || auditor ? [{ id: "quality", label: "Quality sample" }] : []),
+    ...(runsPlatform ? [{ id: "cleanup", label: "Test data" }] : []),
+    ...(headOfLegal ? [{ id: "retired", label: "Retired library" }] : []),
+    ...(headOfLegal ? [{ id: "emergency", label: "Emergency access" }] : []),
+    ...(headOfLegal || auditor ? [{ id: "engagements", label: "Audit engagements" }] : []),
+    ...(runsPlatform || auditor ? [{ id: "audit", label: "Audit" }] : []),
+  ];
+  const [chosen, setTab] = React.useState<string | null>(null);
+  const tab = chosen && tabs.some((one) => one.id === chosen) ? chosen : (tabs[0]?.id ?? "");
 
   return (
     <div className="space-y-6">
       <PageTitle
         title="Administration"
-        subtitle="Manage people, organisation details, integrations, retention and audit records."
+        subtitle={
+          tabs.length === 1 && tab === "boundary"
+            ? "Approve or refuse export and deletion requests."
+            : "Manage people, organisation details, integrations, retention and audit records."
+        }
       />
 
-      <Tabs
-        tabs={[
-          { id: "retention", label: "Retention and holds" },
-          { id: "boundary", label: "Export and deletion" },
-          { id: "connectors", label: "Connectors" },
-          ...(seesPeople ? [{ id: "people", label: "People" }] : []),
-          { id: "organisation", label: "Organisation" },
-          { id: "security", label: "Your security" },
-          { id: "quality", label: "Quality sample" },
-          ...(seesRetired ? [{ id: "cleanup", label: "Test data" }] : []),
-          ...(seesRetired ? [{ id: "retired", label: "Retired library" }] : []),
-          ...(breaksGlass ? [{ id: "emergency", label: "Emergency access" }] : []),
-          { id: "audit", label: "Audit" },
-        ]}
-        active={tab}
-        onChange={setTab}
-      />
+      {tabs.length === 0 ? (
+        <Refusal
+          title="Administration is not available to you"
+          reason="Your roles do not include any part of this page."
+        />
+      ) : (
+        <Tabs tabs={tabs} active={tab} onChange={setTab} />
+      )}
 
       {tab === "retention" ? <Retention /> : null}
       {tab === "boundary" ? <Boundary /> : null}
       {tab === "connectors" ? <Connectors /> : null}
-      {tab === "people" && seesPeople ? <People /> : null}
+      {tab === "people" ? <People /> : null}
       {tab === "organisation" ? <Organisations /> : null}
       {tab === "security" ? <MfaEnrolment /> : null}
       {tab === "quality" ? <QualitySamples /> : null}
-      {tab === "cleanup" && seesRetired ? <TestDataCleanup /> : null}
-      {tab === "retired" && seesRetired ? <RetiredLibrary /> : null}
-      {tab === "emergency" && breaksGlass ? <EmergencyAccessSection /> : null}
+      {tab === "cleanup" ? <TestDataCleanup /> : null}
+      {tab === "retired" ? <RetiredLibrary /> : null}
+      {tab === "emergency" ? <EmergencyAccessSection /> : null}
+      {tab === "engagements" ? <AuditEngagements /> : null}
       {tab === "audit" ? <Audit /> : null}
     </div>
   );

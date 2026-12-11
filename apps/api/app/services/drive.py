@@ -1,18 +1,24 @@
 """Google Drive, where the team reviews a generated agreement.
 
-The platform does not create or share anything in Drive. A person uploads the
-generated file to a Shared Drive and saves its link on the document. When the
-review is finished, the platform fetches the file as it stands at that moment,
-through a Google service account that is a member of the Shared Drive.
+A person sends a generated draft to the legal Shared Drive with one click. The
+platform uploads it into a folder named after the matter, converted to a Google
+Doc, and saves the link on the document. A link to a file uploaded by hand is
+still accepted. When the review is finished, the platform fetches the file as
+it stands at that moment.
 
-The service account key is a file outside the repository, named by
-GOOGLE_SERVICE_ACCOUNT_KEY_FILE. Its scope is read-only.
+All of it goes through a Google service account that is a Contributor on the
+Shared Drive named by GOOGLE_DRIVE_SHARED_DRIVE_ID. The token asks for the full
+Drive scope because the narrower drive.file scope cannot read a file a person
+uploaded by hand; what the account can reach is set by its Shared Drive
+membership. It never shares, moves or deletes anything. The key is a file
+outside the repository, named by GOOGLE_SERVICE_ACCOUNT_KEY_FILE.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -25,8 +31,10 @@ from fastapi import status
 from app.core.config import settings
 from app.core.errors import PlatformError, ValidationFailed
 
-SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+SCOPE = "https://www.googleapis.com/auth/drive"
 FILES = "https://www.googleapis.com/drive/v3/files"
+UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
+FOLDER = "application/vnd.google-apps.folder"
 GOOGLE_DOC = "application/vnd.google-apps.document"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MAX_LINK_LENGTH = 2048
@@ -173,17 +181,23 @@ def _reason(response: httpx.Response) -> str:
 
 
 def _get(url: str, params: dict) -> httpx.Response:
+    return _request("GET", url, params)
+
+
+def _request(
+    method: str, url: str, params: dict, missing: str | None = None, **kwargs
+) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {_access_token()}", **kwargs.pop("headers", {})}
     try:
-        response = httpx.get(
-            url,
-            params=params,
-            headers={"Authorization": f"Bearer {_access_token()}"},
-            timeout=TIMEOUT,
+        response = httpx.request(
+            method, url, params=params, headers=headers, timeout=TIMEOUT, **kwargs
         )
     except httpx.HTTPError as exc:
         raise DriveUnavailable("Google Drive could not be reached. Try again shortly.") from exc
     if response.status_code == 200:
         return response
+    if response.status_code == 404 and missing:
+        raise DriveRefused(missing)
     if response.status_code == 404:
         raise DriveRefused(
             "The platform cannot see that file. Check it is in a Shared Drive the "
@@ -191,6 +205,11 @@ def _get(url: str, params: dict) -> httpx.Response:
         )
     if response.status_code == 403 and _reason(response) == "exportSizeLimitExceeded":
         raise DriveRefused("That Google Doc is too large for Google to export.")
+    if response.status_code == 403 and method != "GET":
+        raise DriveRefused(
+            "The platform's service account cannot add files to the legal Shared Drive. "
+            "Make it a Contributor on that drive."
+        )
     if response.status_code == 403:
         raise DriveRefused("The platform's service account is not allowed to read that file.")
     if response.status_code == 401:
@@ -199,12 +218,11 @@ def _get(url: str, params: dict) -> httpx.Response:
 
 
 META_FIELDS = (
-    "name,mimeType,version,modifiedTime,trashed,size,"
-    "lastModifyingUser(displayName,emailAddress)"
+    "name,mimeType,version,modifiedTime,trashed,size,lastModifyingUser(displayName,emailAddress)"
 )
 
 
-def _guard_and_log(session, entity, file_id: str) -> None:
+def _guard_and_log(session, entity, file_id: str, purpose: str = "Google Drive file read") -> None:
     if session is None:
         return
     from app.domain.enums import DataClass
@@ -215,7 +233,7 @@ def _guard_and_log(session, entity, file_id: str) -> None:
     log_egress(
         session,
         "google_drive",
-        "Google Drive file read",
+        purpose,
         DataClass.CONFIDENTIAL,
         record_reference=entity,
         result="success",
@@ -266,3 +284,110 @@ def download(file_id: str, meta: DriveMeta, session=None, entity=None) -> DriveF
 def fetch(file_id: str, session=None, entity=None) -> DriveFile:
     meta = metadata(file_id, session=session, entity=entity)
     return download(file_id, meta, session=session, entity=entity)
+
+
+@dataclass(frozen=True)
+class Uploaded:
+    file_id: str
+    url: str
+    meta: DriveMeta
+
+
+def _shared_drive() -> str:
+    drive_id = settings.google_drive_shared_drive_id
+    if not drive_id:
+        raise DriveUnavailable(
+            "No legal Shared Drive is set. Set GOOGLE_DRIVE_SHARED_DRIVE_ID to the ID in "
+            "the Shared Drive's address."
+        )
+    return drive_id
+
+
+def _quoted(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+NO_SHARED_DRIVE = (
+    "The legal Shared Drive was not found. Check GOOGLE_DRIVE_SHARED_DRIVE_ID and that "
+    "the platform's service account is a member of that drive."
+)
+
+
+def matter_folder(name: str) -> str:
+    """The ID of the folder at the Shared Drive's root named after the matter, made if missing."""
+    drive_id = _shared_drive()
+    found = (
+        _request(
+            "GET",
+            FILES,
+            {
+                "q": (
+                    f"name = '{_quoted(name)}' and mimeType = '{FOLDER}' "
+                    f"and '{drive_id}' in parents and trashed = false"
+                ),
+                "corpora": "drive",
+                "driveId": drive_id,
+                "includeItemsFromAllDrives": "true",
+                "supportsAllDrives": "true",
+                "fields": "files(id)",
+                "orderBy": "createdTime",
+                "pageSize": "1",
+            },
+            missing=NO_SHARED_DRIVE,
+        )
+        .json()
+        .get("files")
+        or []
+    )
+    if found:
+        return found[0]["id"]
+    created = _request(
+        "POST",
+        FILES,
+        {"supportsAllDrives": "true", "fields": "id"},
+        missing=NO_SHARED_DRIVE,
+        json={"name": name, "mimeType": FOLDER, "parents": [drive_id]},
+    )
+    return created.json()["id"]
+
+
+def upload_google_doc(folder: str, name: str, data: bytes, session=None, entity=None) -> Uploaded:
+    """Upload a .docx into the folder, converted to a Google Doc."""
+    _guard_and_log(session, entity, name, "Google Drive file upload")
+    boundary = f"dsnlai-{secrets.token_hex(12)}"
+    metadata_part = json.dumps({"name": name, "mimeType": GOOGLE_DOC, "parents": [folder]})
+    body = (
+        (
+            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{metadata_part}\r\n--{boundary}\r\nContent-Type: {DOCX}\r\n\r\n"
+        ).encode()
+        + data
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    file = _request(
+        "POST",
+        UPLOAD,
+        {
+            "uploadType": "multipart",
+            "supportsAllDrives": "true",
+            "fields": f"id,webViewLink,{META_FIELDS}",
+        },
+        missing=NO_SHARED_DRIVE,
+        content=body,
+        headers={"Content-Type": f"multipart/related; boundary={boundary}"},
+    ).json()
+    modifier = file.get("lastModifyingUser") or {}
+    return Uploaded(
+        file_id=file["id"],
+        url=file.get("webViewLink") or f"https://docs.google.com/document/d/{file['id']}/edit",
+        meta=DriveMeta(
+            name=file.get("name", name),
+            mime_type=file.get("mimeType", GOOGLE_DOC),
+            version=str(file.get("version", "")),
+            modified_at=file.get("modifiedTime", ""),
+            modified_by_name=modifier.get("displayName", ""),
+            modified_by_email=modifier.get("emailAddress", ""),
+            trashed=False,
+            size=0,
+        ),
+    )

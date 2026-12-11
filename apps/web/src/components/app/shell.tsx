@@ -36,7 +36,7 @@ type NavItem = {
   counter?: keyof NavCounts;
 };
 
-const LEGAL = ["counsel", "head_of_legal", "admin"];
+const LEGAL = ["counsel", "head_of_legal"];
 
 const NAV: { group: string; items: NavItem[] }[] = [
   {
@@ -160,7 +160,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
         icon: "metrics",
         label: "Metrics",
         module: "M14",
-        roles: ["head_of_legal", "management", "admin", "auditor", "counsel"],
+        roles: ["head_of_legal", "management", "auditor", "counsel"],
       },
       {
         href: "/workspace/capabilities",
@@ -174,7 +174,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
         icon: "administration",
         label: "Administration",
         module: "M15",
-        roles: ["admin", "head_of_legal", "auditor"],
+        roles: ["admin", "head_of_legal", "auditor", "management"],
       },
     ],
   },
@@ -198,6 +198,13 @@ const ENTITY_LOGOS: Record<string, string> = {
 
 function permitted(roles: string[], item: NavItem): boolean {
   return item.roles.some((role) => roles.includes(role));
+}
+
+function landingFor(roles: string[]): string | null {
+  const items = NAV.flatMap((section) => section.items);
+  const overview = items.find((item) => item.href === "/workspace");
+  if (overview && permitted(roles, overview)) return null;
+  return items.find((item) => permitted(roles, item))?.href ?? null;
 }
 
 function visibleNav(roles: string[]) {
@@ -249,7 +256,9 @@ function primaryRole(roles: string[]): string {
     "requester",
   ];
   const found = order.find((role) => roles.includes(role));
-  return found ? ROLE_LABELS[found] : titleCase(roles[0] ?? "user");
+  if (found) return ROLE_LABELS[found];
+  const first = roles[0];
+  return first ? (ROLE_LABELS[first] ?? titleCase(first)) : "User";
 }
 
 /*
@@ -664,6 +673,9 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
   }, [drawerOpen]);
 
   const sections = me ? visibleNav(me.roles) : [];
+  const canSearch = Boolean(
+    me?.roles.some((role) => role === "counsel" || role === "head_of_legal"),
+  );
 
   /*
     Reloaded on every navigation as well as on an entity switch, because a
@@ -676,6 +688,11 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
   React.useEffect(() => {
     if (me && sections.length === 0) router.replace("/portal");
   }, [me, sections.length, router]);
+
+  const landing = me && pathname === "/workspace" ? landingFor(me.roles) : null;
+  React.useEffect(() => {
+    if (landing) router.replace(landing);
+  }, [landing, router]);
 
   if (status === "loading") {
     return (
@@ -711,6 +728,14 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <Spinner label="Taking you to sign in" />
+      </div>
+    );
+  }
+
+  if (landing) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Spinner label="Opening your workspace" />
       </div>
     );
   }
@@ -815,9 +840,13 @@ export function Shell({ children }: Readonly<{ children: React.ReactNode }>) {
                 {currentLabel(pathname)}
               </span>
             </div>
-            <div className="hidden min-w-0 flex-1 md:block">
-              <Search entity={entity} />
-            </div>
+            {canSearch ? (
+              <div className="hidden min-w-0 flex-1 md:block">
+                <Search entity={entity} />
+              </div>
+            ) : (
+              <div className="hidden min-w-0 flex-1 md:block" />
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <span className="hidden rounded-md border bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground md:inline">

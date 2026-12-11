@@ -34,7 +34,6 @@ from app.domain.enums import ApprovalDecision, Role
 
 PORTAL_ROLES = frozenset({Role.REQUESTER.value, Role.CONSULTANT.value})
 LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
-STAFF_ROLES = (*LEGAL_ROLES, Role.ADMIN)
 
 SHARED_PREFIXES: tuple[str, ...] = ("/auth/", "/workspace/notifications")
 REQUESTER_PREFIXES: tuple[str, ...] = (*SHARED_PREFIXES, "/requests")
@@ -75,23 +74,24 @@ CONSULTANT_ROUTES: frozenset[tuple[str, str]] = frozenset(
 
 ADMIN_PREFIXES: tuple[str, ...] = (
     *SHARED_PREFIXES,
-    "/ai/ask",
-    "/ai/conversations",
     "/scim/",
     "/webhooks/",
     "/admin/",
-    "/capabilities/",
+    "/audit/",
+    "/capabilities",
     "/users",
-    "/organisations/",
+    "/organisations",
+    "/retention",
     "/deletions",
     "/exports",
-    "/connectors/",
+    "/connectors",
 )
 
 ADMIN_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
+        ("GET", "/workspace/counts"),
+        ("GET", "/reports/ai-quality"),
         ("POST", "/obligations/run-reminders"),
-        ("PUT", "/reports/kpi/{code}"),
     }
 )
 
@@ -99,6 +99,8 @@ ADMIN_NOT_LEGAL = (
     "Administrators run the platform and do not take legal actions. "
     "Ask the Legal team to do this."
 )
+
+ADMIN_NO_CONTENT = "Administrators run the platform and do not open matters or Legal content."
 
 
 def technical_only(principal: Principal) -> bool:
@@ -108,11 +110,31 @@ def technical_only(principal: Principal) -> bool:
     return set(principal.roles) <= {Role.ADMIN.value, Role.AUDITOR.value}
 
 
+#: Matters and triage are Legal's working space. Management, Finance and
+#: Procurement read reports and the documents sent to them, never the matter.
+LEGAL_WORK_PREFIXES: tuple[str, ...] = ("/matters", "/triage")
+INTERNAL_ROLES = (*LEGAL_ROLES, Role.AUDITOR, Role.CONSULTANT)
+
+
+def business_only(principal: Principal) -> bool:
+    """An account with no Legal, audit or external-counsel role."""
+    return bool(principal.roles) and not principal.has_role(*INTERNAL_ROLES)
+
+
+def admin_only(principal: Principal) -> bool:
+    """An administrator and nothing else: they reach the technical screens only."""
+    return bool(principal.roles) and set(principal.roles) == {Role.ADMIN.value}
+
+
+def _admin_listed(method: str, path: str) -> bool:
+    path = path.removeprefix("/api/v1")
+    return _under(path, ADMIN_PREFIXES) or (method.upper(), path) in ADMIN_ROUTES
+
+
 def admin_route_allowed(method: str, path: str) -> bool:
     if method.upper() in ("GET", "HEAD", "OPTIONS"):
         return True
-    path = path.removeprefix("/api/v1")
-    return _under(path, ADMIN_PREFIXES) or (method.upper(), path) in ADMIN_ROUTES
+    return _admin_listed(method, path)
 
 
 def portal_only(principal: Principal) -> bool:
@@ -121,9 +143,8 @@ def portal_only(principal: Principal) -> bool:
 
 
 def is_legal(principal: Principal) -> bool:
-    """Whether the caller reads Legal's full view of a record. Administrators
-    read it in support of the platform; they act on none of it."""
-    return principal.has_role(*STAFF_ROLES)
+    """Whether the caller reads Legal's full view of a record."""
+    return principal.has_role(*LEGAL_ROLES)
 
 
 def _under(path: str, prefixes: Iterable[str]) -> bool:
@@ -154,6 +175,10 @@ def guard(principal: Principal, request: Request) -> Principal:
     """
     route = request.scope.get("route")
     path = getattr(route, "path", request.url.path)
+    if admin_only(principal) and not _admin_listed(request.method, path):
+        raise Forbidden(ADMIN_NO_CONTENT)
+    if business_only(principal) and _under(path.removeprefix("/api/v1"), LEGAL_WORK_PREFIXES):
+        raise NotFound("That was not found.")
     if technical_only(principal) and not admin_route_allowed(request.method, path):
         raise Forbidden(ADMIN_NOT_LEGAL)
     if not portal_only(principal):

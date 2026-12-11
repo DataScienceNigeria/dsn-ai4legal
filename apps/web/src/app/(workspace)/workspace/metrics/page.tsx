@@ -39,7 +39,7 @@ import type {
   ReportMeta,
   ReportRecord,
 } from "@/lib/types";
-import { cn, formatDate, formatDateTime, percent } from "@/lib/utils";
+import { cn, formatDate, formatDateTime, percent, ROLE_LABELS } from "@/lib/utils";
 
 const KPI_COLS = "minmax(0,1fr) 6.5rem 8.5rem 5.5rem 6.5rem 5rem";
 const PATTERN_COLS = "minmax(9rem,1fr) 10rem 6.25rem 6.25rem 6.25rem 6.875rem 7.5rem";
@@ -98,7 +98,7 @@ function FigureNote({
             <p>Start: {entry.start_event}. End: {entry.end_event}.</p>
             <p>Included: {entry.inclusions}.</p>
             <p>Excluded: {entry.exclusions}.</p>
-            <p>Owner role: {labelFor({}, entry.owner_role)}. Source: {entry.source}.</p>
+            <p>Owner role: {labelFor(ROLE_LABELS, entry.owner_role)}. Source: {entry.source}.</p>
           </div>
         </details>
       ) : null}
@@ -363,7 +363,7 @@ function Improvement({ entity, catalogue }: Readonly<{ entity: string; catalogue
 
   // Setting the number the team is measured against is the lead's, like every
   // other decision the team is then held to.
-  const canEdit = has("head_of_legal", "admin");
+  const canEdit = has("head_of_legal");
   const unset = rows.filter((row) => row.baseline === null).length;
 
   return (
@@ -714,11 +714,11 @@ function Accuracy({ entity, catalogue }: Readonly<{ entity: string; catalogue: R
   learn it: after the request, with an error where the answer should be.
 */
 const TABS = [
-  { id: "kpi", label: "Improvement", roles: ["counsel", "head_of_legal", "management", "admin", "auditor"] },
-  { id: "exposure", label: "Risk and exposure", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
-  { id: "patterns", label: "Deviation patterns", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
-  { id: "accuracy", label: "Accuracy", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
-  { id: "quality", label: "Quality review", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
+  { id: "kpi", label: "Improvement", roles: ["counsel", "head_of_legal", "management", "auditor"] },
+  { id: "exposure", label: "Risk and exposure", roles: ["counsel", "head_of_legal", "auditor"] },
+  { id: "patterns", label: "Deviation patterns", roles: ["counsel", "head_of_legal", "auditor"] },
+  { id: "accuracy", label: "Accuracy", roles: ["counsel", "head_of_legal", "auditor"] },
+  { id: "quality", label: "Quality review", roles: ["counsel", "head_of_legal", "auditor"] },
 ];
 
 const VIEWS: Record<

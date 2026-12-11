@@ -542,7 +542,7 @@ def counterparty_versions(counterparty_id: uuid.UUID, db: Db, principal: Current
 def counterparty_relationship(
     counterparty_id: uuid.UUID, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> dict:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(Counterparty, counterparty_id)
     if record is None:
         raise NotFound(COUNTERPARTY_NOT_FOUND)
@@ -623,7 +623,7 @@ def counterparty_history(
     counterparty_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> dict:
     """All matters, contracts, positions and concessions, in date order."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(Counterparty, counterparty_id)
     if record is None:
         raise NotFound(COUNTERPARTY_NOT_FOUND)
@@ -918,7 +918,7 @@ def decide_merge(
 
 @router.get("/vendors")
 def list_vendors(db: Db, principal: CurrentUser) -> list[VendorOut]:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     names = {
         row.id: row.legal_name for row in db.execute(select(Counterparty)).scalars()
     }
@@ -933,7 +933,7 @@ def list_vendors(db: Db, principal: CurrentUser) -> list[VendorOut]:
 @router.get("/vendors/{vendor_id}/renewal-risk")
 def renewal_risk(vendor_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     """A renewal task surfaces outstanding findings and expired assessments."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     vendor = db.get(Vendor, vendor_id)
     if vendor is None:
         raise NotFound("That vendor was not found.")
@@ -964,7 +964,7 @@ TRIAGE_STATES = ("submitted", "in_triage", "returned_for_information")
 def _triage_request(db, request_id: uuid.UUID, principal):
     from app.db.models.intake import Request as RequestRecord
 
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(RequestRecord, request_id)
     if record is None or not principal.in_entity(record.entity):
         raise NotFound("That request was not found.")

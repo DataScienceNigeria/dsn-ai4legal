@@ -7,13 +7,14 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.config import settings
 from app.core.deps import CurrentUser, Db
 from app.core.errors import NotFound
 from app.db.models.matter import Matter
-from app.db.models.organisation import User
 from app.db.models.platform import ExportRequest
 from app.domain.enums import Role
 from app.services import matter_export, storage
@@ -23,13 +24,6 @@ router = APIRouter(tags=["exports"])
 
 EXPORT_NOT_FOUND = "That export was not found."
 BULK_BUILD_WINDOW = timedelta(hours=24)
-
-
-def _principal_uuid(principal) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(principal.user_id)
-    except (TypeError, ValueError):
-        return None
 
 
 def _download_payload(record: ExportRequest, principal) -> dict:
@@ -72,7 +66,7 @@ def _buildable(record: ExportRequest) -> bool:
 def downloadable(record: ExportRequest) -> bool:
     if record.file_key and not _expired(record):
         return True
-    return _is_bulk(record) and _buildable(record)
+    return _buildable(record)
 
 
 def _build_bulk(db, record: ExportRequest, principal) -> None:
@@ -104,42 +98,80 @@ def _build_bulk(db, record: ExportRequest, principal) -> None:
     db.flush()
 
 
-@router.post("/matters/{matter_id}/export")
-def export_matter(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
+class MatterExportRequest(BaseModel):
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@router.post("/matters/{matter_id}/export", status_code=201, dependencies=[Assigned])
+def export_matter(
+    matter_id: uuid.UUID, payload: MatterExportRequest, db: Db, principal: CurrentUser
+) -> dict:
+    """Ask to export a matter. Nothing leaves until a second person approves.
+
+    Another Head of Legal or a member of Management grants it, never the
+    person who asked. The requester then downloads it from the exports list.
+    """
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound("That matter was not found.")
     access.ensure_matter(db, principal, matter, "That matter was not found.")
-    data = matter_export.build_matter_export(db, matter, principal)
-    if settings.dsnlai_storage_backend == "azure":
-        ensure_active(db, "object_storage")
-    key = f"exports/{matter.entity}/{uuid.uuid4()}.zip"
-    storage.store.put(key, data, "application/zip")
-    now = datetime.now(UTC)
     record = ExportRequest(
-        id=uuid.uuid4(),
         entity=matter.entity,
         record_class="matter_export",
         scope={"matter_id": str(matter.id), "matter_number": matter.number},
-        reason="Matter export",
+        reason=payload.reason.strip(),
         data_classes=["confidential"],
-        requested_by_id=(
-            _principal_uuid(principal)
-            if _principal_uuid(principal) is not None
-            and db.get(User, _principal_uuid(principal)) is not None
-            else None
-        ),
-        status="completed",
-        row_count=1,
-        completed_at=now,
-        file_key=key,
-        expires_at=now + timedelta(minutes=15),
-        created_at=now,
-        updated_at=now,
+        requested_by_id=uuid.UUID(principal.user_id),
+        status="pending",
     )
     db.add(record)
     db.flush()
+    audit.record(
+        db,
+        action="export_requested",
+        object_type="export_request",
+        object_id=str(record.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=matter.entity,
+        after_state={
+            "record_class": "matter_export",
+            "matter_id": str(matter.id),
+            "matter_number": matter.number,
+            "reason": record.reason,
+        },
+    )
+    return {
+        "id": str(record.id),
+        "status": record.status,
+        "matter_id": str(matter.id),
+        "matter_number": matter.number,
+        "message": (
+            "The export waits for a second approval from another Head of Legal or a "
+            "member of Management. Download it from Exports once it is approved."
+        ),
+    }
+
+
+def _build_matter(db, record: ExportRequest, principal) -> None:
+    if not _buildable(record):
+        raise NotFound(EXPORT_NOT_FOUND)
+    matter = db.get(Matter, uuid.UUID((record.scope or {}).get("matter_id", "")))
+    if matter is None:
+        raise NotFound(EXPORT_NOT_FOUND)
+    access.ensure_matter(db, principal, matter, EXPORT_NOT_FOUND)
+    data = matter_export.build_matter_export(db, matter, principal)
+    if settings.dsnlai_storage_backend == "azure":
+        ensure_active(db, "object_storage")
+    file_key = f"exports/{record.entity}/{uuid.uuid4()}.zip"
+    storage.store.put(file_key, data, "application/zip")
+    now = datetime.now(UTC)
+    record.file_key = file_key
+    record.row_count = 1
+    record.status = "completed"
+    record.completed_at = now
+    record.expires_at = now + timedelta(minutes=15)
     audit.record(
         db,
         action="matter_exported",
@@ -147,25 +179,15 @@ def export_matter(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
         object_id=str(record.id),
         actor_id=principal.user_id,
         actor_label=principal.name,
-        entity=matter.entity,
-        after_state={
-            "matter_id": str(matter.id),
-            "matter_number": matter.number,
-            "file_key": key,
-        },
+        entity=record.entity,
+        after_state={"matter_id": str(matter.id), "file_key": file_key},
     )
     db.flush()
-    payload = _download_payload(record, principal)
-    payload["matter_id"] = str(matter.id)
-    payload["matter_number"] = matter.number
-    return payload
 
 
 @router.get("/exports/{export_id}/download-link")
 def export_download_link(export_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
-    principal.require_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN, Role.AUDITOR
-    )
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.AUDITOR)
     record = db.get(ExportRequest, export_id)
     if (
         record is None
@@ -174,10 +196,13 @@ def export_download_link(export_id: uuid.UUID, db: Db, principal: CurrentUser) -
         or str(record.requested_by_id) != principal.user_id
     ):
         raise NotFound(EXPORT_NOT_FOUND)
-    if _is_bulk(record) and (not record.file_key or _expired(record)):
-        _build_bulk(db, record, principal)
-    elif not record.file_key or _expired(record):
-        raise NotFound(EXPORT_NOT_FOUND)
+    if not record.file_key or _expired(record):
+        if _is_bulk(record):
+            _build_bulk(db, record, principal)
+        elif record.status == "approved":
+            _build_matter(db, record, principal)
+        else:
+            raise NotFound(EXPORT_NOT_FOUND)
     return _download_payload(record, principal)
 
 

@@ -287,7 +287,7 @@ const TABS = [
   {
     id: "register",
     label: "All agreements",
-    roles: ["counsel", "head_of_legal", "admin", "auditor", "management"],
+    roles: ["counsel", "head_of_legal", "auditor", "management"],
   },
   /*
     The queues are legal's working records and the auditor's evidence.
@@ -297,8 +297,8 @@ const TABS = [
     a triage button is how the department runs itself, and a board watching a
     work queue is a board doing somebody else's job.
   */
-  { id: "issues", label: "Issues", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
-  { id: "changes", label: "Changes", roles: ["counsel", "head_of_legal", "admin", "auditor"] },
+  { id: "issues", label: "Issues", roles: ["counsel", "head_of_legal", "auditor"] },
+  { id: "changes", label: "Changes", roles: ["counsel", "head_of_legal", "auditor"] },
 ];
 
 export default function Agreements() {

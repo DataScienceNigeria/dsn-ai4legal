@@ -99,7 +99,7 @@ function Positions({ version }: Readonly<{ version: ClauseVersion }>) {
               <div className="flex flex-wrap items-center gap-2">
                 <Pill tone="info">{fallback.rank === 1 ? "Negotiated" : `Fallback ${fallback.rank - 1}`}</Pill>
                 <span className="text-xs text-muted-foreground">
-                  {fallback.required_authority === "fallback_1" ? "Legal" : "Legal lead"}
+                  {fallback.required_authority === "fallback_1" ? "Legal Associate" : "Head of Legal"}
                 </span>
               </div>
               <p className="mt-1.5 text-sm leading-relaxed">{fallback.text}</p>

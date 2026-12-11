@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { AgreementHeader } from "@/components/app/agreement-header";
 import { ExecutionVerification } from "@/components/app/execution-verification";
-import { useRoles } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
   Card,
@@ -35,10 +35,92 @@ import { formatDate } from "@/lib/utils";
   Ending an agreement is not here. It goes through closure, which checks that
   the data came back.
 */
+const IMPORT_LABELS: Record<string, string> = {
+  import_pending: "Imported, awaiting Head of Legal approval",
+  import_refused: "Import refused",
+};
+
+function ImportDecision({
+  contractId,
+  importedByMe,
+  onDecided,
+}: Readonly<{ contractId: string; importedByMe: boolean; onDecided: () => void }>) {
+  const [reason, setReason] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const field = React.useRef<HTMLTextAreaElement>(null);
+
+  const decide = useAction(async (approve: boolean) => {
+    await api(`/contracts/${contractId}/import-decision`, {
+      method: "POST",
+      body: { approve, reason: reason.trim() },
+    });
+    setReason("");
+    onDecided();
+  });
+
+  function submit(approve: boolean) {
+    const length = reason.trim().length;
+    const problem =
+      length < 10
+        ? "Give a reason of at least 10 characters."
+        : length > 500
+          ? "Keep the reason to 500 characters."
+          : null;
+    setError(problem);
+    if (problem) {
+      field.current?.focus();
+      return;
+    }
+    void decide.run(approve);
+  }
+
+  if (importedByMe) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        You imported this agreement, so another Head of Legal approves it.
+      </p>
+    );
+  }
+
+  const serverReason = decide.error?.fieldErrors.reason;
+  return (
+    <div className="space-y-3">
+      <Field
+        label="Reason"
+        required
+        hint="Recorded with the decision. Between 10 and 500 characters."
+        error={error ?? serverReason}
+      >
+        <Textarea
+          ref={field}
+          value={reason}
+          maxLength={500}
+          onChange={(event) => {
+            setReason(event.target.value);
+            setError(null);
+          }}
+          className="min-h-[4rem] leading-relaxed"
+        />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" loading={decide.busy} disabled={decide.busy} onClick={() => submit(true)}>
+          Approve the import
+        </Button>
+        <Button variant="destructive" disabled={decide.busy} onClick={() => submit(false)}>
+          Refuse the import
+        </Button>
+        {decide.error && !serverReason ? (
+          <span className="text-sm text-destructive">{decide.error.message}</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export default function RegisterEntry() {
   const { contractId } = useRouteParams<{ contractId: string }>();
   const { has } = useRoles();
-  const canEdit = has("counsel", "head_of_legal");
+  const { me } = useSession();
 
   const contract = useApi<Contract>(`/contracts/${contractId}`, [contractId]);
   const users = useApi<UserRow[]>("/users");
@@ -90,6 +172,9 @@ export default function RegisterEntry() {
 
   const record = contract.data;
   const live = ["executed", "active", "in_closure"];
+  const importLabel = IMPORT_LABELS[record.status];
+  const canEdit = has("counsel", "head_of_legal") && !importLabel;
+  const recordedBy = (record as Contract & { recorded_by_id?: string | null }).recorded_by_id;
 
   return (
     <div className="space-y-5">
@@ -129,6 +214,33 @@ export default function RegisterEntry() {
           </div>
         </CardBody>
       </Card>
+
+      {record.status === "import_pending" ? (
+        <Card>
+          <CardHeader
+            title="Imported, waiting for Head of Legal approval"
+            subtitle="A historical import enters the register only once the Head of Legal approves it. Until then the register entry cannot be edited."
+          />
+          <CardBody>
+            {has("head_of_legal") ? (
+              <ImportDecision
+                contractId={contractId}
+                importedByMe={Boolean(me && recordedBy && recordedBy === me.id)}
+                onDecided={() => contract.reload()}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Nothing to do here until the Head of Legal decides.
+              </p>
+            )}
+          </CardBody>
+        </Card>
+      ) : null}
+      {record.status === "import_refused" ? (
+        <Notice tone="bad" title="Import refused">
+          The Head of Legal refused this historical import, so it is not part of the register.
+        </Notice>
+      ) : null}
 
       {record.status === "verification_required" ? (
         <ExecutionVerification
@@ -236,6 +348,7 @@ export default function RegisterEntry() {
               disabled={!canEdit}
               onChange={(event) => set("status", event.target.value)}
             >
+              {importLabel ? <option value={record.status}>{importLabel}</option> : null}
               {(vocabulary.data?.contract_statuses ?? [])
                 .filter((term) => live.includes(term.key))
                 .map((term) => (
@@ -264,7 +377,11 @@ export default function RegisterEntry() {
             Record it
           </Button>
         ) : (
-          <span className="text-sm text-muted-foreground">Legal keeps the register.</span>
+          <span className="text-sm text-muted-foreground">
+            {importLabel
+              ? "The register entry can be edited once the import is approved."
+              : "Legal keeps the register."}
+          </span>
         )}
         {record.effective_date ? (
           <span className="text-xs text-muted-foreground">

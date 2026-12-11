@@ -90,8 +90,14 @@ type EvaluationRun = {
 function Evaluation({
   capability,
   canImport,
+  canRun,
   onChanged,
-}: Readonly<{ capability: Capability; canImport: boolean; onChanged: () => void }>) {
+}: Readonly<{
+  capability: Capability;
+  canImport: boolean;
+  canRun: boolean;
+  onChanged: () => void;
+}>) {
   const [open, setOpen] = React.useState(false);
   const golden = useApi<GoldenSet>(
     open ? `/capabilities/${capability.code}/golden-set` : null,
@@ -122,7 +128,7 @@ function Evaluation({
         title={`${capability.name}, evaluation`}
         subtitle={
           `${capability.metric_name}, ${capability.gate_expression}. ` +
-          `Confirmed by ${titleCase(capability.confirming_role)}, up to ` +
+          `Confirmed by ${ROLE_LABELS[capability.confirming_role] ?? titleCase(capability.confirming_role)}, up to ` +
           `${titleCase(capability.max_data_class)}.`
         }
         width="lg"
@@ -140,13 +146,20 @@ function Evaluation({
                 }}
               />
             ) : null}
-            <Button
-              variant="primary"
-              disabled={measure.busy || (set !== null && !set.measurable)} loading={measure.busy}
-              onClick={() => void measure.run()}
-            >
-              {measure.busy ? "Running the set" : "Run the golden set"}
-            </Button>
+            {canRun ? (
+              <Button
+                variant="primary"
+                disabled={measure.busy || (set !== null && !set.measurable)} loading={measure.busy}
+                title={set !== null && !set.measurable ? "This capability has no scorer to run." : undefined}
+                onClick={() => void measure.run()}
+              >
+                {measure.busy ? "Running the set" : "Run the golden set"}
+              </Button>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                Only an administrator or the Head of Legal runs the set.
+              </span>
+            )}
           </>
         }
       >
@@ -716,7 +729,14 @@ function KillSwitch({
   onToggle: (code: string, state: string, reason: string) => void;
 }>) {
   if (!canToggle) {
-    return <span className="text-xs text-muted-foreground">Read only for your role</span>;
+    return (
+      <span
+        className="text-xs text-muted-foreground"
+        title="Only the Head of Legal switches an AI feature on or off."
+      >
+        Head of Legal only
+      </span>
+    );
   }
 
   const blocked = capability.gate_status === "failing" && capability.gate_enforced;
@@ -745,7 +765,7 @@ function KillSwitch({
       variant="destructive"
       loading={busy}
       onClick={() =>
-        onToggle(capability.code, "disabled", "Disabled by the administrator.")
+        onToggle(capability.code, "disabled", "Disabled by the Head of Legal.")
       }
     >
       Disable now
@@ -761,12 +781,17 @@ const GATE_TONE: Record<string, "good" | "warn" | "novel"> = {
 
 export default function Capabilities() {
   const { has } = useRoles();
-  const canToggle = has("admin", "head_of_legal");
+  const canToggle = has("head_of_legal");
+  const canRun = has("admin", "head_of_legal");
+  const seesInteractions = has("head_of_legal", "auditor", "counsel");
   const canEditRegister = has("head_of_legal");
   const capabilities = useApi<Capability[]>("/capabilities");
   const seesQuality = has("admin", "head_of_legal", "auditor");
   const quality = useApi<QualityRow[]>(seesQuality ? "/reports/ai-quality" : null, [seesQuality]);
-  const interactions = useApi<AiInteraction[]>("/ai/interactions?limit=25");
+  const interactions = useApi<AiInteraction[]>(
+    seesInteractions ? "/ai/interactions?limit=25" : null,
+    [seesInteractions],
+  );
 
   const toggle = useAction(async (code: string, state: string, reason: string) => {
     await api(`/capabilities/${code}/state`, { method: "POST", body: { state, reason } });
@@ -905,6 +930,7 @@ export default function Capabilities() {
                     <Evaluation
                       capability={capability}
                       canImport={canToggle}
+                      canRun={canRun}
                       onChanged={() => {
                         capabilities.reload();
                         quality.reload();
@@ -978,6 +1004,7 @@ export default function Capabilities() {
         </Card>
         ) : null}
 
+        {seesInteractions ? (
         <Card>
           <CardHeader title="Recent interactions" subtitle="Review recent runs and any failures." />
           <div className="max-h-[420px] overflow-y-auto">
@@ -1011,6 +1038,7 @@ export default function Capabilities() {
             )}
           </div>
         </Card>
+        ) : null}
       </div>
     </div>
   );

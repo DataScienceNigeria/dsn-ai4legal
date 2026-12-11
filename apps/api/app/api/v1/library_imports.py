@@ -145,7 +145,7 @@ def check_workbook(
 
 @router.get("/library/imports")
 def list_imports(db: Db, principal: CurrentUser, limit: int = 20) -> list[dict]:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     limit = max(1, min(limit, 100))
     return [
         _import_out(db, record, detail=False)
@@ -157,7 +157,7 @@ def list_imports(db: Db, principal: CurrentUser, limit: int = 20) -> list[dict]:
 
 @router.get("/library/imports/{import_id}")
 def get_import(import_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(LibraryImport, import_id)
     if record is None:
         raise NotFound(IMPORT_NOT_FOUND)
@@ -271,7 +271,7 @@ def apply_workbook(
 @router.get("/library/export")
 def export_workbook(db: Db, principal: CurrentUser) -> Response:
     """The library as the legal team's workbook, to edit and upload again."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     data = library_workbook.export(db)
     audit.record(
         db,

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useRoles } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import {
   Button,
   Confirm,
@@ -145,6 +145,7 @@ function CloseAssessment({
   onDone,
 }: Readonly<{ assessment: Assessment; onDone: () => void }>) {
   const { has } = useRoles();
+  const { me } = useSession();
   const [open, setOpen] = React.useState(false);
   const users = useApi<UserRow[]>(open ? "/users" : null);
   const [decision, setDecision] = React.useState("accept");
@@ -168,7 +169,16 @@ function CloseAssessment({
 
   const missing = REQUIRED_FIELDS.filter((field) => !assessment.captured?.[field]);
 
-  if (!has("counsel", "head_of_legal") || assessment.stage === "closed") return null;
+  if (!has("head_of_legal") || assessment.stage === "closed") return null;
+
+  const raisedBy = (assessment as Assessment & { raised_by_id?: string | null }).raised_by_id;
+  if (me && raisedBy && raisedBy === me.id) {
+    return (
+      <span className="text-xs text-muted-foreground">
+        You raised this assessment, so another Head of Legal decides it.
+      </span>
+    );
+  }
 
   return (
     <>

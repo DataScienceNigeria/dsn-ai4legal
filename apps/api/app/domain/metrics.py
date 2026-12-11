@@ -165,7 +165,7 @@ CATALOGUE: list[dict] = [
     },
     {
         "code": "LOP-KPI-10",
-        "name": "Counsel hours reclaimed per month",
+        "name": "Legal Associate hours reclaimed per month",
         "version": 1,
         "numerator": "Estimated drafting and review time saved against baseline",
         "denominator": "Per month",

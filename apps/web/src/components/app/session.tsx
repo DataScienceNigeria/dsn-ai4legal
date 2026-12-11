@@ -43,6 +43,8 @@ export function useSession() {
 export function useRoles() {
   const { me } = React.useContext(SessionContext);
   const roles = React.useMemo(() => me?.roles ?? [], [me]);
+  const isLegalTeam = roles.includes("counsel") || roles.includes("head_of_legal");
+  const technicalOnly = roles.includes("admin") && !isLegalTeam;
 
   return React.useMemo(
     () => ({
@@ -50,20 +52,20 @@ export function useRoles() {
       has: (...wanted: string[]) => wanted.some((role) => roles.includes(role)),
       isHeadOfLegal: roles.includes("head_of_legal"),
       isLegal: roles.includes("counsel"),
+      isLegalTeam,
       isAdmin: roles.includes("admin"),
-      technicalOnly:
-        roles.includes("admin") && !roles.includes("counsel") && !roles.includes("head_of_legal"),
+      technicalOnly,
       isAuditor: roles.includes("auditor"),
       readOnly:
         (roles.length > 0 && roles.every((role) => role === "auditor" || role === "management")) ||
-        (roles.includes("admin") && !roles.includes("counsel") && !roles.includes("head_of_legal")),
+        technicalOnly,
     }),
-    [roles],
+    [roles, isLegalTeam, technicalOnly],
   );
 }
 
 export const ADMIN_NOT_LEGAL =
-  "Administrators run the platform and have read access here. Legal actions are taken by counsel and the Head of Legal.";
+  "Administrators run the platform. Matters, triage and agreements are for the Legal team.";
 
 export function SessionProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const router = useRouter();

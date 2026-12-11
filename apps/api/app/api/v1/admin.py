@@ -147,7 +147,7 @@ def set_capability_state(
 ) -> CapabilityOut:
     """The kill switch. Any capability can be disabled instantly, per capability
     and per agreement type, without a deployment (PRD section 13.5)."""
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("change a capability state")
 
     capability = db.execute(
@@ -267,7 +267,7 @@ def import_golden_set(
     reviewed. Each case is checked against the shape its scorer reads before
     anything is stored, so a mistyped key is refused rather than scored zero.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     _capability(db, code)
 
     if evaluation.shape_of(code) is None:
@@ -391,7 +391,7 @@ def set_capability_gate(
     and the new gate are written to the audit so a score can always be read
     against the gate that was in force when it was taken.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("change a capability gate")
     capability = _capability(db, code)
 
@@ -492,9 +492,7 @@ def list_interactions(
 ) -> list[AIInteractionOut]:
     """The AI trace. Prompt reference, sources, route, cost and the human
     decision that followed."""
-    principal.require_role(
-        Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.COUNSEL
-    )
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.COUNSEL)
     from app.db.models.ai import AIInteraction
 
     stmt = select(AIInteraction)
@@ -517,6 +515,7 @@ def _audit_filtered(
     q: str | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    result: str | None = None,
 ):
     """One filter, applied identically to the screen and to the export.
 
@@ -535,6 +534,8 @@ def _audit_filtered(
         stmt = stmt.where(AuditEvent.action == action)
     if entity:
         stmt = stmt.where(AuditEvent.entity == entity)
+    if result in ("success", "failure"):
+        stmt = stmt.where(AuditEvent.result == result)
     if q:
         like = f"%{q.strip().lower()}%"
         stmt = stmt.where(
@@ -569,6 +570,7 @@ def audit_events(
     q: str | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    result: str | None = None,
     limit: int = Query(default=200, le=1000),
 ) -> list[AuditEventOut]:
     principal.require_role(Role.ADMIN, Role.AUDITOR, Role.HEAD_OF_LEGAL)
@@ -582,6 +584,7 @@ def audit_events(
         q=q,
         from_date=from_date,
         to_date=to_date,
+        result=result,
     )
     rows = list(
         db.execute(stmt.order_by(AuditEvent.occurred_at.desc()).limit(limit)).scalars()
@@ -639,6 +642,7 @@ def audit_events_csv(
     q: str | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    result: str | None = None,
     limit: int = Query(default=5000, le=50000),
 ) -> StreamingResponse:
     """The audit trail as a file, for an auditor who works outside the screen.
@@ -660,6 +664,7 @@ def audit_events_csv(
         q=q,
         from_date=from_date,
         to_date=to_date,
+        result=result,
     )
 
     rows = list(
@@ -803,7 +808,7 @@ def update_organisation(
     executed contracts, so a wrong registration number is wrong on paper that
     has already been signed, and the change is audited with both states.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("Changing an organisation's particulars")
 
     wanted = entity_code.upper()
@@ -1091,10 +1096,11 @@ def reset_second_factor(
     """Clear someone's second factor so they can enrol a new device.
 
     This is the request an attacker would most like to make, so it is bounded.
-    Only an administrator can make it, they must re-authenticate to do it, a
-    reason is required, and it is recorded against both accounts. It removes
-    the factor and the recovery codes; it does not enrol anything, so the next
-    privileged act that person attempts will refuse until they have.
+    Only an administrator can make it, they must re-authenticate to do it, and
+    they must say why and how they confirmed who is asking. Every session the
+    person holds ends, so whoever lost the device loses the session with it.
+    It removes the factor and the recovery codes; it does not enrol anything,
+    so the next privileged act that person attempts will refuse until they have.
     """
     principal.require_role(Role.ADMIN)
     principal.require_step_up("reset someone else's second factor")
@@ -1120,6 +1126,7 @@ def reset_second_factor(
     user.mfa_enrolled_at = None
     user.mfa_last_used_counter = None
     user.mfa_recovery_codes = []
+    user.sessions_revoked_at = datetime.now(UTC)
 
     audit.record(
         db,
@@ -1129,14 +1136,21 @@ def reset_second_factor(
         actor_id=principal.user_id,
         actor_label=principal.name,
         before_state={"enrolled": had_factor},
-        after_state={"enrolled": False, "reason": reason},
+        after_state={
+            "enrolled": False,
+            "reason": reason,
+            "identity_check": payload.identity_check,
+            "identity_note": payload.identity_note.strip(),
+            "sessions_ended": True,
+        },
     )
     return {
         "user_id": str(user.id),
         "name": user.name,
         "message": (
-            f"{user.name} has no second factor now. Tell them to enrol a new device: "
-            "anything that needs a step-up will refuse until they do."
+            f"{user.name} has no second factor now and has been signed out everywhere. "
+            "Tell them to enrol a new device: anything that needs a step-up will refuse "
+            "until they do."
         ),
     }
 
@@ -1170,6 +1184,36 @@ def list_users(db: Db, principal: CurrentUser) -> list[dict]:
 
 
 PEOPLE_ADMINS = (Role.ADMIN, Role.HEAD_OF_LEGAL)
+LEGAL_TEAM_ROLES = frozenset({Role.COUNSEL.value, Role.HEAD_OF_LEGAL.value})
+
+
+def _guard_role_change(
+    principal, user: User | None, before: list[str], after: list[str], entities_changed: bool
+) -> None:
+    """Who may give which roles.
+
+    Nobody changes their own roles, so every grant is somebody else's decision.
+    An administrator manages accounts and roles. The Head of Legal manages the
+    Legal team's roles only, and cannot widen the reach of anyone outside it.
+    """
+    changed = set(before) ^ set(after)
+    if user is not None and str(user.id) == principal.user_id and changed:
+        raise Forbidden(
+            "You cannot change your own roles. Ask another administrator, so the change "
+            "is somebody else's decision."
+        )
+    if principal.is_admin:
+        return
+    if not changed <= LEGAL_TEAM_ROLES:
+        raise Forbidden(
+            "The Head of Legal manages Legal roles only. Ask an administrator to change "
+            "any other role."
+        )
+    if entities_changed and not set(after) <= LEGAL_TEAM_ROLES:
+        raise Forbidden(
+            "The Head of Legal can change the entities of Legal team members only. Ask an "
+            "administrator."
+        )
 
 
 def _person(db, user_id: uuid.UUID) -> User:
@@ -1257,6 +1301,7 @@ def create_user(payload: UserCreate, db: Db, principal: CurrentUser) -> dict:
 
     roles = _checked_roles(payload.roles)
     entities = _checked_entities(payload.entities)
+    _guard_role_change(principal, None, [], roles, entities_changed=True)
 
     user = User(
         subject=email,
@@ -1310,12 +1355,13 @@ def update_user(
         if payload.entities is not None
         else user.entity_codes
     )
-    if payload.roles is not None and str(user.id) == principal.user_id:
-        if Role.ADMIN.value in (user.roles or []) and Role.ADMIN.value not in roles:
-            raise Conflict(
-                "You cannot take the administrator role away from yourself. Ask another "
-                "administrator, so the change is somebody else's decision."
-            )
+    _guard_role_change(
+        principal,
+        user,
+        list(user.roles or []),
+        roles,
+        entities_changed=set(entities) != set(user.entity_codes),
+    )
     _guard_last_administrator(db, user, roles, user.active)
 
     before = {
@@ -1392,13 +1438,19 @@ def delegation_errors(
 def set_delegation(
     user_id: uuid.UUID, payload: DelegationSet, db: Db, principal: CurrentUser
 ) -> dict:
-    """Name who acts for somebody on their approvals, always with an end date."""
-    principal.require_role(*PEOPLE_ADMINS)
+    """Name who acts for somebody on their approvals, always with an end date.
+
+    Delegated authority is a Legal decision, so the Head of Legal sets it, and
+    never with themselves as the delegate.
+    """
+    principal.require_role(Role.HEAD_OF_LEGAL)
     principal.require_step_up("change a delegation")
     user = _person(db, user_id)
     errors = delegation_errors(
         db, user, payload.delegate_id, payload.delegate_until, datetime.now(UTC)
     )
+    if payload.delegate_id is not None and str(payload.delegate_id) == principal.user_id:
+        errors["delegate_id"] = "You cannot name yourself as somebody's delegate."
     if errors:
         raise ValidationFailed("The delegation cannot be saved.", errors)
     before = {
@@ -1407,6 +1459,8 @@ def set_delegation(
     }
     user.delegate_id = payload.delegate_id
     user.delegate_until = payload.delegate_until if payload.delegate_id else None
+    user.delegate_reason = payload.reason if payload.delegate_id else None
+    user.delegate_granted_by_id = uuid.UUID(principal.user_id) if payload.delegate_id else None
     db.flush()
     audit.record(
         db,
@@ -1435,12 +1489,13 @@ def set_user_password(
     recovery: the person is expected to change it, and the act is on the audit
     under both names. The password itself is not written anywhere but the hash.
     """
-    principal.require_role(*PEOPLE_ADMINS)
+    principal.require_role(Role.ADMIN)
     principal.require_step_up("set somebody's password")
     user = _person(db, user_id)
 
     user.password_hash = hash_password(payload.password)
     user.password_must_change = True
+    user.sessions_revoked_at = datetime.now(UTC)
     audit.record(
         db,
         action="user_password_set",
@@ -1469,7 +1524,7 @@ def set_user_status(
     the record is on decisions, approvals and the audit chain, and removing the
     row would break attribution on work that was validly done.
     """
-    principal.require_role(*PEOPLE_ADMINS)
+    principal.require_role(Role.ADMIN)
     principal.require_step_up("suspend or reinstate somebody")
     user = _person(db, user_id)
 
@@ -1555,11 +1610,11 @@ def request_deletion(
 ) -> dict:
     """Deletion is policy, not habit, LOP-M15-US-04.
 
-    A record under hold is refused outright. Everything else is a request that a
-    second authorised user has to grant where the policy says so, and granting
-    it produces a certificate.
+    A record under hold is refused outright. Everything else is a request that
+    another Head of Legal or a member of Management has to grant, never the
+    person who asked, and granting it produces a certificate.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     policy = db.execute(
         select(RetentionPolicy).where(RetentionPolicy.record_class == payload.record_class)
@@ -1581,11 +1636,8 @@ def request_deletion(
         object_reference=payload.object_reference,
         reason=payload.reason,
         requested_by_id=uuid.UUID(principal.user_id),
-        status="pending" if policy.deletion_requires_approval else "approved",
+        status="pending",
     )
-    if not policy.deletion_requires_approval:
-        record.decided_at = datetime.now(UTC)
-        record.decision_reason = "The policy for this record class needs no second approval."
     db.add(record)
     db.flush()
 
@@ -1607,9 +1659,8 @@ def request_deletion(
         "id": str(record.id),
         "status": record.status,
         "message": (
-            "The deletion is queued for a second authorised user."
-            if record.status == "pending"
-            else "The policy allows this deletion without a second approval."
+            "The deletion waits for a second approval from another Head of Legal or a "
+            "member of Management."
         ),
     }
 
@@ -1622,7 +1673,7 @@ def decide_deletion(
     principal: CurrentUser,
 ) -> dict:
     """The second authorised user grants or refuses, and never the requester."""
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.MANAGEMENT)
     principal.require_step_up("approve a deletion")
 
     record = db.get(DeletionRequest, deletion_id)
@@ -1671,7 +1722,7 @@ def issue_deletion_certificate(
     deletion_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> dict:
     """Deletion leaves a certificate behind, so the deletion itself is evidenced."""
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     record = db.get(DeletionRequest, deletion_id)
     if record is None:
@@ -1729,7 +1780,7 @@ def issue_deletion_certificate(
 
 @router.get("/deletions")
 def list_deletions(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[dict]:
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
+    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.MANAGEMENT)
     return [
         {
             "id": str(row.id),
@@ -1740,6 +1791,7 @@ def list_deletions(db: Db, principal: CurrentUser, entity: WorkingEntity) -> lis
             "certificate_reference": row.certificate_reference,
             "created_at": row.created_at,
             "decided_at": row.decided_at,
+            "requested_by_me": str(row.requested_by_id or "") == principal.user_id,
         }
         for row in db.execute(
             select(DeletionRequest)
@@ -1830,7 +1882,7 @@ def decide_export(
     db: Db,
     principal: CurrentUser,
 ) -> dict:
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.MANAGEMENT)
     principal.require_step_up("approve a bulk export")
 
     record = db.get(ExportRequest, export_id)
@@ -1869,7 +1921,16 @@ def decide_export(
 
 @router.get("/exports")
 def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[dict]:
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR)
+    """Every request for those who oversee exports; a Legal Associate sees their own."""
+    principal.require_role(
+        Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.MANAGEMENT, Role.COUNSEL
+    )
+    overseer = principal.has_role(
+        Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.MANAGEMENT
+    )
+    stmt = select(ExportRequest).where(ExportRequest.entity == entity)
+    if not overseer:
+        stmt = stmt.where(ExportRequest.requested_by_id == uuid.UUID(principal.user_id))
     return [
         {
             "id": str(row.id),
@@ -1879,17 +1940,15 @@ def list_exports(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
             "status": row.status,
             "created_at": row.created_at,
             "decided_at": row.decided_at,
+            "scope": row.scope,
+            "requested_by_me": mine,
             "file_key": row.file_key if mine else None,
             "can_download": mine and exports.downloadable(row),
             "expires_at": row.expires_at,
             "row_count": row.row_count,
             "completed_at": row.completed_at,
         }
-        for row in db.execute(
-            select(ExportRequest)
-            .where(ExportRequest.entity == entity)
-            .order_by(ExportRequest.created_at.desc())
-        ).scalars()
+        for row in db.execute(stmt.order_by(ExportRequest.created_at.desc())).scalars()
         for mine in [str(row.requested_by_id or "") == principal.user_id]
     ]
 

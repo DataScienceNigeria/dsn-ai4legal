@@ -373,7 +373,8 @@ def archive(session: Session, principal, request: ArchiveRequest) -> tuple[Contr
         signature_status="signed_before_platform",
         content_hash=digest,
         authoritative=True,
-        status="executed",
+        status="import_pending",
+        recorded_by_id=uuid.UUID(principal.user_id),
         user_department=request.user_department,
         remarks=request.remarks,
     )

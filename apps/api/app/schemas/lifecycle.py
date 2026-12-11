@@ -244,7 +244,14 @@ class ConsultantReviewRequest(BaseModel):
     consultant_id: UUID
     document_id: UUID | None = None
     brief: str = Field(min_length=25)
-    due_date: date | None = None
+    due_date: date
+
+
+class ConsultantExtension(BaseModel):
+    """More time for external counsel. Their access runs to the new date."""
+
+    due_date: date
+    reason: str = Field(min_length=10, max_length=500)
 
 
 class ConsultantComments(BaseModel):

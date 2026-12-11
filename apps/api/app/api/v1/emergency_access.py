@@ -134,7 +134,7 @@ def grant(payload: EmergencyGrantIn, db: Db, principal: CurrentUser) -> dict:
         or entity not in holder.entity_codes
         or not ({Role.COUNSEL.value, Role.HEAD_OF_LEGAL.value} & set(holder.roles or []))
     ):
-        message = "Choose an active counsel or Head of Legal in the matter's entity."
+        message = "Choose an active Legal Associate or Head of Legal in the matter's entity."
         raise ValidationFailed(message, {"user_id": message})
 
     now = datetime.now(UTC)

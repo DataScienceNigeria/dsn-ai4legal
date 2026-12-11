@@ -76,8 +76,8 @@ def _notify(db: Session, contract: Contract, matter: Matter) -> None:
             kind="execution_verification_required",
             title=f"Execution verification required for {contract.reference}",
             body=(
-                f"{contract.reference} needs execution verification by counsel "
-                "or the Head of Legal."
+                f"{contract.reference} needs execution verification by a Legal "
+                "Associate or the Head of Legal."
             ),
             target=target,
             reference=contract.reference,

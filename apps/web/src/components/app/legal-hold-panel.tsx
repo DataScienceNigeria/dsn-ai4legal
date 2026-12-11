@@ -44,6 +44,7 @@ export function LegalHoldPanel({
   });
 
   if (!has("counsel", "head_of_legal")) return null;
+  const isHead = has("head_of_legal");
 
   return (
     <div className="space-y-2 rounded-md border p-3 text-sm">
@@ -53,10 +54,16 @@ export function LegalHoldPanel({
         {objectReference ? <span className="text-muted-foreground">{objectReference}</span> : null}
       </div>
       {active ? (
+        <p className="text-muted-foreground">
+          {`${active.reason} Placed by ${active.issued_by ?? "Legal"} on ${formatDate(active.issued_at)}.`}
+        </p>
+      ) : null}
+      {!isHead ? (
+        <p className="text-xs text-muted-foreground">
+          Only the Head of Legal places or releases a legal hold.
+        </p>
+      ) : active ? (
         <>
-          <p className="text-muted-foreground">
-            {`${active.reason} Placed by ${active.issued_by ?? "Legal"} on ${formatDate(active.issued_at)}.`}
-          </p>
           <Field label="Release reason" required>
             <Textarea
               rows={2}

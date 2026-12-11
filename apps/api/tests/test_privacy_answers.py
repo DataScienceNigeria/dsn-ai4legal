@@ -81,13 +81,17 @@ def _bypass():
 @needs_database
 def test_closing_is_refused_while_unanswered_and_each_answer_change_is_audited():
     client = TestClient(app)
-    token = client.post(
-        "/api/v1/auth/token",
-        json={"email": "adaeze.okafor@dsn.example", "password": "Lop-Demo-2026"},
-    ).json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}", "X-Entity": "DSN"}
+
+    def headers_for(email: str) -> dict:
+        token = client.post(
+            "/api/v1/auth/token", json={"email": email, "password": "Lop-Demo-2026"}
+        ).json()["access_token"]
+        return {"Authorization": f"Bearer {token}", "X-Entity": "DSN"}
+
+    raiser = headers_for("chidi.nwosu@dsn.example")
+    headers = headers_for("adaeze.okafor@dsn.example")
     created = client.post(
-        "/api/v1/assessments/dpia", headers=headers, json={"project_name": "TEST-PRIV pytest"}
+        "/api/v1/assessments/dpia", headers=raiser, json={"project_name": "TEST-PRIV pytest"}
     ).json()
     url = f"/api/v1/assessments/{created['id']}"
     try:

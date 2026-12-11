@@ -16,7 +16,14 @@ from sqlalchemy import select
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, Refused, TemplateRejected, ValidationFailed
+from app.core.errors import (
+    Conflict,
+    Forbidden,
+    NotFound,
+    Refused,
+    TemplateRejected,
+    ValidationFailed,
+)
 from app.db.models.library import (
     Clause,
     ClauseVariant,
@@ -27,6 +34,7 @@ from app.db.models.library import (
     TemplateImport,
     TemplateVersion,
 )
+from app.db.models.organisation import User
 from app.domain import library_mapping, template_fields
 from app.domain.enums import Role, VersionStatus
 from app.schemas.common import Ack
@@ -121,7 +129,7 @@ def _refuse_retired(item, label: str) -> None:
 @router.get("/clauses")
 def list_clauses(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[ClauseOut]:
     """A requester never sees the clause library (PRD section 5.2)."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     clauses = list(
         db.execute(
             select(Clause).where(Clause.retired_at.is_(None)).order_by(Clause.category)
@@ -136,7 +144,7 @@ def list_clauses(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[
 
 @router.get("/clauses/{category}")
 def get_clause(category: str, db: Db, principal: CurrentUser, entity: WorkingEntity) -> ClauseOut:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     clause = db.execute(
         select(Clause).where(Clause.category == category.upper())
     ).scalar_one_or_none()
@@ -364,7 +372,7 @@ def clause_diff(
     from_reference: str = Query(alias="from"),
     to_reference: str = Query(alias="to"),
 ) -> VersionDiff:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     versions = {
         v.reference: v
         for v in db.execute(
@@ -545,6 +553,14 @@ def _submit(db, version, kind: str, principal) -> Ack:
     return Ack(message=f"{label} submitted for review.")
 
 
+def _prepared_by_head_of_legal(db, preparers: set) -> bool:
+    for user_id in preparers - {None}:
+        user = db.get(User, user_id)
+        if user is not None and Role.HEAD_OF_LEGAL.value in (user.roles or []):
+            return True
+    return False
+
+
 def _review(db, version, kind: str, payload: ReviewDecision, principal) -> Ack:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     label = getattr(version, "reference", str(version.id))
@@ -559,6 +575,11 @@ def _review(db, version, kind: str, payload: ReviewDecision, principal) -> Ack:
         raise Refused(
             "This version cannot be reviewed yet.",
             ["The person who prepared this version cannot review it."],
+        )
+    if not principal.is_head_of_legal and not _prepared_by_head_of_legal(db, preparers):
+        raise Forbidden(
+            "The Head of Legal approves templates, clauses and playbooks. A Legal Associate "
+            "reviews only a version the Head of Legal prepared."
         )
     errors: dict[str, str] = {}
     note = (payload.note or "").strip()
@@ -895,7 +916,7 @@ def get_open_draft(
     Shown before a new proposal is written, so nobody starts one only to have
     it refused.
     """
-    principal.require_role(*proposals.PROPOSAL_ROLES, Role.ADMIN)
+    principal.require_role(*proposals.PROPOSAL_ROLES)
     if kind == "clause":
         clause = db.execute(
             select(Clause).where(Clause.category == code.upper())
@@ -985,7 +1006,7 @@ def list_templates(
     include_non_live: bool = Query(default=False),
     record_class: str | None = Query(default=None),
 ) -> list[TemplateOut]:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     out = []
     classes = [c.strip() for c in record_class.split(",") if c.strip()] if record_class else []
     for template in db.execute(
@@ -1023,13 +1044,13 @@ def _template_version_out(version) -> TemplateVersionOut:
 @router.get("/templates/fields")
 def template_field_dictionary(principal: CurrentUser) -> list[dict]:
     """The field dictionary: every placeholder a template may use."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     return [field.as_dict() for field in template_fields.FIELDS.values()]
 
 
 @router.get("/templates/{code}")
 def get_template(code: str, db: Db, principal: CurrentUser) -> TemplateOut:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
@@ -1321,7 +1342,7 @@ def preview_template(
     the template describes. Clause blocks are resolved to the text of the
     clause version the template pins, so what is read is what would issue.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     template = db.execute(select(Template).where(Template.code == code)).scalar_one_or_none()
     if template is None:
         raise NotFound(TEMPLATE_NOT_FOUND)
@@ -1622,7 +1643,7 @@ def propose_template_version(
 def review_due(db: Db, principal: CurrentUser, within_days: int = 30) -> list[dict]:
     """Owners are notified 30 days before a review date, and overdue reviews
     appear on the dashboard (LOP-M03-US-05)."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     from datetime import timedelta
 
     horizon = date.today() + timedelta(days=within_days)
@@ -1749,7 +1770,7 @@ def playbooks_for(db, agreement_type: str | None, entity: str) -> list[Playbook]
 
 @router.get("/playbooks")
 def list_playbooks(db: Db, principal: CurrentUser, entity: WorkingEntity) -> list[dict]:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     return [
         playbook_out(playbook, db)
         for playbook in db.execute(
@@ -1768,7 +1789,7 @@ def get_playbook(
     agreement_type: str, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> dict:
     """Every playbook for the type in this entity, one per sub-type."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     found = playbooks_for(db, agreement_type, entity)
     if not found:
         raise NotFound("No playbook is published for that agreement type.")
@@ -1908,7 +1929,7 @@ def publish_playbook(playbook_id: uuid.UUID, db: Db, principal: CurrentUser) -> 
 @router.get("/template-imports/{import_id}")
 def get_import(import_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     """One import with its candidate clauses, so each can be decided on."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL)
     record = db.get(TemplateImport, import_id)
     if record is None:
         raise NotFound(IMPORT_NOT_FOUND)
@@ -2061,5 +2082,5 @@ def restore_item(kind: str, item_id: uuid.UUID, db: Db, principal: CurrentUser) 
 @router.get("/library/retired")
 def list_retired(db: Db, principal: CurrentUser) -> list[dict]:
     """The admin panel's record of everything retired from the library."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     return retirement.retired_items(db)

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity, client_ip
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.db.models.counterparty import Counterparty
@@ -73,7 +74,7 @@ router = APIRouter(tags=["matters"])
 
 
 def _triage_record(db, request_id: uuid.UUID, principal) -> RequestRecord:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(RequestRecord, request_id)
     if record is None or not principal.in_entity(record.entity):
         raise NotFound(REQUEST_NOT_FOUND)
@@ -88,7 +89,7 @@ def _legal_owner(db, owner_id: uuid.UUID, entity: str) -> User:
     if not legal & set(owner.roles or []):
         raise ValidationFailed(
             f"{owner.name} cannot own a matter.",
-            {"owner_id": "Choose somebody who holds the counsel or head of legal role."},
+            {"owner_id": "Choose a Legal Associate or the Head of Legal."},
         )
     if entity not in (owner.entity_codes or []):
         raise ValidationFailed(
@@ -163,7 +164,7 @@ def triage_queue(
     record_class: str | None = Query(default=None),
 ) -> list[dict]:
     """New requests, sorted by declared deadline then derived urgency."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     stmt = select(RequestRecord).where(
         RequestRecord.entity == entity,
@@ -871,7 +872,7 @@ def matter_request(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> Requ
     return _request_detail(db, record) if record else None
 
 
-@router.patch("/matters/{matter_id}")
+@router.patch("/matters/{matter_id}", dependencies=[Assigned])
 def update_matter(
     matter_id: uuid.UUID, payload: MatterUpdate, db: Db, principal: CurrentUser
 ) -> MatterOut:
@@ -980,7 +981,7 @@ def completion_date_changes(matter_id: uuid.UUID, db: Db, principal: CurrentUser
     return _completion_changes(db, matter)
 
 
-@router.post("/matters/{matter_id}/completion-date")
+@router.post("/matters/{matter_id}/completion-date", dependencies=[Assigned])
 def set_completion_date(
     matter_id: uuid.UUID, payload: CompletionDateRequest, db: Db, principal: CurrentUser
 ) -> dict:
@@ -1097,7 +1098,7 @@ def set_completion_date(
     return out
 
 
-@router.post("/matters/{matter_id}/transitions")
+@router.post("/matters/{matter_id}/transitions", dependencies=[Assigned])
 def transition_matter(
     matter_id: uuid.UUID, payload: TransitionRequest, db: Db, principal: CurrentUser
 ) -> MatterOut:
@@ -1167,7 +1168,12 @@ def transition_matter(
     return get_matter(matter_id, db, principal)
 
 
-@router.post("/matters/{matter_id}/decisions", response_model=DecisionOut, status_code=201)
+@router.post(
+    "/matters/{matter_id}/decisions",
+    response_model=DecisionOut,
+    status_code=201,
+    dependencies=[Assigned],
+)
 def record_decision(
     matter_id: uuid.UUID, payload: DecisionRequest, db: Db, principal: CurrentUser
 ) -> DecisionRecord:
@@ -1256,7 +1262,7 @@ def list_decisions(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list
     )
 
 
-@router.post("/matters/{matter_id}/counterparty")
+@router.post("/matters/{matter_id}/counterparty", dependencies=[Assigned])
 def link_counterparty(
     matter_id: uuid.UUID, payload: CounterpartyLink, db: Db, principal: CurrentUser
 ) -> MatterOut:
@@ -1383,7 +1389,7 @@ def reassign(
     return get_matter(matter_id, db, principal)
 
 
-@router.post("/matters/{matter_id}/restrict")
+@router.post("/matters/{matter_id}/restrict", dependencies=[Assigned])
 def set_restricted(
     matter_id: uuid.UUID, payload: RestrictRequest, db: Db, principal: CurrentUser
 ) -> Ack:
@@ -1436,7 +1442,7 @@ def set_restricted(
     )
 
 
-@router.post("/matters/{matter_id}/tier")
+@router.post("/matters/{matter_id}/tier", dependencies=[Assigned])
 def override_tier(
     matter_id: uuid.UUID, payload: TierOverride, db: Db, principal: CurrentUser
 ) -> MatterOut:
@@ -1472,7 +1478,7 @@ def override_tier(
     return get_matter(matter_id, db, principal)
 
 
-@router.post("/matters/{matter_id}/links", status_code=201)
+@router.post("/matters/{matter_id}/links", status_code=201, dependencies=[Assigned])
 def link_matter(matter_id: uuid.UUID, payload: LinkRequest, db: Db, principal: CurrentUser) -> Ack:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)

@@ -15,12 +15,13 @@ one negotiation cannot read the rest of the portfolio.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from app.core import audit
+from app.core import assignment, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.portal import shaped
@@ -31,6 +32,7 @@ from app.domain.enums import Role
 from app.schemas.lifecycle import (
     ConsultantAssessment,
     ConsultantComments,
+    ConsultantExtension,
     ConsultantReviewOut,
     ConsultantReviewRequest,
 )
@@ -40,7 +42,54 @@ from app.services import notifications
 router = APIRouter(tags=["consultants"])
 
 NOT_FOUND = "That review was not found."
-LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
+
+
+MAX_REVIEW_DAYS = 180
+
+
+def _end_of(day: date) -> datetime:
+    return datetime.combine(day + timedelta(days=1), time.min, tzinfo=UTC)
+
+
+def _grant_until(db, matter_id, consultant_id, due: date, principal, reason: str) -> None:
+    """Name the consultant on the matter until the end of the due date."""
+    grant = db.execute(
+        select(MatterAccess).where(
+            MatterAccess.matter_id == matter_id, MatterAccess.user_id == consultant_id
+        )
+    ).scalar_one_or_none()
+    if grant is None:
+        grant = MatterAccess(matter_id=matter_id, user_id=consultant_id)
+        db.add(grant)
+    grant.granted_by_id = uuid.UUID(principal.user_id)
+    grant.reason = f"Consultant review: {reason.strip()}"[:500]
+    grant.expires_at = _end_of(due)
+    grant.revoked_at = None
+
+
+def _end_access_if_done(db, review: ConsultantReview) -> bool:
+    """Revoke the grant once none of this consultant's reviews on the matter are open."""
+    still_open = db.execute(
+        select(ConsultantReview.id).where(
+            ConsultantReview.matter_id == review.matter_id,
+            ConsultantReview.consultant_id == review.consultant_id,
+            ConsultantReview.status != "assessed",
+        )
+    ).first()
+    if still_open is not None:
+        return False
+    grant = db.execute(
+        select(MatterAccess).where(
+            MatterAccess.matter_id == review.matter_id,
+            MatterAccess.user_id == review.consultant_id,
+            MatterAccess.revoked_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if grant is None:
+        return False
+    grant.revoked_at = datetime.now(UTC)
+    return True
 
 
 def _decorate(db, review: ConsultantReview) -> ConsultantReviewOut:
@@ -59,6 +108,7 @@ def _decorate(db, review: ConsultantReview) -> ConsultantReviewOut:
     "/matters/{matter_id}/consultant-review",
     response_model=ConsultantReviewOut,
     status_code=201,
+    dependencies=[Assigned],
 )
 def request_review(
     matter_id: uuid.UUID,
@@ -90,6 +140,17 @@ def request_review(
             {"consultant_id": "Engage them for this organisation first."},
         )
 
+    if payload.due_date < date.today():
+        raise ValidationFailed(
+            "The review cannot be sent yet.",
+            {"due_date": "Choose today or a later date."},
+        )
+    if payload.due_date > date.today() + timedelta(days=MAX_REVIEW_DAYS):
+        raise ValidationFailed(
+            "The review cannot be sent yet.",
+            {"due_date": f"Choose a date within {MAX_REVIEW_DAYS} days."},
+        )
+
     if payload.document_id:
         document = db.get(Document, payload.document_id)
         if document is None or document.matter_id != matter.id:
@@ -107,19 +168,7 @@ def request_review(
     )
     db.add(review)
 
-    named = db.execute(
-        select(MatterAccess).where(
-            MatterAccess.matter_id == matter.id, MatterAccess.user_id == consultant.id
-        )
-    ).scalar_one_or_none()
-    if named is None:
-        db.add(
-            MatterAccess(
-                matter_id=matter.id,
-                user_id=consultant.id,
-                granted_by_id=uuid.UUID(principal.user_id),
-            )
-        )
+    _grant_until(db, matter.id, consultant.id, payload.due_date, principal, payload.brief)
     db.flush()
 
     notifications.raise_in_app(
@@ -167,7 +216,7 @@ def my_reviews(db: Db, principal: CurrentUser) -> list[ConsultantReviewOut]:
     matter rather than by organisation, and the row-level security rule already
     limits this to matters they were named on.
     """
-    principal.require_role(Role.CONSULTANT, Role.ADMIN)
+    principal.require_role(Role.CONSULTANT)
     rows = db.execute(
         select(ConsultantReview)
         .where(ConsultantReview.consultant_id == uuid.UUID(principal.user_id))
@@ -178,8 +227,6 @@ def my_reviews(db: Db, principal: CurrentUser) -> list[ConsultantReviewOut]:
 
 def _for_caller(principal, value):
     """External counsel read their brief and their own answer, not Legal's assessment."""
-    if principal.is_admin:
-        return value
     return shaped(PortalConsultantReview, value)
 
 
@@ -258,6 +305,18 @@ def assess(
     review.assessed_at = datetime.now(UTC)
     review.assessed_by_id = uuid.UUID(principal.user_id)
     review.status = "assessed"
+    db.flush()
+    if _end_access_if_done(db, review):
+        audit.record(
+            db,
+            action="consultant_access_ended",
+            object_type="matter",
+            object_id=str(review.matter_id),
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=review.entity,
+            after_state={"consultant_id": str(review.consultant_id), "reason": "review assessed"},
+        )
 
     audit.record(
         db,
@@ -268,5 +327,42 @@ def assess(
         actor_label=principal.name,
         entity=review.entity,
         after_state={"assessment": payload.assessment},
+    )
+    return _decorate(db, review)
+
+
+@router.post("/consultant-reviews/{review_id}/extend", response_model=ConsultantReviewOut)
+def extend_review(
+    review_id: uuid.UUID, payload: ConsultantExtension, db: Db, principal: CurrentUser
+) -> ConsultantReviewOut:
+    """Give external counsel more time. Their access runs to the new date."""
+    principal.require_role(*LEGAL)
+    review = db.get(ConsultantReview, review_id)
+    if review is None:
+        raise NotFound(NOT_FOUND)
+    assignment.ensure_assigned(db, principal, review.matter_id)
+    if review.status == "assessed":
+        raise Conflict("This review is finished, so there is nothing to extend.")
+    today = date.today()
+    if not today <= payload.due_date <= today + timedelta(days=MAX_REVIEW_DAYS):
+        raise ValidationFailed(
+            "The review cannot be extended.",
+            {"due_date": f"Choose a date from today to {MAX_REVIEW_DAYS} days ahead."},
+        )
+    before = review.due_date
+    review.due_date = payload.due_date
+    _grant_until(
+        db, review.matter_id, review.consultant_id, payload.due_date, principal, review.brief
+    )
+    audit.record(
+        db,
+        action="consultant_review_extended",
+        object_type="consultant_review",
+        object_id=str(review.id),
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=review.entity,
+        before_state={"due_date": before.isoformat() if before else None},
+        after_state={"due_date": payload.due_date.isoformat(), "reason": payload.reason},
     )
     return _decorate(db, review)

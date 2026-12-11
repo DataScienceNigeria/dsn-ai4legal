@@ -2542,7 +2542,7 @@ KPIS = [
     ),
     (
         "LOP-KPI-10",
-        "Counsel hours reclaimed per month",
+        "Legal Associate hours reclaimed per month",
         "hours",
         "Estimated from drafting and review time saved against the captured baseline.",
         0,

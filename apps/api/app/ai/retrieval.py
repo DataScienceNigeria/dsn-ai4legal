@@ -104,7 +104,7 @@ def embed(texts: list[str]) -> list[list[float]]:
     return _embed(texts)
 
 
-def _scope(stmt, entity: str, source_types: list[str] | None, matter_id=None):
+def _scope(stmt, entity: str, source_types: list[str] | None, matter_id=None, within=None):
     """Apply the filters that must run before ranking, never after.
 
     Row-level security already hides restricted matters from a caller who is
@@ -113,6 +113,8 @@ def _scope(stmt, entity: str, source_types: list[str] | None, matter_id=None):
     policies, and counterparty paper is retrieved only within its own matter.
     """
     stmt = stmt.where(MemoryChunk.entity == entity)
+    if within is not None:
+        stmt = stmt.where(MemoryChunk.matter_id.in_(within))
     if source_types:
         stmt = stmt.where(MemoryChunk.source_type.in_(source_types))
     stmt = stmt.where(
@@ -143,6 +145,7 @@ def keyword_search(
     limit: int = 20,
     source_types: list[str] | None = None,
     matter_id=None,
+    within=None,
 ) -> list[tuple[MemoryChunk, float]]:
     """Rank the corpus by the words a question shares with it.
 
@@ -167,7 +170,7 @@ def keyword_search(
     )
     rank = func.ts_rank_cd(ts_vector, ts_query)
     stmt = select(MemoryChunk, rank.label("rank")).where(ts_vector.op("@@")(ts_query))
-    stmt = _scope(stmt, entity, source_types, matter_id)
+    stmt = _scope(stmt, entity, source_types, matter_id, within)
     stmt = stmt.order_by(rank.desc()).limit(limit)
     return [(row[0], float(row[1])) for row in session.execute(stmt)]
 
@@ -178,13 +181,14 @@ def vector_search(
     limit: int = 20,
     source_types: list[str] | None = None,
     matter_id=None,
+    within=None,
 ) -> list[tuple[MemoryChunk, float]]:
     vector = embed([query])[0]
     distance = MemoryChunk.embedding.cosine_distance(vector)
     stmt = select(MemoryChunk, distance.label("distance")).where(
         MemoryChunk.embedding.is_not(None)
     )
-    stmt = _scope(stmt, entity, source_types, matter_id)
+    stmt = _scope(stmt, entity, source_types, matter_id, within)
     stmt = stmt.order_by(distance.asc()).limit(limit)
     return [(row[0], 1.0 - float(row[1])) for row in session.execute(stmt)]
 
@@ -197,14 +201,17 @@ def retrieve(
     source_types: list[str] | None = None,
     matter_id=None,
     candidate_pool: int = 24,
+    within=None,
 ) -> list[RetrievedChunk]:
     """Hybrid retrieval with a reciprocal-rank merge and a light rerank.
 
     Both halves run under the same permission filter, so a record the caller
     cannot open cannot enter the candidate set by either route.
     """
-    keyword = keyword_search(session, query, entity, candidate_pool, source_types, matter_id)
-    vector = vector_search(session, query, entity, candidate_pool, source_types, matter_id)
+    keyword = keyword_search(
+        session, query, entity, candidate_pool, source_types, matter_id, within
+    )
+    vector = vector_search(session, query, entity, candidate_pool, source_types, matter_id, within)
 
     merged: dict[str, RetrievedChunk] = {}
     for rank, (chunk, _) in enumerate(keyword, start=1):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, computed_field
@@ -754,10 +754,19 @@ class SecondApproval(BaseModel):
     reason: str | None = None
 
 
-class MfaReset(BaseModel):
-    """Clearing someone else's second factor. The reason is not optional."""
+IDENTITY_CHECKS = ("video_call", "in_person", "call_back_known_number", "line_manager")
 
-    reason: str
+
+class MfaReset(BaseModel):
+    """Clearing someone else's second factor.
+
+    The reason and how the person's identity was confirmed are both required,
+    because this is the request an attacker would most like to make.
+    """
+
+    reason: str = Field(min_length=10, max_length=500)
+    identity_check: Literal["video_call", "in_person", "call_back_known_number", "line_manager"]
+    identity_note: str = Field(min_length=10, max_length=500)
 
 
 MINIMUM_PASSWORD = 12

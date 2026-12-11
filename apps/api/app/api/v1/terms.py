@@ -13,6 +13,7 @@ from decimal import Decimal
 from fastapi import APIRouter
 
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db
 from app.core.errors import Conflict, NotFound, ValidationFailed, WarningsNotAcknowledged
 from app.db.models.intake import Request as RequestRecord
@@ -106,7 +107,7 @@ def _audit(db, principal, *, object_type, object_id, entity, before, changed, wa
     )
 
 
-@router.patch("/matters/{matter_id}/terms", response_model=MatterTerms)
+@router.patch("/matters/{matter_id}/terms", response_model=MatterTerms, dependencies=[Assigned])
 def update_terms(
     matter_id: uuid.UUID, payload: TermsUpdate, db: Db, principal: CurrentUser
 ) -> MatterTerms:
@@ -142,7 +143,7 @@ def update_terms(
 
 
 def _triage_record(db, request_id: uuid.UUID, principal) -> RequestRecord:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     record = db.get(RequestRecord, request_id)
     if record is None or not principal.in_entity(record.entity):
         raise NotFound(REQUEST_NOT_FOUND)

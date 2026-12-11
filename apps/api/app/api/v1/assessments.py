@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
+from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
 from app.core.portal import is_legal, shaped
 from app.db.models.contract import Obligation
 from app.db.models.governance import Assessment
@@ -316,7 +316,7 @@ def _own_or_legal(assessment: Assessment, principal) -> None:
     """The person who raised it, or the people whose job it is to read it."""
     if str(assessment.raised_by_id) == principal.user_id:
         return
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
 
 @router.patch("/{assessment_id}/answers", response_model=AssessmentOut)
@@ -467,6 +467,21 @@ def record_section_assessment(
     return assessment
 
 
+def _refuse_own(assessment: Assessment, principal) -> None:
+    if str(assessment.raised_by_id) == principal.user_id:
+        raise Forbidden(
+            "You raised this assessment, so another Head of Legal has to decide it. "
+            "Nobody approves their own request."
+        )
+
+
+def _refuse_outsider(assessment: Assessment, principal) -> None:
+    """Legal, or the person who raised it, moves an assessment on."""
+    if is_legal(principal) or str(assessment.raised_by_id) == principal.user_id:
+        return
+    raise NotFound(ASSESSMENT_NOT_FOUND)
+
+
 @router.post("/{assessment_id}/decision", response_model=AssessmentOut)
 def record_dpia_decision(
     assessment_id: uuid.UUID, payload: DpiaDecision, db: Db, principal: CurrentUser
@@ -475,13 +490,15 @@ def record_dpia_decision(
 
     Three outcomes and no fourth. "Stop" has to be one of them or the assessment
     is a formality, and a formality is what a DPIA becomes when the only
-    available answer is a longer list of conditions.
+    available answer is a longer list of conditions. The Head of Legal
+    decides, and never on an assessment they raised.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
         raise NotFound(ASSESSMENT_NOT_FOUND)
+    _refuse_own(assessment, principal)
     if payload.decision not in dpia.FINAL_DECISIONS:
         raise ValidationFailed(
             "That is not one of the available decisions.",
@@ -536,7 +553,7 @@ def record_dpia_decision(
 def list_assessments(
     db: Db, principal: CurrentUser, entity: WorkingEntity, stage: str | None = None
 ) -> list[Assessment]:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     stmt = select(Assessment).where(Assessment.entity == entity)
     if stage:
         stmt = stmt.where(Assessment.stage == stage)
@@ -604,6 +621,7 @@ def complete_stage(
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
         raise NotFound(ASSESSMENT_NOT_FOUND)
+    _refuse_outsider(assessment, principal)
 
     target = AssessmentStage(stage)
     records = list(assessment.stage_records or [])
@@ -646,11 +664,12 @@ def close_assessment(
     The platform will not close an assessment with an unassigned residual risk,
     and outstanding conditions become tracked tasks on the same engine as M08.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
         raise NotFound(ASSESSMENT_NOT_FOUND)
+    _refuse_own(assessment, principal)
     if assessment.stage == AssessmentStage.CLOSED.value:
         raise Conflict("That assessment is already closed.")
 
@@ -723,6 +742,7 @@ def trigger_reassessment(
     assessment = db.get(Assessment, assessment_id)
     if assessment is None:
         raise NotFound(ASSESSMENT_NOT_FOUND)
+    _refuse_outsider(assessment, principal)
 
     assessment.reassessment_triggered = True
     assessment.stage = AssessmentStage.PRODUCT.value

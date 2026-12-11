@@ -176,28 +176,28 @@ AUTHORITY_MATRIX: dict[AuthorityLevel, dict[str, object]] = {
         "decision_record": True,
         "residual_risk": False,
         "library_review": False,
-        "label": "Counsel",
+        "label": "Legal Associate",
     },
     AuthorityLevel.FALLBACK_2: {
         "roles": [Role.HEAD_OF_LEGAL],
         "decision_record": True,
         "residual_risk": False,
         "library_review": False,
-        "label": "Legal lead",
+        "label": "Head of Legal",
     },
     AuthorityLevel.FALLBACK_3: {
         "roles": [Role.HEAD_OF_LEGAL],
         "decision_record": True,
         "residual_risk": True,
         "library_review": False,
-        "label": "Legal lead plus accountable business owner",
+        "label": "Head of Legal plus accountable business owner",
     },
     AuthorityLevel.OUTSIDE: {
         "roles": [Role.HEAD_OF_LEGAL],
         "decision_record": True,
         "residual_risk": True,
         "library_review": True,
-        "label": "Legal lead plus executive sponsor",
+        "label": "Head of Legal plus executive sponsor",
     },
 }
 

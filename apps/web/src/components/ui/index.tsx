@@ -1355,16 +1355,51 @@ export function PageTitle({
   A refusal is shown as a refusal. It is never rendered as an empty answer,
   because an output without sources is a failed call, not a low-confidence one.
 */
+function textOf(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) return textOf(node.props.children);
+  return "";
+}
+
+/*
+  A banner closed by the reader stays closed until what it says changes, so a
+  new refusal after another attempt is shown even if the last one was closed.
+*/
+function useDismissed(signature: string): [boolean, () => void] {
+  const [closed, setClosed] = React.useState<string | null>(null);
+  return [closed === signature, () => setClosed(signature)];
+}
+
+function DismissButton({ onClick }: Readonly<{ onClick: () => void }>) {
+  return (
+    <button
+      type="button"
+      aria-label="Close this message"
+      onClick={onClick}
+      className="-mr-1 -mt-1 shrink-0 rounded-md p-1 text-sm leading-none text-muted-foreground hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span aria-hidden>&#10005;</span>
+    </button>
+  );
+}
+
 export function Refusal({
   title,
   reason,
   reasons,
 }: Readonly<{ title: string; reason?: string | null; reasons?: string[] }>) {
+  const [closed, close] = useDismissed(`${title}|${reason ?? ""}|${(reasons ?? []).join("|")}`);
+  if (closed) return null;
   return (
     <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 sm:p-5">
-      <div className="flex items-center gap-2 text-base font-semibold text-destructive">
-        <span aria-hidden>&#9940;</span>
-        {title}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2 text-base font-semibold text-destructive">
+          <span aria-hidden>&#9940;</span>
+          {title}
+        </div>
+        <DismissButton onClick={close} />
       </div>
       {reason ? (
         <p className="mt-1.5 text-sm leading-relaxed">{reason}</p>
@@ -1394,10 +1429,12 @@ export function Notice({
   title?: string;
   children?: React.ReactNode;
 }>) {
+  const [closed, close] = useDismissed(`${tone}|${title ?? ""}|${textOf(children)}`);
+  if (closed) return null;
   return (
     <div
       className={cn(
-        "rounded-lg border p-3 sm:p-3.5",
+        "flex items-start gap-3 rounded-lg border p-3 sm:p-3.5",
         tone === "warn" && "border-warning/40 bg-warning/10",
         tone === "info" && "border-info/30 bg-info/5",
         tone === "good" && "border-primary/30 bg-primary/5",
@@ -1406,12 +1443,15 @@ export function Notice({
         tone === "neutral" && "border-border bg-muted",
       )}
     >
-      {title ? <div className="text-sm font-semibold">{title}</div> : null}
-      {children ? (
-        <div className={cn("text-sm leading-relaxed", title && "mt-1")}>
-          {children}
-        </div>
-      ) : null}
+      <div className="min-w-0 flex-1">
+        {title ? <div className="text-sm font-semibold">{title}</div> : null}
+        {children ? (
+          <div className={cn("text-sm leading-relaxed", title && "mt-1")}>
+            {children}
+          </div>
+        ) : null}
+      </div>
+      <DismissButton onClick={close} />
     </div>
   );
 }
@@ -1530,8 +1570,8 @@ export function Modal({
     Some dialogs are a step in a piece of work rather than a thing to look at.
     Losing one to a stray click on the page behind it leaves the reader with no
     idea whether what they started is still happening, so those are dismissed
-    deliberately, through their own controls, and not by clicking away or by
-    Escape.
+    deliberately, through their own controls or the close button, and not by
+    clicking away or by Escape.
 
     Focus is placed once, when the dialog opens, and on the first field rather
     than the first focusable node. In document order that node is the close
@@ -1583,17 +1623,15 @@ export function Modal({
               </div>
             ) : null}
           </div>
-          {dismissible ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={onClose}
-              aria-label="Close"
-              data-dismiss
-            >
-              &#10005;
-            </Button>
-          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onClose}
+            aria-label="Close"
+            data-dismiss
+          >
+            &#10005;
+          </Button>
         </div>
         {React.Children.toArray(children).length ? (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5">

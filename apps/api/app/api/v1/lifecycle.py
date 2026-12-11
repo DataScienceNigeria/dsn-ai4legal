@@ -22,6 +22,7 @@ from fastapi import APIRouter, File, UploadFile
 from sqlalchemy import select
 
 from app.core import audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
 from app.core.portal import shaped
@@ -73,7 +74,7 @@ LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
 #: auditor reads everything and changes nothing, which is what an auditor does
 #: everywhere else in the platform, and the queues sit on a page they can
 #: already open.
-READERS = (*LEGAL, Role.ADMIN, Role.AUDITOR)
+READERS = (*LEGAL, Role.AUDITOR)
 
 
 def _terms(mapping: dict[str, str]) -> list[dict]:
@@ -875,7 +876,12 @@ def _closure_out(db, contract: Contract) -> ClosureOut:
     )
 
 
-@router.post("/contracts/{contract_id}/closure", response_model=ClosureOut, status_code=201)
+@router.post(
+    "/contracts/{contract_id}/closure",
+    response_model=ClosureOut,
+    status_code=201,
+    dependencies=[Assigned],
+)
 def open_closure(contract_id: uuid.UUID, db: Db, principal: CurrentUser) -> ClosureOut:
     """Begin closing an agreement, and write its checklist."""
     principal.require_role(*LEGAL)
@@ -1010,7 +1016,7 @@ def close_contract(
 # ======================================================== section 14, register
 
 
-@router.patch("/contracts/{contract_id}/register", response_model=dict)
+@router.patch("/contracts/{contract_id}/register", response_model=dict, dependencies=[Assigned])
 def update_register(
     contract_id: uuid.UUID, payload: RegisterUpdate, db: Db, principal: CurrentUser
 ) -> dict:

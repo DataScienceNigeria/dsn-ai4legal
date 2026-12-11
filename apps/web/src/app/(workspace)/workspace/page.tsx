@@ -3,6 +3,7 @@
 import Link from "next/link";
 
 import { useRoles, useSession } from "@/components/app/session";
+import { ContractsToSign } from "@/components/app/signing-delegations";
 import {
   Button,
   Card,
@@ -36,13 +37,18 @@ function greeting(name: string | null | undefined): string {
 export default function DeliveryDashboard() {
   const { entity, me } = useSession();
   const { has } = useRoles();
-  const seesWeekly = has("head_of_legal", "management", "admin");
+  const seesWeekly = has("head_of_legal", "management");
   const report = useApi<OperationalReport>("/reports/operational", [entity]);
   const weekly = useApi<WeeklyUpdate>(seesWeekly ? "/reports/weekly-update" : null, [entity, seesWeekly]);
 
   if (report.loading) return <Spinner label="Computing from lifecycle events" />;
   if (report.error) {
-    return <Empty title="This report is not available to you" detail={report.error.message} />;
+    return (
+      <div className="space-y-6">
+        <ContractsToSign />
+        <Empty title="This report is not available to you" detail={report.error.message} />
+      </div>
+    );
   }
 
   const data = report.data!;
@@ -67,6 +73,8 @@ export default function DeliveryDashboard() {
           </>
         }
       />
+
+      <ContractsToSign />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
         <Kpi

@@ -4,13 +4,20 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import * as React from "react";
 
-import { LinkCounterparty, MatterActions } from "@/components/app/matter-actions";
+import {
+  ExtendConsultantReview,
+  LinkCounterparty,
+  MatterActions,
+  NOT_ASSIGNED_NOTICE,
+  useMatterAssignment,
+} from "@/components/app/matter-actions";
 import { AiProposalBadge } from "@/components/app/ai-proposal-badge";
 import { LegalHoldPanel } from "@/components/app/legal-hold-panel";
 import { MatterExport } from "@/components/app/matter-export";
 import { MatterHistory } from "@/components/app/matter-history";
 import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Rename } from "@/components/app/rename";
+import { SigningDelegations } from "@/components/app/signing-delegations";
 import { RequestPanel } from "@/components/app/request-panel";
 import { TermsPanel } from "@/components/app/terms-panel";
 import { ADMIN_NOT_LEGAL, useRoles } from "@/components/app/session";
@@ -248,7 +255,7 @@ const ASKS: Record<string, { who: string; question: string }> = {
     question: "Is this the arrangement we asked for?",
   },
   head_of_legal: {
-    who: "Legal lead",
+    who: "Head of Legal",
     question: "Is this safe to sign?",
   },
 };
@@ -789,13 +796,15 @@ export default function MatterDetail() {
   const wantedTab = useSearchParams().get("tab");
   const [tab, setTab] = React.useState("overview");
   const { has, readOnly, technicalOnly } = useRoles();
-  const canAct = !readOnly && has("counsel", "head_of_legal");
+  const matter = useApi<Matter>(`/matters/${matterId}`);
+  const assignment = useMatterAssignment(matter.data);
+  const legal = !readOnly && has("counsel", "head_of_legal");
+  const canAct = legal && assignment.canChange;
 
   React.useEffect(() => {
     if (wantedTab && MATTER_TABS.includes(wantedTab)) setTab(wantedTab);
   }, [wantedTab, matterId]);
 
-  const matter = useApi<Matter>(`/matters/${matterId}`);
   const documents = useApi<DocumentRecord[]>(`/matters/${matterId}/documents`);
   const approvals = useApi<Approval[]>(`/matters/${matterId}/approvals`);
   /*
@@ -870,7 +879,7 @@ export default function MatterDetail() {
         title={
           <span className="inline-flex flex-wrap items-center gap-1.5">
             {data.title}
-            {technicalOnly ? null : (
+            {technicalOnly || !assignment.canChange ? null : (
               <Rename
                 inline
                 path={`/matters/${matterId}`}
@@ -895,9 +904,14 @@ export default function MatterDetail() {
         }
         actions={
           <>
-            <MatterExport matterId={data.id} />
+            <MatterExport
+              matterId={data.id}
+              matterNumber={data.number}
+              canChange={assignment.canChange}
+            />
             <MatterActions
               matter={data}
+              canChange={assignment.canChange}
               documents={documents.data ?? []}
               attachments={request.data?.attachments ?? []}
               requested={act}
@@ -907,6 +921,14 @@ export default function MatterDetail() {
           </>
         }
       />
+
+      {legal && !assignment.canChange && !assignment.checking ? (
+        <Notice tone="info" title="You can read this matter but not change it">
+          {assignment.lawyerName
+            ? `This matter is assigned to ${assignment.lawyerName}. ${NOT_ASSIGNED_NOTICE}`
+            : NOT_ASSIGNED_NOTICE}
+        </Notice>
+      ) : null}
 
       {technicalOnly ? (
         <Notice tone="info" title="Read-only for administrators">
@@ -1010,7 +1032,11 @@ export default function MatterDetail() {
             <CardHeader
               title="This matter"
               subtitle="What the record holds, and what a document is assembled from"
-              actions={technicalOnly ? null : <LinkCounterparty matter={data} onDone={reloadAll} />}
+              actions={
+                technicalOnly || !assignment.canChange ? null : (
+                  <LinkCounterparty matter={data} onDone={reloadAll} />
+                )
+              }
             />
             <CardBody className="space-y-4">
               <KeyValue
@@ -1069,7 +1095,7 @@ export default function MatterDetail() {
                 ) : null}
               </div>
 
-              {detours.length ? (
+              {detours.length && canAct ? (
                 <div className="border-t pt-3">
                   <div className="text-sm text-muted-foreground">Other moves</div>
                   <div className="mt-2 flex flex-wrap gap-2">
@@ -1122,6 +1148,18 @@ export default function MatterDetail() {
                     <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
                       {review.brief}
                     </p>
+                    {review.status !== "assessed" ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted-foreground">
+                          {review.due_date
+                            ? `Due ${formatDate(review.due_date)}. Their access ends at the end of that date, or when the review is assessed.`
+                            : "Their access ends when the review is assessed."}
+                        </span>
+                        {canAct ? (
+                          <ExtendConsultantReview review={review} onDone={counselReviews.reload} />
+                        ) : null}
+                      </div>
+                    ) : null}
                     {review.comments ? (
                       <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">
                         {review.comments}
@@ -1323,11 +1361,18 @@ export default function MatterDetail() {
       ) : null}
 
       {tab === "signature" ? (
-        <SignaturePanel
-          matterId={matterId}
-          documents={documents.data ?? []}
-          onChanged={reloadAll}
-        />
+        <div className="space-y-4">
+          <SignaturePanel
+            matterId={matterId}
+            documents={documents.data ?? []}
+            onChanged={reloadAll}
+          />
+          <SigningDelegations
+            matterId={matterId}
+            entity={data.entity}
+            documents={documents.data ?? []}
+          />
+        </div>
       ) : null}
 
       {tab === "decisions" ? (

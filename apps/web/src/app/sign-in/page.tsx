@@ -32,9 +32,9 @@ const DEMO_GROUPS: ReadonlyArray<{
   {
     title: "Legal team",
     accounts: [
-      { email: "adaeze.okafor@dsn.example", role: "Legal lead, sees both entities" },
-      { email: "ifeoma.chukwu@dsn.example", role: "Legal, both entities" },
-      { email: "chidi.nwosu@dsn.example", role: "Legal, DSN only" },
+      { email: "adaeze.okafor@dsn.example", role: "Head of Legal, sees both entities" },
+      { email: "ifeoma.chukwu@dsn.example", role: "Legal Associate, both entities" },
+      { email: "chidi.nwosu@dsn.example", role: "Legal Associate, DSN only" },
     ],
   },
   {

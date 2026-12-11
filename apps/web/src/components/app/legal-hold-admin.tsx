@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useRoles } from "@/components/app/session";
+import { useRoles, useSession } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import {
   Button,
@@ -149,13 +149,13 @@ export function LegalHoldsSection() {
     <div className="space-y-4">
       <Notice tone="info" title="Legal holds">
         A hold on a matter covers its documents, approvals, contracts and audit events. A hold on a
-        contract also covers its counterparty hold.
+        contract also covers its counterparty hold. Only the Head of Legal places or releases a hold.
       </Notice>
       <StepUpGate action="Releasing a legal hold" state={release} />
       {place.error ? <Refusal title="That hold was refused" reason={place.error.message} /> : null}
       {release.error ? <Refusal title="That release was refused" reason={release.error.message} /> : null}
 
-      {has("counsel", "head_of_legal") ? (
+      {has("head_of_legal") ? (
         <Card>
           <CardHeader title="Place a hold" />
           <CardBody className="space-y-3">
@@ -280,7 +280,7 @@ export function LegalHoldsSection() {
                     {row.status === "active" ? row.reason : row.release_reason ?? row.reason}
                   </div>
                   <div className="min-w-0">
-                    {row.status === "active" && has("counsel", "head_of_legal") ? (
+                    {row.status === "active" && has("head_of_legal") ? (
                       <div className="flex min-w-0 items-center gap-2">
                         <Input
                           className="h-8 min-w-0 flex-1"
@@ -320,6 +320,7 @@ export function LegalHoldsSection() {
 
 export function DisposalQueueSection() {
   const { has } = useRoles();
+  const { me } = useSession();
   const [status, setStatus] = React.useState("all");
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
   const [confirmingDispose, setConfirmingDispose] = React.useState<DisposalRow | null>(null);
@@ -478,10 +479,12 @@ export function DisposalQueueSection() {
                           </Button>
                         </div>
                       </>
-                    ) : row.status === "approved" && isHead ? (
+                    ) : row.status === "approved" && isHead && row.decided_by_id !== me?.id ? (
                       <Button size="sm" variant="destructive" onClick={() => setConfirmingDispose(row)}>
                         Dispose
                       </Button>
+                    ) : row.status === "approved" && isHead ? (
+                      <DecisionNote text="You approved this, so another Head of Legal or a member of Management carries it out." />
                     ) : (
                       <DecisionNote
                         text={

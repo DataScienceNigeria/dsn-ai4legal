@@ -145,13 +145,26 @@ app.add_middleware(
 
 _REFUSAL_LOG: dict[tuple[str, str], float] = {}
 
+#: Refused attempts an auditor reviews, whatever the reason they failed.
+_SENSITIVE_ATTEMPTS: dict[tuple[str, str], str] = {
+    ("POST", "/approvals/{id}/decision"): "approval_attempt_failed",
+    ("POST", "/matters/{id}/approvals"): "approval_attempt_failed",
+    ("POST", "/signature/requests"): "signature_attempt_failed",
+    ("POST", "/signature/requests/{id}/cancel"): "signature_attempt_failed",
+    ("POST", "/matters/{id}/execute-wet-ink"): "signature_attempt_failed",
+    ("POST", "/matters/{id}/export"): "export_attempt_failed",
+    ("POST", "/exports"): "export_attempt_failed",
+    ("POST", "/exports/{id}/decision"): "export_attempt_failed",
+    ("GET", "/exports/{id}/download-link"): "export_attempt_failed",
+    ("POST", "/deletions"): "deletion_attempt_failed",
+    ("POST", "/deletions/{id}/decision"): "deletion_attempt_failed",
+}
+
 
 def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
     try:
         from app.core.errors import Forbidden, NotFound
 
-        if not isinstance(exc, (Forbidden, NotFound)):
-            return
         path = request.url.path
         if not path.startswith("/api/v1/"):
             return
@@ -179,9 +192,17 @@ def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
                     object_type, object_id = "contract", part
             else:
                 template_parts.append(part)
-        if object_type is None:
-            return
         template = "/" + "/".join(template_parts)
+        sensitive = _SENSITIVE_ATTEMPTS.get((request.method, template.removeprefix("/api/v1")))
+        if sensitive is not None:
+            action = sensitive
+            if object_type is None:
+                object_type = template_parts[2] if len(template_parts) > 2 else "request"
+                object_id = next((p for p in segments if uuid_re.match(p)), None)
+        elif object_type is not None and isinstance(exc, (Forbidden, NotFound)):
+            action = "access_refused"
+        else:
+            return
 
         header = request.headers.get("authorization") or ""
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -208,20 +229,24 @@ def _audit_access_refusal(request: Request, exc: PlatformError) -> None:
         from app.db.models.matter import Matter
         from app.db.session import owner_session
 
-        model = {"matter": Matter, "document": Document, "contract": Contract}[object_type]
-        with owner_session() as lookup:
-            target = lookup.get(model, uuid.UUID(object_id))
-            object_entity = target.entity if target is not None else None
+        model = {"matter": Matter, "document": Document, "contract": Contract}.get(object_type)
+        object_entity = None
+        if model is not None and object_id:
+            with owner_session() as lookup:
+                target = lookup.get(model, uuid.UUID(object_id))
+                object_entity = target.entity if target is not None else None
+        if object_entity is None and principal.entities:
+            object_entity = principal.entities[0]
 
         audit.record_refusal(
-            action="access_refused",
+            action=action,
             object_type=object_type,
             object_id=object_id,
             actor_id=principal.user_id,
             actor_label=principal.name or "system",
             entity=object_entity,
             result="failure",
-            detail=f"{request.method} {template}",
+            detail=f"{request.method} {template}: {exc.detail}"[:500],
             matter_id=matter_id,
             principal=principal,
         )
@@ -307,6 +332,7 @@ def register_routers() -> None:
         approval_changes,
         approvals,
         assessments,
+        audit_engagements,
         auth,
         connectors,
         consultants,
@@ -329,6 +355,7 @@ def register_routers() -> None:
         requests,
         retention,
         scim,
+        signing_delegations,
         terms,
         webhooks,
         workspace,
@@ -345,6 +372,8 @@ def register_routers() -> None:
         library_imports,
         documents,
         emergency_access,
+        signing_delegations,
+        audit_engagements,
         history,
         document_review,
         counterparty_paper,

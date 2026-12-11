@@ -137,6 +137,19 @@ function OpenDriveReview({
     api<DocumentRecord>(`/documents/${document.id}/drive-pull`, { method: "POST" }),
   );
 
+  const push = useAction(async () =>
+    api<DocumentRecord>(`/documents/${document.id}/drive-push`, { method: "POST" }),
+  );
+
+  const sendToDrive = async () => {
+    setNotice(null);
+    const sent = await push.run();
+    if (!sent) return;
+    setLink(sent.drive_url ?? "");
+    setNotice("Sent to Google Drive as a Google Doc in the matter's folder.");
+    onChange();
+  };
+
   const submitLink = async (event: React.FormEvent) => {
     event.preventDefault();
     setNotice(null);
@@ -175,13 +188,33 @@ function OpenDriveReview({
     <Card>
       <CardHeader
         title="Review in Google Drive"
-        subtitle="Edits are made only in Google Drive. Upload the generated file to the legal Shared Drive, save its link here, and pull it back when review is done."
+        subtitle="Edits are made only in Google Drive. Send the draft to the legal Shared Drive, edit it in Google Docs, and pull it back when review is done."
       />
       <CardBody className="space-y-3">
+        {saved ? null : (
+          <div className="space-y-2 border-b pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                disabled={push.busy}
+                loading={push.busy}
+                onClick={() => void sendToDrive()}
+              >
+                Send to Google Drive
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Uploads this version as a Google Doc into the matter&apos;s folder.
+              </span>
+            </div>
+            {push.error ? (
+              <Refusal title="The upload was refused" reason={push.error.message} />
+            ) : null}
+          </div>
+        )}
         <form noValidate onSubmit={submitLink} className="space-y-3">
           <Field
             label="Drive link"
-            hint="The file must be in a Shared Drive the platform's service account belongs to."
+            hint="Only if you uploaded the file yourself. It must be in a Shared Drive the platform's service account belongs to."
             error={linkError ?? serverLinkError}
             required
           >

@@ -312,6 +312,8 @@ CONTRACT_STATUSES: dict[str, str] = {
     "in_closure": "Closing",
     "closed": "Closed",
     "lapsed": "Allowed to lapse",
+    "import_pending": "Imported, awaiting Head of Legal approval",
+    "import_refused": "Import refused",
 }
 
 CONTRACT_LIVE = frozenset({"verification_required", "executed", "active", "in_closure"})

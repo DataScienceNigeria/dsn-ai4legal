@@ -20,7 +20,8 @@ from app.ai.gateway import (
     record_human_decision,
     without_citations,
 )
-from app.core import audit
+from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
 from app.db.models.ai import AIInteraction
@@ -168,7 +169,6 @@ ASK_ROLES = (
     Role.COUNSEL,
     Role.HEAD_OF_LEGAL,
     Role.MANAGEMENT,
-    Role.ADMIN,
 )
 
 NOTHING_RETRIEVED = (
@@ -246,6 +246,12 @@ def _answer(
     #
     # The ceiling now is what a model can hold and read carefully, not what is
     # cheap. A question about one agreement should reach every clause of it.
+    within = None
+    if not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL):
+        source_types = [t for t in (source_types or ["contract"]) if t == "contract"] or [
+            "contract"
+        ]
+        within = access.matters_of(principal)
     chunks = retrieval.retrieve(
         db,
         query,
@@ -254,6 +260,7 @@ def _answer(
         matter_id=matter_id,
         limit=ASK_RECORDS,
         candidate_pool=ASK_POOL,
+        within=within,
     )
 
     if not chunks:
@@ -623,7 +630,7 @@ def position_history(
     category: str, db: Db, principal: CurrentUser, entity: WorkingEntity
 ) -> PositionHistoryOut:
     """The current house position, its fallbacks and every recorded deviation."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     clause = db.execute(
         select(Clause).where(Clause.category == category.upper())
@@ -691,7 +698,7 @@ def inbox(
     unfiltered view among them cannot answer "did that message arrive", which is
     the first question anybody asks of an inbox.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     stmt = select(Communication).where(Communication.entity == entity)
     if view == "action":
@@ -734,7 +741,7 @@ def read_mail_attachment(
     by its own identifier alone would step around the separation the message
     is subject to.
     """
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
     record = db.get(Communication, communication_id)
     if record is None:
@@ -1073,7 +1080,7 @@ def confirm_from_inbox(
     }
 
 
-@router.post("/draft/{matter_id}", status_code=201)
+@router.post("/draft/{matter_id}", status_code=201, dependencies=[Assigned])
 def first_draft(matter_id: uuid.UUID, brief: str, db: Db, principal: CurrentUser) -> dict:
     """A grounded first draft for a bespoke agreement, M05."""
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
@@ -1255,7 +1262,7 @@ def _linked_interaction(db, document: Document):
     return None
 
 
-@router.post("/drafts/{document_id}/accept")
+@router.post("/drafts/{document_id}/accept", dependencies=[Assigned])
 def decide_ai_draft(
     document_id: uuid.UUID, payload: DraftDecision, db: Db, principal: CurrentUser
 ) -> dict:
@@ -1397,7 +1404,7 @@ def _review_playbooks(db, matter: Matter) -> list[Playbook]:
 @router.get("/review/{matter_id}/playbooks")
 def review_playbooks(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> list[dict]:
     """The playbooks a review of this matter can run against, one per sub-type."""
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
     matter = db.get(Matter, matter_id)
     if matter is None:
         raise NotFound("That matter was not found.")
@@ -1472,7 +1479,12 @@ def _playbook_positions(db, playbook: Playbook, entity: str) -> str:
     return "\n\n".join(lines)
 
 
-@router.post("/review/{matter_id}", response_model=list[FindingOut], status_code=201)
+@router.post(
+    "/review/{matter_id}",
+    response_model=list[FindingOut],
+    status_code=201,
+    dependencies=[Assigned],
+)
 def review_counterparty_paper(
     matter_id: uuid.UUID,
     document_id: uuid.UUID,
@@ -1706,7 +1718,7 @@ def review_counterparty_paper(
     return created
 
 
-@router.post("/extract-obligations/{contract_id}", status_code=201)
+@router.post("/extract-obligations/{contract_id}", status_code=201, dependencies=[Assigned])
 def extract_obligations(
     contract_id: uuid.UUID, db: Db, principal: CurrentUser
 ) -> list[ObligationOut]:

@@ -270,6 +270,9 @@ def _document(session, matter, lawyer, kind: str, created: datetime) -> Document
                     "This is a test document for local development. "
                     f"It belongs to matter {matter.number}."
                 ),
+                "provenance": "template_text",
+                "source_reference": None,
+                "novel": False,
             }
         ],
         content_hash=_hash(f"{matter.number}:{kind}"),

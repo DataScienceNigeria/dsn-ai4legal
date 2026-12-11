@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     Boolean,
+    ColumnElement,
     Date,
     DateTime,
     ForeignKey,
@@ -17,8 +18,11 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
+    func,
+    or_,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -204,7 +208,11 @@ class DecisionRecord(UUIDPrimaryKey, Timestamped, Base):
 
 
 class MatterAccess(UUIDPrimaryKey, Base):
-    """Explicit naming for restricted matters."""
+    """Explicit naming on a matter.
+
+    A grant for external counsel carries an end date and is revoked when their
+    review is assessed, so access ends with the work.
+    """
 
     __tablename__ = "matter_access"
     __table_args__ = (UniqueConstraint("matter_id", "user_id"),)
@@ -218,8 +226,17 @@ class MatterAccess(UUIDPrimaryKey, Base):
     granted_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
     )
+    reason: Mapped[str | None] = mapped_column(String(500))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     matter: Mapped[Matter] = relationship(back_populates="access_grants")
+
+    @classmethod
+    def live(cls) -> ColumnElement[bool]:
+        return and_(
+            cls.revoked_at.is_(None), or_(cls.expires_at.is_(None), cls.expires_at > func.now())
+        )
 
 
 class EmergencyAccess(UUIDPrimaryKey, Timestamped, Base):
@@ -250,6 +267,82 @@ class EmergencyAccess(UUIDPrimaryKey, Timestamped, Base):
 
     def live(self, now: datetime | None = None) -> bool:
         return self.revoked_at is None and self.expires_at > (now or datetime.now(UTC))
+
+
+class SigningDelegation(UUIDPrimaryKey, Timestamped, Base):
+    """Temporary authority to sign one exact approved version of one document.
+
+    It is a permission, not a role. It names who assigned it, the document and
+    hash it covers, why, and when it ends. Only the Head of Legal or a member
+    of Management can hold it.
+    """
+
+    __tablename__ = "signing_delegation"
+
+    entity: Mapped[str] = mapped_column(String(3), nullable=False, index=True)
+    matter_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("matter.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("document.id", ondelete="CASCADE"), nullable=False
+    )
+    document_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    delegate_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False, index=True
+    )
+    granted_by_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id")
+    )
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+    @classmethod
+    def live(cls) -> ColumnElement[bool]:
+        return and_(cls.revoked_at.is_(None), cls.expires_at > func.now())
+
+
+class AuditEngagement(UUIDPrimaryKey, Timestamped, Base):
+    """The agreed audit: what one auditor may read, and until when.
+
+    The Head of Legal opens it with the entity, the period and, where the audit
+    is narrower, the matters it covers. A restricted matter is readable only
+    when it is named here and the engagement says restricted matters are in
+    scope. Everything an auditor reads outside an engagement is the audit
+    trail and the reports.
+    """
+
+    __tablename__ = "audit_engagement"
+
+    entity: Mapped[str] = mapped_column(String(3), nullable=False, index=True)
+    auditor_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False, index=True
+    )
+    granted_by_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    matter_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PgUUID(as_uuid=True)), default=list, server_default="{}"
+    )
+    includes_restricted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id")
+    )
+
+    @classmethod
+    def live(cls) -> ColumnElement[bool]:
+        return and_(cls.revoked_at.is_(None), cls.expires_at > func.now())
 
 
 class MatterLink(UUIDPrimaryKey, Base):

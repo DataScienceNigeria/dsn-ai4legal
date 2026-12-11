@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core import access, audit
 from app.core.deps import CurrentUser, Db, WorkingEntity
-from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
+from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
 from app.db.models.contract import Contract
 from app.db.models.counterparty import Counterparty
 from app.db.models.matter import Matter
@@ -80,7 +80,7 @@ class HoldCreate(BaseModel):
 
 @router.post("/holds", status_code=201)
 def place_hold(payload: HoldCreate, db: Db, principal: CurrentUser, entity: WorkingEntity) -> dict:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     object_type = (payload.object_type or "").strip()
     if object_type not in OBJECT_TYPES:
         raise ValidationFailed(
@@ -155,7 +155,7 @@ class HoldRelease(BaseModel):
 
 @router.post("/holds/{hold_id}/release")
 def release_hold(hold_id: uuid.UUID, payload: HoldRelease, db: Db, principal: CurrentUser) -> dict:
-    principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
+    principal.require_role(Role.HEAD_OF_LEGAL)
     reason = _reason(payload.reason)
     row = db.get(LegalHold, hold_id)
     if row is None or not principal.in_entity(row.entity):
@@ -319,10 +319,16 @@ def decide_disposal(
 
 @router.post("/disposals/{disposal_id}/dispose")
 def dispose_item(disposal_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
-    principal.require_role(Role.HEAD_OF_LEGAL)
+    """The second person: another Head of Legal or Management, never the approver."""
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.MANAGEMENT)
     row = _disposal_row(db, principal, disposal_id)
     if row.status != "approved":
         raise Conflict("Only an approved disposal item can be disposed of.")
+    if row.decided_by_id is not None and str(row.decided_by_id) == principal.user_id:
+        raise Forbidden(
+            "You approved this disposal, so another Head of Legal or a member of Management "
+            "carries it out. Deletion needs a second person."
+        )
     if retention_service.is_on_hold(db, row.object_type, row.object_id):
         raise Refused("This record is under a legal hold and cannot be deleted.")
     principal.require_step_up("dispose of a record")

@@ -837,7 +837,7 @@ def get_request(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Reques
     if record is None:
         raise NotFound(REQUEST_NOT_FOUND)
     owns_it = str(record.requester_id) == principal.user_id
-    if not owns_it and not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN):
+    if not owns_it and not principal.has_role(Role.COUNSEL, Role.HEAD_OF_LEGAL):
         raise NotFound(REQUEST_NOT_FOUND)
     return record
 

@@ -228,6 +228,10 @@ export async function login(
 */
 export function homeFor(roles: string[]): string {
   const belongs = roles.some((role) => WORKSPACE_ROLES.has(role));
+  const workspaceRoles = roles.filter((role) => WORKSPACE_ROLES.has(role));
+  if (workspaceRoles.length > 0 && workspaceRoles.every((role) => role === "admin")) {
+    return "/workspace/admin";
+  }
   if (roles.includes("consultant") && !belongs) return "/consultant";
   return belongs ? "/workspace" : "/portal";
 }

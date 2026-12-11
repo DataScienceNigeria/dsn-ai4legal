@@ -14,6 +14,7 @@ from fastapi import APIRouter, Response
 from sqlalchemy import select
 
 from app.core import access, audit
+from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db
 from app.core.errors import Conflict, NotFound, Refused, ValidationFailed
 from app.db.models.counterparty_round import MarkupOutcome, MarkupResponse
@@ -41,7 +42,7 @@ from app.services import triage_classification as classifying
 
 router = APIRouter(tags=["counterparty paper"])
 
-LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
 MATTER_NOT_FOUND = "That matter was not found."
 DOCUMENT_NOT_FOUND = "That document was not found."
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -182,7 +183,11 @@ def paper_route(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> PaperRo
     )
 
 
-@router.post("/matters/{matter_id}/paper/from-request", response_model=AdoptOut)
+@router.post(
+    "/matters/{matter_id}/paper/from-request",
+    response_model=AdoptOut,
+    dependencies=[Assigned],
+)
 def adopt_from_request(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> AdoptOut:
     """Adopt the requester's attached draft again, for a matter accepted before it arrived."""
     matter = _matter(db, principal, matter_id)
@@ -210,7 +215,7 @@ def compare_versions(
     )
 
 
-@router.post("/documents/{document_id}/dsn-revision", status_code=201)
+@router.post("/documents/{document_id}/dsn-revision", status_code=201, dependencies=[Assigned])
 def create_dsn_revision(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> VersionOut:
     base = _document(db, principal, document_id)
     revision = route.create_revision(db, base, principal)
@@ -251,7 +256,11 @@ def download_counterparty_copy(document_id: uuid.UUID, db: Db, principal: Curren
     )
 
 
-@router.post("/documents/{document_id}/mark-sent", response_model=VersionOut)
+@router.post(
+    "/documents/{document_id}/mark-sent",
+    response_model=VersionOut,
+    dependencies=[Assigned],
+)
 def mark_sent(
     document_id: uuid.UUID, payload: MarkSent, db: Db, principal: CurrentUser
 ) -> VersionOut:
@@ -264,7 +273,11 @@ def mark_sent(
     return _version_out(revision)
 
 
-@router.put("/matters/{matter_id}/review-playbook", response_model=PlaybookState)
+@router.put(
+    "/matters/{matter_id}/review-playbook",
+    response_model=PlaybookState,
+    dependencies=[Assigned],
+)
 def change_review_playbook(
     matter_id: uuid.UUID, payload: PlaybookChange, db: Db, principal: CurrentUser
 ) -> PlaybookState:
@@ -289,7 +302,11 @@ def change_review_playbook(
     return _playbook_state(db, matter)
 
 
-@router.post("/matters/{matter_id}/markup-response", response_model=ResponseRunOut)
+@router.post(
+    "/matters/{matter_id}/markup-response",
+    response_model=ResponseRunOut,
+    dependencies=[Assigned],
+)
 def run_markup_response(matter_id: uuid.UUID, db: Db, principal: CurrentUser) -> ResponseRunOut:
     matter = _matter(db, principal, matter_id)
     pending = route.pending_response(db, matter.id)

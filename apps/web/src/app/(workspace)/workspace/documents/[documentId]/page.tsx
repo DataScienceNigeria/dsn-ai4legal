@@ -200,7 +200,15 @@ export default function DocumentScreen() {
 
       {(document.document_type === "draft" || document.drive_url) &&
       has("counsel", "head_of_legal") ? (
-        <DriveReview document={document} onChange={reload} />
+        document.ai_proposed ? (
+          <Notice tone="warn" title="Google Drive opens once the AI draft is accepted">
+            This is an AI draft that has not been accepted yet. Sending it to Google Drive, saving a
+            Drive link and pulling from Drive stay closed until someone in Legal accepts it on the
+            matter.
+          </Notice>
+        ) : (
+          <DriveReview document={document} onChange={reload} />
+        )
       ) : null}
 
       {showViewer ? (

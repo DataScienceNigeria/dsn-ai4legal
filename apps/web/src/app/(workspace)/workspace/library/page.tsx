@@ -39,10 +39,10 @@ import { formatDate, titleCase } from "@/lib/utils";
 
 const AUTHORITY_LABEL: Record<string, string> = {
   house: "Any authorised user on the matter",
-  fallback_1: "Legal",
-  fallback_2: "Legal lead",
-  fallback_3: "Legal lead plus the accountable business owner",
-  outside: "Legal lead plus the executive sponsor",
+  fallback_1: "Legal Associate",
+  fallback_2: "Head of Legal",
+  fallback_3: "Head of Legal plus the accountable business owner",
+  outside: "Head of Legal plus the executive sponsor",
 };
 
 const NO_TEMPLATES: Template[] = [];

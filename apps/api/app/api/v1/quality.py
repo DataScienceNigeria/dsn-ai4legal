@@ -19,7 +19,7 @@ from app.services import quality as quality_service
 
 router = APIRouter(prefix="/quality", tags=["quality"])
 
-READ_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.ADMIN)
+READ_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.AUDITOR)
 STAGES = {"completed", "generated_document", "ai_output", "executed"}
 
 

@@ -169,7 +169,7 @@ export function ExecutionVerification({
         {!data.can_verify ? (
           <Notice tone="warn">
             {data.cannot_verify_reason ??
-              "Only counsel or the Head of Legal can verify this execution."}
+              "Only a Legal Associate or the Head of Legal can verify this execution, and not the person who recorded it."}
           </Notice>
         ) : null}
 

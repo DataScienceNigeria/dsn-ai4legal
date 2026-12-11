@@ -22,6 +22,18 @@ from app.domain.enums import Role
 
 ALGORITHM = "HS256"
 
+ROLE_LABELS = {
+    "requester": "Requester",
+    "management": "Management",
+    "counsel": "Legal Associate",
+    "head_of_legal": "Head of Legal",
+    "finance": "Finance",
+    "procurement": "Procurement",
+    "consultant": "Consultant",
+    "admin": "Admin",
+    "auditor": "Auditor",
+}
+
 
 def _prepare(raw: str) -> bytes:
     """bcrypt truncates at 72 bytes, so the password is digested first.
@@ -63,7 +75,12 @@ class Principal:
 
     def require_role(self, *roles: Role | str) -> None:
         if not self.has_role(*roles):
-            names = ", ".join(sorted(r.value if isinstance(r, Role) else r for r in roles))
+            names = ", ".join(
+                sorted(
+                    ROLE_LABELS.get(value, value)
+                    for value in (r.value if isinstance(r, Role) else r for r in roles)
+                )
+            )
             raise Forbidden(f"This action requires one of these roles: {names}.")
 
     def in_entity(self, entity: str) -> bool:
@@ -135,6 +152,7 @@ def create_access_token(
         "auth_time": int(auth_time.timestamp()),
         "mfa": mfa_satisfied,
         "iat": int(now.timestamp()),
+        "iat_ms": int(now.timestamp() * 1000),
         "exp": int(
             (expires_at or now + timedelta(minutes=settings.dsnlai_access_token_minutes))
             .timestamp()
@@ -221,7 +239,11 @@ def decode_token(token: str) -> Principal:
         entities=list(claims.get("entities", [])),
         authenticated_at=datetime.fromtimestamp(claims.get("auth_time", 0), tz=UTC),
         session_id=claims.get("sid", ""),
-        extra={"mfa": bool(claims.get("mfa")), "bridged": bool(claims.get("bridged"))},
+        extra={
+            "mfa": bool(claims.get("mfa")),
+            "bridged": bool(claims.get("bridged")),
+            "issued_ms": int(claims.get("iat_ms") or 0),
+        },
     )
 
 def sign_webhook(payload: bytes, secret: str | None = None) -> str:

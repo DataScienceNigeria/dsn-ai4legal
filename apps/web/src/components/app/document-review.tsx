@@ -771,7 +771,10 @@ export function generationReasons(state: GenerationState | null) {
 export function DocumentReviewPanel({
   document: record,
   onChange,
-}: Readonly<{ document: { id: string; name: string }; onChange: () => void }>) {
+}: Readonly<{
+  document: { id: string; name: string; ai_proposed?: boolean };
+  onChange: () => void;
+}>) {
   const [state, setState] = React.useState<DocumentReviewState | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [nonce, setNonce] = React.useState(0);
@@ -828,6 +831,8 @@ export function DocumentReviewPanel({
   const open = state.findings.filter(
     (finding) => finding.status === "open",
   ).length;
+  const aiDraft = Boolean(record.ai_proposed);
+  const external = state.external.available && !aiDraft;
   return (
     <Card>
       <CardHeader
@@ -917,7 +922,7 @@ export function DocumentReviewPanel({
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
-                disabled={!state.external.available}
+                disabled={!external}
                 onClick={() => setPreview((shown) => !shown)}
               >
                 {preview ? "Close the preview" : "Preview the external copy"}
@@ -925,7 +930,7 @@ export function DocumentReviewPanel({
               <Button
                 size="sm"
                 variant="primary"
-                disabled={!state.external.available}
+                disabled={!external}
                 loading={saveExternal.busy}
                 onClick={() => void saveExternal.run()}
               >
@@ -933,7 +938,12 @@ export function DocumentReviewPanel({
               </Button>
             </div>
           </div>
-          {state.external.available ? (
+          {aiDraft ? (
+            <p className="mt-2 text-xs text-warning-foreground dark:text-warning">
+              This is an AI draft that has not been accepted yet. Accept it on the matter
+              before an external copy can be previewed or downloaded.
+            </p>
+          ) : state.external.available ? (
             <div className="mt-2 text-xs">
               {state.external.removed.length ? (
                 <details>
@@ -968,7 +978,7 @@ export function DocumentReviewPanel({
               {saveExternal.error.message}
             </p>
           ) : null}
-          {preview && state.external.available ? (
+          {preview && external ? (
             <div className="mt-3">
               <WordViewer
                 source={`/documents/${record.id}/external-copy`}

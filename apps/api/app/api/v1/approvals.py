@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated
@@ -13,7 +14,8 @@ import httpx
 from fastapi import APIRouter, File, Form, Header, Request, UploadFile
 from sqlalchemy import select
 
-from app.core import access, audit
+from app.core import access, assignment, audit
+from app.core.assignment import Assigned
 from app.core.config import settings
 from app.core.deps import AnonDb, CurrentUser, Db
 from app.core.errors import Conflict, Forbidden, NotFound, Refused, ValidationFailed
@@ -63,7 +65,25 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["approvals"])
 
 
-def _resolve_approver(db, entity: str):
+def _interested(db, matter: Matter, document: Document | None) -> set[uuid.UUID]:
+    """Whoever asked for this matter or wrote this draft.
+
+    None of them may approve it, except the requester confirming their own
+    request, which is a business confirmation rather than an approval.
+    """
+    people = {matter.requester_id}
+    if matter.request_id:
+        from app.db.models.intake import Request as RequestRecord
+
+        request = db.get(RequestRecord, matter.request_id)
+        if request is not None:
+            people.add(request.requester_id)
+    if document is not None:
+        people.add(document.generated_by_id)
+    return {person for person in people if person is not None}
+
+
+def _resolve_approver(db, entity: str, excluded: set[uuid.UUID]):
     def resolve(step: dict) -> uuid.UUID | None:
         named = step.get("user_id")
         if named:
@@ -71,7 +91,11 @@ def _resolve_approver(db, entity: str):
         role = step.get("role")
         if not role:
             return None
-        for user in db.execute(select(User).where(User.active.is_(True))).scalars():
+        for user in db.execute(
+            select(User).where(User.active.is_(True)).order_by(User.name)
+        ).scalars():
+            if user.id in excluded:
+                continue
             if role in (user.roles or []) and entity in user.entity_codes:
                 return user.id
         return None
@@ -116,7 +140,7 @@ def _refuse_counterparty_paper(
         )
 
 
-@router.post("/matters/{matter_id}/approvals", status_code=201)
+@router.post("/matters/{matter_id}/approvals", status_code=201, dependencies=[Assigned])
 def open_approvals(
     matter_id: uuid.UUID,
     payload: SignatureRequestCreate,
@@ -211,7 +235,9 @@ def open_approvals(
         name=name,
         steps=steps,
         notes=notes,
-        resolve_approver=_resolve_approver(db, matter.entity),
+        resolve_approver=_resolve_approver(
+            db, matter.entity, _interested(db, matter, document)
+        ),
     )
     for approval in created:
         db.add(approval)
@@ -481,6 +507,13 @@ def decide(
         is_delegate = bool(named and named.active_delegate_id == caller)
     if not (is_named or is_delegate):
         raise Forbidden("This approval step is assigned to someone else.")
+    if approval.approver_role != Role.REQUESTER.value and caller in _interested(
+        db, matter, db.get(Document, approval.document_id)
+    ):
+        raise Forbidden(
+            "You asked for this matter or wrote this draft, so you cannot approve it. "
+            "Nobody approves their own request or their own work."
+        )
 
     # A requester confirming their own request is not exercising a legal
     # authority, so it is not gated on one. The legal lead step is, because
@@ -583,6 +616,62 @@ def decide(
     return shaped(PortalDecision, decided)
 
 
+EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+SIGNER_PARTIES = ("us", "counterparty")
+MAX_SIGNERS = 20
+
+
+def _check_signers(db, matter: Matter, document: Document, signers: list[dict]) -> None:
+    """Who may sign, checked before anything is sent.
+
+    Our side signs through the Head of Legal, a member of Management, or
+    somebody holding a live delegation for this exact version. The
+    counterparty's signers are theirs to choose.
+    """
+    from app.api.v1.signing_delegations import SIGNING_ROLES, live_delegates
+
+    errors: dict[str, str] = {}
+    if not signers:
+        errors["signers"] = "Add at least one signer."
+    elif len(signers) > MAX_SIGNERS:
+        errors["signers"] = f"A signature request takes at most {MAX_SIGNERS} signers."
+    delegates = live_delegates(db, document)
+    ours = 0
+    for index, signer in enumerate(signers[:MAX_SIGNERS]):
+        key = f"signers.{index}"
+        if not isinstance(signer, dict):
+            errors[key] = "Each signer needs a name, an email and a party."
+            continue
+        name = str(signer.get("name") or "").strip()
+        email = str(signer.get("email") or "").strip().lower()
+        party = signer.get("party") or "counterparty"
+        if not 2 <= len(name) <= 200:
+            errors[f"{key}.name"] = "Give the signer's full name."
+        if not EMAIL_SHAPE.match(email) or len(email) > 320:
+            errors[f"{key}.email"] = "Give a valid email address."
+        if party not in SIGNER_PARTIES:
+            errors[f"{key}.party"] = "Choose us or counterparty."
+        if party != "us" or f"{key}.email" in errors:
+            continue
+        ours += 1
+        person = db.execute(select(User).where(User.work_email == email)).scalar_one_or_none()
+        allowed = (
+            person is not None
+            and person.active
+            and matter.entity in person.entity_codes
+            and (bool(SIGNING_ROLES & set(person.roles or [])) or person.id in delegates)
+        )
+        if not allowed:
+            errors[f"{key}.email"] = (
+                "Our side signs through the Head of Legal, a member of Management or "
+                "somebody with a signing delegation for this version."
+            )
+    if signers and ours == 0 and not errors:
+        errors["signers"] = "Add at least one signer for our side."
+    if errors:
+        raise ValidationFailed("The signers cannot be accepted.", errors)
+
+
 @router.post("/signature/requests", response_model=SignatureOut, status_code=201)
 def request_signature(
     payload: SignatureRequestCreate, db: Db, principal: CurrentUser
@@ -594,6 +683,7 @@ def request_signature(
     document = db.get(Document, payload.document_id)
     if document is None:
         raise NotFound("That document was not found.")
+    assignment.ensure_assigned(db, principal, document.matter_id)
     _refuse_counterparty_paper(document, "sent for signature", "send that instead")
     party_details.refuse_if_flagged(document, "request signatures")
     document_review.refuse_unaccepted_ai_draft(document, "request signatures")
@@ -608,6 +698,7 @@ def request_signature(
 
     matter = db.get(Matter, document.matter_id)
     service.assert_budget_cleared(approvals, document.content_hash, matter.finance_budget_status)
+    _check_signers(db, matter, document, payload.signers)
 
     # The provider receives the rendered document rather than a template
     # reference, so what the counterparty signs is the copy whose hash the
@@ -905,7 +996,7 @@ def _read_signed_file(signed_file) -> tuple[bytes, str, str]:
     return data or b"", filename, content_type
 
 
-@router.post("/matters/{matter_id}/execute-wet-ink")
+@router.post("/matters/{matter_id}/execute-wet-ink", dependencies=[Assigned])
 def wet_ink(
     matter_id: uuid.UUID,
     db: Db,

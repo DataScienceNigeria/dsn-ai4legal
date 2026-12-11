@@ -46,6 +46,12 @@ def _local_account(principal: Principal) -> Principal:
             raise Unauthenticated(
                 "That account is authenticated but not provisioned on this platform."
             )
+        if (
+            user.sessions_revoked_at is not None
+            and "issued_ms" in principal.extra
+            and principal.extra["issued_ms"] < user.sessions_revoked_at.timestamp() * 1000
+        ):
+            raise Unauthenticated("This session has been ended. Sign in again.")
         # Claims are used only where the platform holds nothing, so a directory
         # cannot quietly grant itself a role the platform did not agree to.
         return Principal(

@@ -15,6 +15,7 @@ import {
   Textarea,
   WorkingModal,
 } from "@/components/ui";
+import { DrivePaperField } from "@/components/app/drive-paper";
 import { ApiError, api, download } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { MarkupOutcome, PaperCompare, PaperRoute, PaperVersion, RevisionState } from "@/lib/types";
@@ -125,6 +126,9 @@ function DraftNeeded({
           <p className="text-sm text-destructive">{upload.error.message}</p>
         ) : null}
       </form>
+      <div className="mt-3">
+        <DrivePaperField matterId={matterId} label="Or fetch their draft from Google Drive" onDone={onChange} />
+      </div>
     </Notice>
   );
 }

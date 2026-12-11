@@ -44,7 +44,7 @@ from app.services import notifications
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
-LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.ADMIN)
+LEGAL = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
 
 OPEN_MATTER_STATES = [
     MatterState.ACCEPTED.value,

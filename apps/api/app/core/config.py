@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     azure_storage_container: str = "ai4legal"
 
     google_service_account_key_file: str = ""
+    google_drive_shared_drive_id: str = ""
 
     # local issues its own token. oidc verifies one issued by Keycloak,
     # Entra ID or Google Workspace against the issuer's published keys.

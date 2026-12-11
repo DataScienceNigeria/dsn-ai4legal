@@ -222,7 +222,7 @@ def operational(
     include_non_live: bool = False,
 ) -> OperationalReport:
     principal.require_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN
+        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT
     )
     entities = _reporting_entities(db, principal, entity, cross_entity, "operational")
 
@@ -357,7 +357,7 @@ def operational(
 @router.get("/catalogue")
 def catalogue(db: Db, principal: CurrentUser, entity: WorkingEntity) -> dict:
     principal.require_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
+        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.AUDITOR
     )
     from app.domain.metrics import CATALOGUE
 
@@ -374,7 +374,7 @@ def kpi(
     baseline reports a null current value rather than an unqualified figure.
     """
     principal.require_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
+        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.AUDITOR
     )
 
     measured, populations = _kpi_measurements(db, entity, include_non_live)
@@ -404,7 +404,7 @@ def set_baseline(
     what actually happened; this is only the two numbers a person has to supply
     because no system holds them.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL)
 
     baseline = db.execute(
         select(Baseline).where(Baseline.kpi_code == code)
@@ -553,7 +553,7 @@ def weekly_update(
     The figures are computed here. The legal lead reads it before it is
     circulated.
     """
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.MANAGEMENT)
 
     end = date.today()
     start = end - timedelta(days=7)
@@ -629,7 +629,7 @@ def _reporting_entities(
     if not cross_entity:
         return [entity]
 
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.ADMIN, Role.AUDITOR)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.AUDITOR)
     entities = sorted(set(principal.entities))
     if len(entities) < 2:
         raise Forbidden(
@@ -690,7 +690,7 @@ def exposure(
     # they can open. How the department works and how the AI performs stay
     # with legal and the auditor.
     principal.require_role(
-        Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
+        Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.MANAGEMENT, Role.AUDITOR
     )
     entities = _reporting_entities(db, principal, entity, cross_entity, "exposure")
     matters, conceded, unusual_tuples = _exposure_data(db, entities, include_non_live)
@@ -817,7 +817,7 @@ def deviation_patterns(
 ) -> dict:
     """Which clauses are challenged most, by which counterparty class, with what
     outcome, so the playbook is revised on evidence (LOP-M06-US-06)."""
-    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.ADMIN, Role.AUDITOR)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL, Role.AUDITOR)
     entities = _reporting_entities(db, principal, entity, cross_entity, "deviation-patterns")
 
     rows, matters = _pattern_rows(db, entities, include_non_live)
@@ -843,7 +843,7 @@ def inbox_accuracy(
     a false negative for the category Legal chose instead, which is what makes
     the two columns add up to something a gate can be read against.
     """
-    principal.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.COUNSEL)
+    principal.require_role(Role.HEAD_OF_LEGAL, Role.AUDITOR, Role.COUNSEL)
 
     since = datetime.now(UTC) - timedelta(days=days)
     stmt = select(Communication).where(
@@ -922,7 +922,7 @@ def report_records(
     from app.domain.metrics import resolve_code
 
     principal.require_role(
-        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.ADMIN, Role.AUDITOR
+        Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.MANAGEMENT, Role.AUDITOR
     )
     code = resolve_code(metric or "")
     entities = _reporting_entities(db, principal, entity, cross_entity, "records")

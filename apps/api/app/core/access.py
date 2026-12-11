@@ -6,9 +6,11 @@ download every agreement DSN holds, which is the whole legal portfolio and not
 theirs to read. The rule here is the one the portal already states for
 ``/requests/mine`` and ``/contracts/mine``, applied to the shared endpoints.
 
-Legal staff, auditors and management read the entity's portfolio, as the
-workspace has always shown them. A consultant does too, because row-level
-security already narrows them to the matters they are named on. Everyone else
+Legal staff read the entity's portfolio. An auditor reads the matters an open
+audit engagement covers. Management reads reports and the agreements they are
+party to. Administrators run the platform and see no matter content. A
+consultant reads the portfolio too, because row-level security already narrows
+them to the matters they are named on. Everyone else
 reads what they are party to: a matter they asked for, own, are named on or
 have an approval step on (their own or one delegated to them), the agreement
 that matter produced or that they own, and the documents and obligations that
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, and_, any_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFound
@@ -30,7 +32,7 @@ from app.core.security import Principal
 from app.db.models.contract import Approval, Contract, Obligation
 from app.db.models.document import Document
 from app.db.models.intake import Request as RequestRecord
-from app.db.models.matter import Matter, MatterAccess
+from app.db.models.matter import AuditEngagement, Matter, MatterAccess
 from app.db.models.organisation import User
 from app.domain.enums import Role
 
@@ -38,9 +40,6 @@ from app.domain.enums import Role
 PORTFOLIO_ROLES: tuple[Role, ...] = (
     Role.COUNSEL,
     Role.HEAD_OF_LEGAL,
-    Role.ADMIN,
-    Role.AUDITOR,
-    Role.MANAGEMENT,
     Role.CONSULTANT,
 )
 
@@ -53,19 +52,51 @@ def _me(principal: Principal) -> uuid.UUID:
     return uuid.UUID(principal.user_id)
 
 
+def in_engagement(me: uuid.UUID):
+    """A matter inside one of this auditor's open engagements."""
+    return (
+        select(AuditEngagement.id)
+        .where(
+            AuditEngagement.auditor_id == me,
+            AuditEngagement.live(),
+            AuditEngagement.entity == Matter.entity,
+            or_(
+                and_(
+                    Matter.id == any_(AuditEngagement.matter_ids),
+                    or_(Matter.restricted.is_(False), AuditEngagement.includes_restricted),
+                ),
+                and_(
+                    func.cardinality(AuditEngagement.matter_ids) == 0,
+                    Matter.restricted.is_(False),
+                    func.date(Matter.created_at).between(
+                        AuditEngagement.period_from, AuditEngagement.period_to
+                    ),
+                ),
+            ),
+        )
+        .exists()
+    )
+
+
 def matters_of(principal: Principal) -> Select:
     """The ids of the matters the caller is party to."""
     me = _me(principal)
     acting_for = select(User.id).where(or_(User.id == me, User.delegating_to(me)))
+    audited = [in_engagement(me)] if principal.has_role(Role.AUDITOR) else []
     return select(Matter.id).where(
         or_(
+            *audited,
             Matter.requester_id == me,
             Matter.business_owner_id == me,
             Matter.responsible_lawyer_id == me,
             Matter.request_id.in_(
                 select(RequestRecord.id).where(RequestRecord.requester_id == me)
             ),
-            Matter.id.in_(select(MatterAccess.matter_id).where(MatterAccess.user_id == me)),
+            Matter.id.in_(
+                select(MatterAccess.matter_id).where(
+                    MatterAccess.user_id == me, MatterAccess.live()
+                )
+            ),
             Matter.id.in_(
                 select(Approval.matter_id).where(Approval.approver_id.in_(acting_for))
             ),
@@ -150,11 +181,29 @@ def ensure_document(
         and str(document.generated_by_id) == principal.user_id
     ):
         return
+    if _delegated_to_sign(db, principal, document):
+        return
     raise NotFound(message)
 
 
+def _delegated_to_sign(db: Session, principal: Principal, document: Document) -> bool:
+    from app.db.models.matter import SigningDelegation
+
+    return (
+        db.execute(
+            select(SigningDelegation.id).where(
+                SigningDelegation.document_id == document.id,
+                SigningDelegation.document_hash == document.content_hash,
+                SigningDelegation.delegate_id == _me(principal),
+                SigningDelegation.live(),
+            )
+        ).first()
+        is not None
+    )
+
+
 LEGAL_ROLES = (Role.COUNSEL, Role.HEAD_OF_LEGAL)
-LEGAL_READ_ROLES = (*LEGAL_ROLES, Role.ADMIN)
+LEGAL_READ_ROLES = LEGAL_ROLES
 
 
 def _matter_open(db: Session, principal: Principal, matter_id: uuid.UUID) -> bool:
@@ -206,7 +255,7 @@ def _consultant_review_open(db: Session, principal: Principal, review_id: uuid.U
     review = db.get(ConsultantReview, review_id)
     if review is None:
         return False
-    return str(review.consultant_id) == principal.user_id or principal.is_admin
+    return str(review.consultant_id) == principal.user_id
 
 
 def _library_open(db: Session, principal: Principal, model, version_id: uuid.UUID) -> bool:
