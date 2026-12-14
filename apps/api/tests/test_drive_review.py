@@ -316,6 +316,20 @@ def test_push_links_the_draft_once_and_a_failed_upload_changes_nothing(monkeypat
     assert untouched.status_code == 200
     assert untouched.json()["id"] == str(document_id)
 
+    converted = drive.DriveMeta(**{**_meta("4").__dict__, "modified_by_email": "SA@x.example"})
+    monkeypatch.setattr(drive, "service_account_email", lambda: "sa@x.example")
+    monkeypatch.setattr(drive, "metadata", lambda file_id, **kw: converted)
+    status = client.get(f"/api/v1/documents/{document_id}/drive-status", headers=headers)
+    assert status.status_code == 200, status.text
+    assert status.json()["newer_in_drive"] is False
+    synced = client.post(f"/api/v1/documents/{document_id}/drive-pull", headers=headers)
+    assert synced.status_code == 200
+    assert (synced.json()["id"], synced.json()["drive_version"]) == (str(document_id), "4")
+
+    monkeypatch.setattr(drive, "metadata", lambda file_id, **kw: _meta("5"))
+    edited = client.get(f"/api/v1/documents/{document_id}/drive-status", headers=headers)
+    assert edited.json()["newer_in_drive"] is True
+
 
 @needs_database
 def test_counterparty_paper_is_fetched_from_a_drive_link_and_checked_like_an_upload(

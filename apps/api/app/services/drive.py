@@ -258,6 +258,22 @@ def metadata(file_id: str, session=None, entity=None) -> DriveMeta:
     )
 
 
+def service_account_email() -> str:
+    try:
+        return str(_key().get("client_email", "")).strip().lower()
+    except DriveUnavailable:
+        return ""
+
+
+def changed_by_platform(meta: DriveMeta) -> bool:
+    """True when the last change is the platform's own, such as Google finishing a conversion.
+
+    The service account only ever uploads, so a revision it made holds no edit by a person.
+    """
+    email = meta.modified_by_email.strip().lower()
+    return bool(email) and email == service_account_email()
+
+
 def download(file_id: str, meta: DriveMeta, session=None, entity=None) -> DriveFile:
     """The file as it stands now, as a .docx."""
     _guard_and_log(session, entity, file_id)

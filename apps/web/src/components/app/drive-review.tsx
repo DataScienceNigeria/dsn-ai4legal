@@ -11,7 +11,9 @@ import type { DocumentRecord, DriveStatus } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
 
 function modifier(name: string | null, email: string | null): string | null {
-  if (name && email) return `${name} (${email})`;
+  if (name && email && name.trim().toLowerCase() !== email.trim().toLowerCase()) {
+    return `${name} (${email})`;
+  }
   return name ?? email;
 }
 

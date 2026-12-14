@@ -1151,7 +1151,8 @@ def pull_latest(db, document: Document, principal, trigger: str) -> Document:
 
     with _drive_failure_reference(document, "pull"):
         meta = drive.metadata(document.drive_file_id, session=db, entity=document.entity)
-        if meta.version and meta.version == document.drive_version:
+        same_revision = bool(meta.version) and meta.version == document.drive_version
+        if same_revision or (document.drive_version and drive.changed_by_platform(meta)):
             _record_unchanged_pull(db, document, principal, meta, trigger)
             return document
         pulled = drive.download(
@@ -1388,6 +1389,8 @@ def drive_status(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Driv
         newer = in_drive > frozen
     else:
         newer = bool(meta.version) and meta.version != document.drive_version
+    if newer and document.drive_version and drive.changed_by_platform(meta):
+        newer = False
     return DriveStatusOut(
         drive_version=meta.version or None,
         frozen_version=document.drive_version,
