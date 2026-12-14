@@ -25,6 +25,7 @@ from app.db.models.counterparty import (
 )
 from app.db.models.matter import DecisionRecord, Matter
 from app.db.models.organisation import User
+from app.db.preload import preload
 from app.domain.enums import Role
 from app.schemas.common import Ack
 from app.schemas.governance import (
@@ -823,7 +824,10 @@ def list_merge_requests(
                 {"status": "Choose all, pending, approved or rejected."},
             )
         stmt = stmt.where(CounterpartyMergeRequest.status == status)
-    return [_merge_request_out(db, row) for row in db.execute(stmt).scalars()]
+    rows = list(db.execute(stmt).scalars())
+    _parties = preload(db, Counterparty, [r.source_id for r in rows] + [r.target_id for r in rows])
+    _users = preload(db, User, [r.proposed_by_id for r in rows] + [r.decided_by_id for r in rows])
+    return [_merge_request_out(db, row) for row in rows]
 
 
 class MergeDecision(BaseModel):

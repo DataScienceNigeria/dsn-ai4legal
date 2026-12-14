@@ -14,6 +14,7 @@ from pydantic import ConfigDict as _ConfigDict
 from pydantic import Field as _Field
 from pydantic import ValidationError as _ValidationError
 from sqlalchemy import or_, select
+from sqlalchemy.orm import selectinload
 
 from app.api.v1.counterparties import find_duplicates
 from app.core import access, audit
@@ -30,6 +31,7 @@ from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
 from app.db.models.platform import MemoryChunk
+from app.db.preload import by_id
 from app.domain.agreements import AGREEMENT_TYPES
 from app.domain.enums import DocumentType, Role
 from app.schemas.common import CounterpartyBrief
@@ -49,21 +51,33 @@ from app.services import historical, notifications, storage
 router = APIRouter(tags=["contracts"])
 
 
-def _decorate(db, contract: Contract) -> ContractOut:
-    model = ContractOut.model_validate(contract)
-    if contract.counterparty_id:
-        counterparty = db.get(Counterparty, contract.counterparty_id)
+WITH_COUNTS = (selectinload(Contract.issues), selectinload(Contract.change_requests))
+
+
+def _decorate_many(db, contracts: list[Contract]) -> list[ContractOut]:
+    counterparties = by_id(db, Counterparty, {c.counterparty_id for c in contracts})
+    matters = by_id(db, Matter, {c.matter_id for c in contracts})
+    originals = by_id(db, Contract, {c.amends_contract_id for c in contracts})
+    decorated = []
+    for contract in contracts:
+        model = ContractOut.model_validate(contract)
+        counterparty = counterparties.get(contract.counterparty_id)
         if counterparty:
             model.counterparty = CounterpartyBrief.model_validate(counterparty)
-    matter = db.get(Matter, contract.matter_id) if contract.matter_id else None
-    if matter:
-        model.matter_number = matter.number
+        matter = matters.get(contract.matter_id)
+        if matter:
+            model.matter_number = matter.number
 
-    # A varied agreement is two documents and the register has to show both.
-    if contract.amends_contract_id:
-        original = db.get(Contract, contract.amends_contract_id)
-        model.amends_reference = original.reference if original else None
-    return model
+        # A varied agreement is two documents and the register has to show both.
+        if contract.amends_contract_id:
+            original = originals.get(contract.amends_contract_id)
+            model.amends_reference = original.reference if original else None
+        decorated.append(model)
+    return decorated
+
+
+def _decorate(db, contract: Contract) -> ContractOut:
+    return _decorate_many(db, [contract])[0]
 
 
 @router.get("/contracts/mine")
@@ -86,7 +100,7 @@ def my_contracts(
         )
         .order_by(Contract.effective_date.desc().nulls_last())
     )
-    rows = [_decorate(db, contract) for contract in db.execute(stmt).scalars()]
+    rows = _decorate_many(db, list(db.execute(stmt.options(*WITH_COUNTS)).scalars()))
     if is_legal(principal):
         return rows
     return shaped(PortalContract, rows)
@@ -169,7 +183,7 @@ def search_contracts(
         )
 
     stmt = stmt.order_by(Contract.executed_at.desc().nulls_last()).limit(limit)
-    return [_decorate(db, c) for c in db.execute(stmt).scalars()]
+    return _decorate_many(db, list(db.execute(stmt.options(*WITH_COUNTS)).scalars()))
 
 
 @router.get("/contracts/{contract_id}")

@@ -37,18 +37,18 @@ def apply_security_context(
     connection can never carry one user's context into another user's request.
     """
     session.execute(
-        text("SELECT set_config('dsnlai.user_id', :v, true)"), {"v": user_id or ""}
-    )
-    session.execute(
-        text("SELECT set_config('dsnlai.entities', :v, true)"),
-        {"v": ",".join(entities or [])},
-    )
-    session.execute(
-        text("SELECT set_config('dsnlai.roles', :v, true)"), {"v": ",".join(roles or [])}
-    )
-    session.execute(
-        text("SELECT set_config('dsnlai.bypass_rls', :v, true)"),
-        {"v": "on" if bypass else "off"},
+        text(
+            "SELECT set_config('dsnlai.user_id', :user_id, true),"
+            " set_config('dsnlai.entities', :entities, true),"
+            " set_config('dsnlai.roles', :roles, true),"
+            " set_config('dsnlai.bypass_rls', :bypass, true)"
+        ),
+        {
+            "user_id": user_id or "",
+            "entities": ",".join(entities or []),
+            "roles": ",".join(roles or []),
+            "bypass": "on" if bypass else "off",
+        },
     )
 
 

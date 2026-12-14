@@ -28,6 +28,7 @@ from app.core.portal import shaped
 from app.db.models.document import Document
 from app.db.models.matter import ConsultantReview, Matter, MatterAccess
 from app.db.models.organisation import User
+from app.db.preload import preload
 from app.domain.enums import Role
 from app.schemas.lifecycle import (
     ConsultantAssessment,
@@ -102,6 +103,12 @@ def _decorate(db, review: ConsultantReview) -> ConsultantReviewOut:
         document = db.get(Document, review.document_id)
         model.document_name = document.name if document else None
     return model
+
+
+def _decorate_all(db, reviews: list[ConsultantReview]) -> list[ConsultantReviewOut]:
+    _matters = preload(db, Matter, [r.matter_id for r in reviews])
+    _documents = preload(db, Document, [r.document_id for r in reviews])
+    return [_decorate(db, review) for review in reviews]
 
 
 @router.post(
@@ -204,8 +211,8 @@ def list_reviews(
     stmt = select(ConsultantReview).where(ConsultantReview.entity == entity)
     if matter_id:
         stmt = stmt.where(ConsultantReview.matter_id == matter_id)
-    rows = db.execute(stmt.order_by(ConsultantReview.created_at.desc())).scalars()
-    return [_decorate(db, review) for review in rows]
+    rows = list(db.execute(stmt.order_by(ConsultantReview.created_at.desc())).scalars())
+    return _decorate_all(db, rows)
 
 
 @router.get("/consultant-reviews/mine", response_model=list[ConsultantReviewOut])
@@ -217,12 +224,14 @@ def my_reviews(db: Db, principal: CurrentUser) -> list[ConsultantReviewOut]:
     limits this to matters they were named on.
     """
     principal.require_role(Role.CONSULTANT)
-    rows = db.execute(
-        select(ConsultantReview)
-        .where(ConsultantReview.consultant_id == uuid.UUID(principal.user_id))
-        .order_by(ConsultantReview.created_at.desc())
-    ).scalars()
-    return _for_caller(principal, [_decorate(db, review) for review in rows])
+    rows = list(
+        db.execute(
+            select(ConsultantReview)
+            .where(ConsultantReview.consultant_id == uuid.UUID(principal.user_id))
+            .order_by(ConsultantReview.created_at.desc())
+        ).scalars()
+    )
+    return _for_caller(principal, _decorate_all(db, rows))
 
 
 def _for_caller(principal, value):

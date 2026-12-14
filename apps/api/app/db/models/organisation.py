@@ -133,6 +133,11 @@ class User(UUIDPrimaryKey, Timestamped, Base):
         return "".join(p[0].upper() for p in parts[:2]) or "?"
 
     @property
+    def first_name(self) -> str | None:
+        parts = (self.name or "").split()
+        return parts[0] if parts else None
+
+    @property
     def entity_codes(self) -> list[str]:
         return [m.entity_code for m in self.entities]
 

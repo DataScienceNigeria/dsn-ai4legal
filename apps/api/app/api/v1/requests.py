@@ -23,6 +23,7 @@ from app.db.models.intake import Attachment, RequestType
 from app.db.models.intake import Request as RequestRecord
 from app.db.models.matter import CompletionDateChange, Matter
 from app.db.models.organisation import User
+from app.db.preload import by_id
 from app.domain import brief, intake_form, requester_status
 from app.domain.enums import ApprovalDecision, MatterState, Role
 from app.schemas.intake import (
@@ -829,7 +830,7 @@ def my_requests(db: Db, principal: CurrentUser) -> list[RequestStatusOut]:
             .order_by(RequestRecord.created_at.desc())
         ).scalars()
     )
-    return [_status_for(db, record) for record in records]
+    return _statuses_for(db, records)
 
 
 def get_request(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> RequestRecord:
@@ -860,9 +861,8 @@ def for_caller(db, record: RequestRecord, principal):
 
 
 def _matter_status(db, record: RequestRecord) -> str | None:
-    return db.execute(
-        select(Matter.status).where(Matter.request_id == record.id)
-    ).scalar_one_or_none()
+    matter = _matters_for(db, [record]).get(record.id)
+    return matter.status if matter else None
 
 
 @router.get("/{request_id}/status")
@@ -881,54 +881,74 @@ def _draft_waiting_on(db, principal, record: RequestRecord) -> AwaitingConfirmat
     only by the person it is waiting on. Legal reads the same document from the
     matter, where it belongs to them.
     """
-    matter = db.execute(select(Matter).where(Matter.request_id == record.id)).scalar_one_or_none()
-
-    waiting = _pending_confirmation(db, record, matter)
+    matter = _matters_for(db, [record]).get(record.id)
+    waiting = _pending_for(db, [record], {record.id: matter} if matter else {}).get(record.id)
     if waiting is None or str(record.requester_id) != principal.user_id:
         raise NotFound("There is no draft waiting on you for this request.")
     return waiting
 
 
-def _pending_confirmation(db, record: RequestRecord, matter) -> AwaitingConfirmation | None:
-    """The approval step waiting on this requester, if there is one.
+def _matters_for(db, records: list[RequestRecord]) -> dict:
+    """The matter each request became, keyed by request id.
+
+    Should two matters ever carry one request, the first opened is the one the
+    requester is shown, on the status list and on the draft alike.
+    """
+    matters: dict = {}
+    if not records:
+        return matters
+    for matter in db.execute(
+        select(Matter)
+        .where(Matter.request_id.in_([record.id for record in records]))
+        .order_by(Matter.created_at, Matter.id)
+    ).scalars():
+        matters.setdefault(matter.request_id, matter)
+    return matters
+
+
+def _pending_for(db, records: list[RequestRecord], matters: dict) -> dict:
+    """The approval step waiting on each requester, keyed by request id.
 
     Scoped by the approver on the row rather than by role, so a requester sees
     the step that is theirs and nothing else about the chain. What the Head of
     Legal is deciding is not their business, and the fact that a step exists
     above theirs is not something the portal needs to say.
     """
-    if matter is None:
-        return None
+    requester_of = {
+        matters[record.id].id: record for record in records if record.id in matters
+    }
+    if not requester_of:
+        return {}
 
-    approval = (
-        db.execute(
-            select(Approval)
-            .where(
-                Approval.matter_id == matter.id,
-                Approval.approver_id == record.requester_id,
-                Approval.decision == ApprovalDecision.PENDING.value,
-                Approval.invalidated_by_event.is_(None),
-            )
-            .order_by(Approval.step_index)
+    first: dict = {}
+    for approval in db.execute(
+        select(Approval)
+        .where(
+            Approval.matter_id.in_(list(requester_of)),
+            Approval.approver_id.in_({record.requester_id for record in requester_of.values()}),
+            Approval.decision == ApprovalDecision.PENDING.value,
+            Approval.invalidated_by_event.is_(None),
         )
-        .scalars()
-        .first()
-    )
-    if approval is None or approval.document_id is None:
-        return None
+        .order_by(Approval.matter_id, Approval.step_index)
+    ).scalars():
+        if approval.approver_id == requester_of[approval.matter_id].requester_id:
+            first.setdefault(approval.matter_id, approval)
 
-    document = db.get(Document, approval.document_id)
-    if document is None:
-        return None
-
-    return AwaitingConfirmation(
-        approval_id=approval.id,
-        document_id=document.id,
-        document_name=document.name,
-        step_name=approval.step_name,
-        due_at=approval.due_at,
-        changes_requested=approval.comments,
-    )
+    documents = by_id(db, Document, {approval.document_id for approval in first.values()})
+    pending: dict = {}
+    for matter_id, approval in first.items():
+        document = documents.get(approval.document_id)
+        if document is None:
+            continue
+        pending[requester_of[matter_id].id] = AwaitingConfirmation(
+            approval_id=approval.id,
+            document_id=document.id,
+            document_name=document.name,
+            step_name=approval.step_name,
+            due_at=approval.due_at,
+            changes_requested=approval.comments,
+        )
+    return pending
 
 
 @router.get("/{request_id}/draft")
@@ -1048,28 +1068,55 @@ def draft_file(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Respons
     )
 
 
-def _status_for(db, record: RequestRecord) -> RequestStatusOut:
-    matter = db.execute(select(Matter).where(Matter.request_id == record.id)).scalar_one_or_none()
+def _statuses_for(db, records: list[RequestRecord]) -> list[RequestStatusOut]:
+    if not records:
+        return []
+    matters = _matters_for(db, records)
+    matter_ids = [matter.id for matter in matters.values()]
+    request_types = by_id(db, RequestType, {record.request_type_id for record in records})
+    owners = by_id(db, User, {matter.responsible_lawyer_id for matter in matters.values()})
+    pending = _pending_for(db, records, matters)
 
-    request_type = db.get(RequestType, record.request_type_id)
-    owner_first_name = None
-    if matter and matter.responsible_lawyer_id:
-        owner = db.get(User, matter.responsible_lawyer_id)
-        owner_first_name = owner.name.split()[0] if owner else None
+    changes: dict = {matter_id: [] for matter_id in matter_ids}
+    if matter_ids:
+        for change in db.execute(
+            select(CompletionDateChange)
+            .where(CompletionDateChange.matter_id.in_(matter_ids))
+            .order_by(CompletionDateChange.matter_id, CompletionDateChange.created_at)
+        ).scalars():
+            changes[change.matter_id].append(change)
 
-    pending = _pending_confirmation(db, record, matter)
-    change_count = 0
-    revised_at = None
-    if matter:
-        changes = list(
-            db.execute(
-                select(CompletionDateChange)
-                .where(CompletionDateChange.matter_id == matter.id)
-                .order_by(CompletionDateChange.created_at)
-            ).scalars()
+    statuses = []
+    for record in records:
+        matter = matters.get(record.id)
+        owner = owners.get(matter.responsible_lawyer_id) if matter else None
+        statuses.append(
+            _status_view(
+                record,
+                matter,
+                request_types.get(record.request_type_id),
+                owner.first_name if owner else None,
+                pending.get(record.id),
+                changes[matter.id] if matter else [],
+            )
         )
-        change_count = len(changes)
-        revised_at = changes[-1].created_at if changes else None
+    return statuses
+
+
+def _status_for(db, record: RequestRecord) -> RequestStatusOut:
+    return _statuses_for(db, [record])[0]
+
+
+def _status_view(
+    record: RequestRecord,
+    matter,
+    request_type,
+    owner_first_name: str | None,
+    pending: AwaitingConfirmation | None,
+    changes: list,
+) -> RequestStatusOut:
+    change_count = len(changes)
+    revised_at = changes[-1].created_at if changes else None
     view = requester_status.resolve(
         record.status,
         matter.status if matter else None,

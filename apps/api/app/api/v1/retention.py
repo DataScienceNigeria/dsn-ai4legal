@@ -19,6 +19,7 @@ from app.db.models.counterparty import Counterparty
 from app.db.models.matter import Matter
 from app.db.models.organisation import User
 from app.db.models.retention import DisposalItem, LegalHold
+from app.db.preload import preload
 from app.domain.enums import Role
 from app.services import retention as retention_service
 
@@ -47,6 +48,16 @@ def _reason(payload_reason: str | None, field: str = "reason") -> str:
 
 def _display_reference(db, object_type: str, object_id) -> str | None:
     return retention_service.object_reference(db, object_type, object_id)
+
+
+HELD_MODELS = (("matter", Matter), ("contract", Contract), ("counterparty", Counterparty))
+
+
+def _preload_objects(db, rows) -> list:
+    held = []
+    for object_type, model in HELD_MODELS:
+        held += preload(db, model, [r.object_id for r in rows if r.object_type == object_type])
+    return held
 
 
 def _hold_out(db, row: LegalHold) -> dict:
@@ -197,7 +208,9 @@ def list_holds(
         stmt = stmt.where(LegalHold.released_at.is_(None))
     elif status == "released":
         stmt = stmt.where(LegalHold.released_at.is_not(None))
-    rows = db.execute(stmt.order_by(LegalHold.issued_at.desc())).scalars()
+    rows = list(db.execute(stmt.order_by(LegalHold.issued_at.desc())).scalars())
+    _users = preload(db, User, [r.issued_by_id for r in rows] + [r.released_by_id for r in rows])
+    _objects = _preload_objects(db, rows)
     return [_hold_out(db, row) for row in rows]
 
 
@@ -237,7 +250,11 @@ def list_disposals(
     stmt = select(DisposalItem).where(DisposalItem.entity == entity)
     if status != "all":
         stmt = stmt.where(DisposalItem.status == status)
-    rows = db.execute(stmt.order_by(DisposalItem.disposal_due, DisposalItem.created_at)).scalars()
+    rows = list(
+        db.execute(stmt.order_by(DisposalItem.disposal_due, DisposalItem.created_at)).scalars()
+    )
+    _users = preload(db, User, [r.decided_by_id for r in rows])
+    _objects = _preload_objects(db, rows)
     return [_disposal_out(db, row) for row in rows]
 
 

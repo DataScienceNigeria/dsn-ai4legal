@@ -37,7 +37,7 @@ class Matter(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
     request_id: Mapped[uuid.UUID | None] = mapped_column(
-        PgUUID(as_uuid=True), ForeignKey("request.id", ondelete="SET NULL")
+        PgUUID(as_uuid=True), ForeignKey("request.id", ondelete="SET NULL"), index=True
     )
     request_type_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("request_type.id", ondelete="SET NULL")

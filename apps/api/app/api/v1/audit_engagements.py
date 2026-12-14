@@ -21,6 +21,7 @@ from app.core.deps import CurrentUser, Db
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.db.models.matter import AuditEngagement, Matter
 from app.db.models.organisation import User
+from app.db.preload import preload
 from app.domain.enums import Role
 
 router = APIRouter(tags=["audit-engagements"])
@@ -168,7 +169,9 @@ def list_engagements(db: Db, principal: CurrentUser) -> list[EngagementOut]:
     stmt = select(AuditEngagement).order_by(AuditEngagement.created_at.desc())
     if not principal.is_head_of_legal:
         stmt = stmt.where(AuditEngagement.auditor_id == uuid.UUID(principal.user_id))
-    return [_out(db, row) for row in db.execute(stmt).scalars()]
+    rows = list(db.execute(stmt).scalars())
+    _users = preload(db, User, [r.auditor_id for r in rows] + [r.granted_by_id for r in rows])
+    return [_out(db, row) for row in rows]
 
 
 @router.post("/audit-engagements/{engagement_id}/revoke")

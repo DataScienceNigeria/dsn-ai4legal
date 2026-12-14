@@ -23,6 +23,7 @@ from app.db.models.contract import Approval
 from app.db.models.document import Document
 from app.db.models.matter import Matter, SigningDelegation
 from app.db.models.organisation import User
+from app.db.preload import preload
 from app.domain.enums import Role
 from app.services import approvals as approval_service
 
@@ -83,6 +84,12 @@ def _out(db, row: SigningDelegation) -> SigningDelegationOut:
         live=row.revoked_at is None and row.expires_at > now,
         covers_current_version=bool(document and document.content_hash == row.document_hash),
     )
+
+
+def _out_all(db, rows: list[SigningDelegation]) -> list[SigningDelegationOut]:
+    _documents = preload(db, Document, [r.document_id for r in rows])
+    _users = preload(db, User, [r.delegate_id for r in rows] + [r.granted_by_id for r in rows])
+    return [_out(db, row) for row in rows]
 
 
 def live_delegates(db, document: Document) -> set[uuid.UUID]:
@@ -183,7 +190,7 @@ def list_for_matter(
         .where(SigningDelegation.matter_id == matter.id)
         .order_by(SigningDelegation.created_at.desc())
     ).scalars()
-    return [_out(db, row) for row in rows]
+    return _out_all(db, list(rows))
 
 
 @router.get("/signing-delegations/mine")
@@ -196,7 +203,7 @@ def mine(db: Db, principal: CurrentUser) -> list[SigningDelegationOut]:
         )
         .order_by(SigningDelegation.expires_at)
     ).scalars()
-    return [_out(db, row) for row in rows]
+    return _out_all(db, list(rows))
 
 
 @router.post("/signing-delegations/{delegation_id}/revoke")

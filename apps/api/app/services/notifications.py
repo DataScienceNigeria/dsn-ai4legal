@@ -92,8 +92,11 @@ def current_target(session: Session, row: Notification) -> Target | None:
         from app.db.models.matter import Matter
 
         matter_id = session.execute(
-            select(Matter.id).where(Matter.request_id == row.target_id)
-        ).scalar_one_or_none()
+            select(Matter.id)
+            .where(Matter.request_id == row.target_id)
+            .order_by(Matter.created_at, Matter.id)
+            .limit(1)
+        ).scalar()
         if matter_id is not None:
             return Target("matter", matter_id)
     return Target(row.target_type, row.target_id, row.tab, row.section)

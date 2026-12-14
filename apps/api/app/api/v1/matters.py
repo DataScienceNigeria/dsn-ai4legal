@@ -742,14 +742,23 @@ def close_without_matter(
     )
 
 
-def _sla_for(db, matter: Matter) -> SlaOut | None:
-    transitions = list(
-        db.execute(
-            select(MatterTransition)
-            .where(MatterTransition.matter_id == matter.id)
-            .order_by(MatterTransition.occurred_at)
-        ).scalars()
-    )
+def _transitions_by_matter(db, matter_ids: list) -> dict:
+    grouped: dict = {matter_id: [] for matter_id in matter_ids}
+    if not matter_ids:
+        return grouped
+    rows = db.execute(
+        select(MatterTransition)
+        .where(MatterTransition.matter_id.in_(matter_ids))
+        .order_by(MatterTransition.matter_id, MatterTransition.occurred_at)
+    ).scalars()
+    for transition in rows:
+        grouped[transition.matter_id].append(transition)
+    return grouped
+
+
+def _sla_for(db, matter: Matter, transitions: list | None = None) -> SlaOut | None:
+    if transitions is None:
+        transitions = _transitions_by_matter(db, [matter.id])[matter.id]
     if not transitions:
         return None
 
@@ -777,10 +786,10 @@ def _sla_for(db, matter: Matter) -> SlaOut | None:
     )
 
 
-def _decorate(db, matter: Matter) -> MatterListItem:
+def _decorate(db, matter: Matter, transitions: list) -> MatterListItem:
     item = MatterListItem.model_validate(matter)
     item.days_open = (datetime.now(UTC) - matter.created_at).days
-    item.sla = _sla_for(db, matter)
+    item.sla = _sla_for(db, matter, transitions)
     return item
 
 
@@ -822,7 +831,9 @@ def list_matters(
         )
     stmt = stmt.order_by(Matter.created_at.desc()).limit(limit)
 
-    return [_decorate(db, matter) for matter in db.execute(stmt).scalars()]
+    matters = list(db.execute(stmt).scalars())
+    history = _transitions_by_matter(db, [matter.id for matter in matters])
+    return [_decorate(db, matter, history[matter.id]) for matter in matters]
 
 
 @router.get("/matters/{matter_id}")
