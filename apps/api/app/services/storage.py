@@ -20,6 +20,8 @@ import hmac
 import json
 import logging
 import pathlib
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -88,6 +90,35 @@ class LocalStore:
         return sorted(
             str(path.relative_to(self.root)) for path in self.root.rglob("*") if path.is_file()
         )
+
+
+CONNECTOR_CHECK_SECONDS = 15.0
+
+
+class _ConnectorSwitch:
+    """Whether the object storage connector is on, read at most every few seconds."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._checked = 0.0
+
+    def ensure_active(self) -> None:
+        with self._lock:
+            if time.monotonic() - self._checked < CONNECTOR_CHECK_SECONDS:
+                return
+            from app.db.session import OwnerSession
+            from app.services import connectors
+
+            with OwnerSession() as session:
+                connectors.ensure_active(session, "object_storage")
+            self._checked = time.monotonic()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._checked = 0.0
+
+
+connector_switch = _ConnectorSwitch()
 
 
 class AzureStore:
@@ -159,6 +190,7 @@ class AzureStore:
     def put(self, key: str, data: bytes, content_type: str) -> str:
         from azure.storage.blob import ContentSettings
 
+        connector_switch.ensure_active()
         try:
             self._client().upload_blob(
                 key,
@@ -183,6 +215,7 @@ class AzureStore:
             expiry_time=datetime.now(UTC) + timedelta(days=365 * retain_years),
             policy_mode=BlobImmutabilityPolicyMode.UNLOCKED,
         )
+        connector_switch.ensure_active()
         try:
             self._client().upload_blob(
                 key,
@@ -200,6 +233,7 @@ class AzureStore:
     def get(self, key: str) -> bytes:
         from azure.core.exceptions import ResourceNotFoundError
 
+        connector_switch.ensure_active()
         try:
             return self._client().download_blob(key).readall()
         except StorageUnavailable:
@@ -210,6 +244,7 @@ class AzureStore:
             raise StorageUnavailable(f"{key} could not be read from the document store.") from exc
 
     def keys(self) -> list[str]:
+        connector_switch.ensure_active()
         return sorted(blob.name for blob in self._client().list_blobs())
 
 

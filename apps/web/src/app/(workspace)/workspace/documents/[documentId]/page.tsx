@@ -26,7 +26,7 @@ import {
 } from "@/components/ui";
 import { api, download } from "@/lib/api";
 import { useAction, useApi, useRouteParams } from "@/lib/hooks";
-import type { DocumentRecord } from "@/lib/types";
+import type { DocumentIntegrity, DocumentRecord } from "@/lib/types";
 import { cn, formatDateTime, titleCase } from "@/lib/utils";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -38,6 +38,25 @@ const ROLE_LABELS: Record<string, string> = {
   signature: "Execution block",
 };
 
+const INTEGRITY_LABELS: Record<DocumentIntegrity["status"], { tone: "good" | "bad" | "neutral"; label: string }> = {
+  verified: { tone: "good", label: "Document verified" },
+  changed: { tone: "bad", label: "Not verified" },
+  unavailable: { tone: "neutral", label: "Verification unavailable" },
+};
+
+function IntegrityPill({
+  state,
+}: Readonly<{ state: { data: DocumentIntegrity | null | undefined; loading: boolean; error: unknown } }>) {
+  if (state.loading) return <Pill tone="neutral">Checking the document...</Pill>;
+  if (state.error || !state.data) return <Pill tone="neutral">Verification unavailable</Pill>;
+  const shown = INTEGRITY_LABELS[state.data.status];
+  return (
+    <span title={state.data.detail}>
+      <Pill tone={shown.tone}>{shown.label}</Pill>
+    </span>
+  );
+}
+
 export default function DocumentScreen() {
   const { documentId } = useRouteParams<{ documentId: string }>();
   const [showViewer, setShowViewer] = React.useState(false);
@@ -45,21 +64,10 @@ export default function DocumentScreen() {
   const { has } = useRoles();
   const showTechnical = has("head_of_legal", "auditor");
   const { data, loading, error, reload } = useApi<DocumentRecord>(`/documents/${documentId}`);
-  const [verified, setVerified] = React.useState<string | null>(null);
+  const integrity = useApi<DocumentIntegrity>(`/documents/${documentId}/integrity`);
 
   const save = useAction(async (name: string) => {
     await download(`/documents/${documentId}/download`, `${name}.docx`);
-  });
-
-  /* The stored hash is recomputed from the record on the server. If the two
-     disagree, the copy in front of you is not the copy that was approved. */
-  const verify = useAction(async (expected: string) => {
-    const result = await api<{ content_hash: string }>(`/documents/${documentId}/hash`);
-    setVerified(
-      result.content_hash === expected
-        ? "The stored copy matches the record. This is the document that was approved."
-        : `The stored copy does not match the record. The record holds ${result.content_hash}.`,
-    );
   });
 
   /*
@@ -138,7 +146,8 @@ export default function DocumentScreen() {
             </Pill>
             <span>Version {document.version}</span>
             {document.ai_proposed ? <AiProposalBadge /> : null}
-            {showTechnical ? <Mono>{document.content_hash.slice(0, 24)}</Mono> : null}
+            <IntegrityPill state={integrity} />
+            {document.content_hash ? <Mono>{document.content_hash.slice(0, 24)}</Mono> : null}
             {document.template_version_ref ? <Mono>{document.template_version_ref}</Mono> : null}
             {document.drive_version ? (
               <Pill tone="warn">Pulled from Google Drive, not traced to the library</Pill>
@@ -159,24 +168,30 @@ export default function DocumentScreen() {
             <Button disabled={save.busy} loading={save.busy} onClick={() => void save.run(document.name)}>
               {document.template_version_ref ? "Download the internal copy" : "Download"}
             </Button>
-            {showTechnical ? (
-              <Button disabled={verify.busy} loading={verify.busy} onClick={() => void verify.run(document.content_hash)}>
-                Verify the stored copy
-              </Button>
-            ) : null}
           </>
         }
       />
 
-      {showTechnical && verified ? <Notice tone="info" title="Stored copy check">{verified}</Notice> : null}
+      {integrity.data?.status === "changed" ? (
+        <Refusal
+          title="This document could not be verified"
+          reason={`${integrity.data.detail} Do not rely on it until Legal has checked it. The check has been recorded.`}
+        />
+      ) : null}
       {save.error ? <Refusal title="That download was refused" reason={save.error.message} /> : null}
-      {showTechnical && verify.error ? <Refusal title="The stored copy could not be read" reason={verify.error.message} /> : null}
-      {showTechnical ? (
+      {showTechnical && document.content_hash ? (
         <details className="rounded-md border p-3">
           <summary className="cursor-pointer text-sm font-medium">Technical details</summary>
-          <div className="mt-2 text-sm">
-            <span className="text-muted-foreground">Hash: </span>
-            <Mono>{document.content_hash}</Mono>
+          <div className="mt-2 space-y-1 text-sm">
+            <div>
+              <span className="text-muted-foreground">Hash: </span>
+              <Mono>{document.content_hash}</Mono>
+            </div>
+            {integrity.data ? (
+              <div className="text-muted-foreground">
+                {integrity.data.detail} Checked {formatDateTime(integrity.data.checked_at)}.
+              </div>
+            ) : null}
           </div>
         </details>
       ) : null}

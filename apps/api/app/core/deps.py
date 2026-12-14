@@ -71,6 +71,7 @@ def _remembered(principal: Principal) -> Principal:
     """Put the session on the request context, for the audit to pick up."""
     context.attach_session(principal.session_id)
     context.attach_entities(principal.entities)
+    context.attach_roles(principal.roles)
     return principal
 
 

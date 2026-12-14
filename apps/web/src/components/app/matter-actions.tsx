@@ -643,7 +643,7 @@ function ApprovalDialog({
       {chosen ? (
         <Notice tone="info" title="What routing does">
           Every approver decides against this exact document.
-          {has("head_of_legal", "auditor") ? (
+          {chosen.content_hash ? (
             <>
               {" "}
               <span className="font-mono text-xs">{chosen.content_hash.slice(0, 12)}</span>

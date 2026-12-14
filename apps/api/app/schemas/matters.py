@@ -6,8 +6,9 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 
+from app.core import context
 from app.schemas.common import ApiModel, CounterpartyBrief
 
 
@@ -366,7 +367,7 @@ class DocumentOut(ApiModel):
     version: int
     template_version_ref: str | None
     clause_versions: list[str]
-    content_hash: str
+    content_hash: str | None
     classification: str
     immutable: bool
     novel_clause_count: int
@@ -394,6 +395,17 @@ class DocumentOut(ApiModel):
     ai_proposed: bool = False
     accepted_by_id: UUID | None = None
     accepted_at: datetime | None = None
+
+    @field_serializer("content_hash")
+    def _hash_for_caller(self, value: str | None) -> str | None:
+        return value if context.sees_hashes() else None
+
+
+class IntegrityOut(BaseModel):
+    status: str
+    basis: str
+    detail: str
+    checked_at: datetime
 
 
 class DriveStatusOut(BaseModel):

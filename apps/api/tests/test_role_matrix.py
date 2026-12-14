@@ -20,6 +20,7 @@ from app.api.v1.admin import decide_export
 from app.api.v1.approvals import _check_signers, _interested, _resolve_approver
 from app.api.v1.exports import MatterExportRequest, export_matter
 from app.core import access
+from app.core.access import sees_portfolio
 from app.core.assignment import ensure_assigned
 from app.core.errors import Forbidden, ValidationFailed
 from app.core.security import Principal, hash_password
@@ -28,7 +29,7 @@ from app.db.models.matter import AuditEngagement, Matter, MatterAccess
 from app.db.models.organisation import User, UserEntity
 from app.db.models.platform import ExportRequest
 from app.db.session import AppSession, apply_security_context
-from app.domain.enums import MatterState
+from app.domain.enums import AUTHORITY_MATRIX, AuthorityLevel, MatterState, Role
 from app.main import app
 from app.schemas.governance import SecondApproval
 from tests.conftest import needs_database
@@ -351,3 +352,44 @@ def test_a_factor_reset_needs_an_identity_check_ends_sessions_and_failures_are_r
             cleanup.rollback()
         finally:
             cleanup.close()
+
+
+@pytest.mark.parametrize("roles", [[], ["superuser"]])
+def test_no_role_or_an_unknown_role_grants_nothing(roles):
+    principal = _principal(roles)
+    assert not principal.is_admin
+    assert not principal.is_head_of_legal
+    assert not sees_portfolio(principal)
+    for role in Role:
+        assert not principal.has_role(role)
+        with pytest.raises(Forbidden):
+            principal.require_role(role)
+    assert not _principal(["admin"]).has_role("superuser")
+
+
+def test_any_one_listed_role_passes_and_a_refusal_names_the_roles():
+    lead = _principal(["head_of_legal"])
+    assert lead.has_role(Role.ADMIN, "head_of_legal")
+    lead.require_role(Role.ADMIN, Role.HEAD_OF_LEGAL)
+    with pytest.raises(Forbidden) as refused:
+        _principal(["requester"]).require_role(Role.HEAD_OF_LEGAL, Role.COUNSEL)
+    assert refused.value.status_code == 403
+    assert refused.value.detail == (
+        "This action requires one of these roles: Head of Legal, Legal Associate."
+    )
+
+
+def test_portfolio_and_negotiation_authority_follow_the_matrix():
+    for role in Role:
+        expected = role in (Role.COUNSEL, Role.HEAD_OF_LEGAL, Role.CONSULTANT)
+        assert sees_portfolio(_principal([role.value])) is expected, role
+    assert set(AUTHORITY_MATRIX) == set(AuthorityLevel)
+    lead_only = {AuthorityLevel.FALLBACK_2, AuthorityLevel.FALLBACK_3, AuthorityLevel.OUTSIDE}
+    for level, rule in AUTHORITY_MATRIX.items():
+        allowed = rule["roles"]
+        assert _principal(["head_of_legal"]).has_role(*allowed)
+        assert _principal(["counsel"]).has_role(*allowed) is (level not in lead_only)
+        for role in Role:
+            if role not in (Role.COUNSEL, Role.HEAD_OF_LEGAL):
+                assert not _principal([role.value]).has_role(*allowed), (level, role)
+

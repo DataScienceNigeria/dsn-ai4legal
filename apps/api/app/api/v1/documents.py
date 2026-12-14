@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 
 from app.api.v1 import document_review as review_routes
 from app.api.v1.counterparties import registered_address
-from app.core import access, assignment, audit, portal
+from app.core import access, assignment, audit, context, portal
 from app.core.assignment import Assigned
 from app.core.deps import CurrentUser, Db, WorkingEntity
 from app.core.errors import (
@@ -53,6 +53,7 @@ from app.schemas.matters import (
     FindingDecision,
     FindingOut,
     GenerateRequest,
+    IntegrityOut,
     PartyDetailsConfirm,
     RoundSummary,
 )
@@ -65,6 +66,7 @@ from app.services import (
     docx_import,
     docx_structure,
     drive,
+    integrity,
     memory,
     merge_fields,
     notifications,
@@ -899,11 +901,41 @@ def get_hash(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> dict:
     access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
     return {
         "document_id": str(document.id),
-        "content_hash": document.content_hash,
+        "content_hash": document.content_hash if context.sees_hashes() else None,
         "template_version": document.template_version_ref,
         "clause_versions": document.clause_versions,
         "immutable": document.immutable,
     }
+
+
+@router.get("/documents/{document_id}/integrity", response_model=IntegrityOut)
+def document_integrity(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> IntegrityOut:
+    """Whether the stored document is still exactly what the record says, checked on the server."""
+    document = db.get(Document, document_id)
+    if document is None:
+        raise NotFound(DOCUMENT_NOT_FOUND)
+    access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
+    result = integrity.check(document)
+    if result.status == integrity.CHANGED:
+        audit.record(
+            db,
+            action="document_integrity_failed",
+            object_type="document",
+            object_id=str(document.id),
+            actor_id=principal.user_id,
+            actor_label=principal.name,
+            entity=document.entity,
+            matter_id=document.matter_id,
+            principal=principal,
+            after_state={"basis": result.basis, "version": document.version},
+        )
+        db.flush()
+    return IntegrityOut(
+        status=result.status,
+        basis=result.basis,
+        detail=result.detail,
+        checked_at=result.checked_at,
+    )
 
 
 def _document_bytes(document: Document) -> bytes:

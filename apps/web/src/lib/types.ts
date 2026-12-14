@@ -337,7 +337,7 @@ export type DocumentRecord = {
   version: number;
   template_version_ref: string | null;
   clause_versions: string[];
-  content_hash: string;
+  content_hash: string | null;
   classification: string;
   immutable: boolean;
   novel_clause_count: number;
@@ -1701,4 +1701,11 @@ export type PaperCompare = {
     before: string | null;
     after: string | null;
   }[];
+};
+
+export type DocumentIntegrity = {
+  status: "verified" | "changed" | "unavailable";
+  basis: "file" | "wording";
+  detail: string;
+  checked_at: string;
 };

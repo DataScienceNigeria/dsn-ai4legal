@@ -1274,7 +1274,7 @@ export default function MatterDetail() {
                         <span className="text-xs text-muted-foreground">All approved</span>
                       )}
                     </div>
-                    {has("head_of_legal", "auditor") ? (
+                    {document.content_hash ? (
                       <Mono>{document.content_hash.slice(0, 16)}</Mono>
                     ) : (
                       <span className="truncate text-xs text-muted-foreground">

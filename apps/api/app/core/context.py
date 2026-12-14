@@ -32,6 +32,7 @@ class RequestContext:
     session_id: str | None = None
     user_agent: str | None = None
     entities: list[str] | None = None
+    roles: list[str] | None = None
 
 
 _OUTSIDE_A_REQUEST = RequestContext()
@@ -71,3 +72,18 @@ def attach_entities(entities: list[str]) -> None:
     held = _current.get()
     if held is not _OUTSIDE_A_REQUEST:
         held.entities = list(entities)
+
+
+HASH_ROLES = frozenset({"head_of_legal", "auditor"})
+
+
+def attach_roles(roles: list[str]) -> None:
+    held = _current.get()
+    if held is not _OUTSIDE_A_REQUEST:
+        held.roles = list(roles)
+
+
+def sees_hashes() -> bool:
+    """Whether the caller is shown raw hashes. Work outside a signed-in request keeps them."""
+    roles = _current.get().roles
+    return roles is None or bool(HASH_ROLES & set(roles))
