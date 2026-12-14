@@ -229,6 +229,27 @@ workflow, and give an earlier commit SHA as `image_tag`. The build is skipped
 and the server pulls that pair. A migration is not undone by this, so a rollback
 across one needs the migration considered on its own.
 
+## Google Drive key
+
+The service account key never goes in the checkout or the image. It sits in
+`~/ai4legal-secrets` on the server, which compose mounts read-only at
+`/run/secrets/ai4legal` in `api` and `worker`. The container runs as uid 10001,
+so the file belongs to that uid:
+
+```bash
+ssh DSN-Legal "mkdir -p ~/ai4legal-secrets && chmod 711 ~/ai4legal-secrets"
+scp ~/.config/ai4legal/drive-sa.json DSN-Legal:~/ai4legal-secrets/drive-sa.json
+ssh DSN-Legal "sudo chown 10001 ~/ai4legal-secrets/drive-sa.json && sudo chmod 400 ~/ai4legal-secrets/drive-sa.json"
+```
+
+In `.env`, `GOOGLE_SERVICE_ACCOUNT_KEY_FILE=/run/secrets/ai4legal/drive-sa.json`
+(the path inside the container) and `GOOGLE_DRIVE_SHARED_DRIVE_ID` set to the
+bare ID. Check it after a deploy; an empty line means the file is not readable:
+
+```bash
+$COMPOSE exec api python -c "from app.services import drive; print(drive.service_account_email())"
+```
+
 ## 6. First run
 
 The deploy created the schema, but a fresh database has no organisations, no

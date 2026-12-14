@@ -40,6 +40,8 @@ services:
   api:
     image: ghcr.io/datasciencenigeria/dsn-ai4legal-api:${IMAGE_TAG:-latest}
     build: !reset null
+    volumes:
+      - ${DSNLAI_SECRETS_DIR:-/home/azureuser/ai4legal-secrets}:/run/secrets/ai4legal:ro
     environment:
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       DSNLAI_WEBHOOK_SECRET: ${DSNLAI_WEBHOOK_SECRET:?Set DSNLAI_WEBHOOK_SECRET in .env}
@@ -49,6 +51,8 @@ services:
   worker:
     image: ghcr.io/datasciencenigeria/dsn-ai4legal-api:${IMAGE_TAG:-latest}
     build: !reset null
+    volumes:
+      - ${DSNLAI_SECRETS_DIR:-/home/azureuser/ai4legal-secrets}:/run/secrets/ai4legal:ro
     environment:
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       DSNLAI_WEBHOOK_SECRET: ${DSNLAI_WEBHOOK_SECRET:?Set DSNLAI_WEBHOOK_SECRET in .env}
