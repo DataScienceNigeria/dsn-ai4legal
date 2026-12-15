@@ -38,4 +38,23 @@ export type RequestStatus = {
   request_type_code: string | null;
   legal_note: string | null;
   editable: boolean;
+  returned: boolean;
+  can_request_change: boolean;
+  out_for_signature: boolean;
+  can_raise_again: boolean;
+  changes: RequestedChange[];
+};
+
+export type RequestedChange = {
+  id: string;
+  reference: string;
+  proposed_change: string;
+  reason: string;
+  status: "pending" | "applied" | "declined" | "withdrawn";
+  response: string | null;
+  created_at: string;
+  decided_at: string | null;
+  requested_by_name: string | null;
+  decided_by_name: string | null;
+  hold: "out_for_signature" | "finished" | null;
 };

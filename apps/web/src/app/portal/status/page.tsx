@@ -10,6 +10,7 @@ import {
   RequesterStatusPill,
   RequestTimeline,
 } from "@/components/app/requester-status";
+import { RequesterChanges } from "@/components/app/requested-changes";
 import {
   Button,
   Card,
@@ -51,7 +52,7 @@ function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
   return [...rows].sort((a, b) => {
     if (order === "waiting") {
       const waits = (row: RequestStatus) =>
-        Number(Boolean(row.awaiting_confirmation) || row.editable);
+        Number(Boolean(row.awaiting_confirmation) || row.returned);
       const mine = waits(b) - waits(a);
       if (mine !== 0) return mine;
       return when(b.last_update) - when(a.last_update);
@@ -80,7 +81,8 @@ function sortRequests(rows: RequestStatus[], order: Order): RequestStatus[] {
 
 export default function MyRequests() {
   const router = useRouter();
-  const { data, loading, error } = useApi<RequestStatus[]>("/requests/mine");
+  const { data, loading, error, reload } =
+    useApi<RequestStatus[]>("/requests/mine");
   const [order, setOrder] = React.useState<Order>("waiting");
   const [page, setPage] = React.useState(1);
   const [term, setTerm] = React.useState("");
@@ -110,7 +112,7 @@ export default function MyRequests() {
     if (position >= 0) setPage(Math.floor(position / PAGE_SIZE) + 1);
   }, [all]);
   const waiting = (data ?? []).filter(
-    (request) => request.awaiting_confirmation || request.editable,
+    (request) => request.awaiting_confirmation || request.returned,
   ).length;
 
   return (
@@ -142,7 +144,7 @@ export default function MyRequests() {
         }
       />
 
-      {loading ? (
+      {loading && !data ? (
         <Spinner />
       ) : error ? (
         <Empty
@@ -208,15 +210,15 @@ export default function MyRequests() {
                 */}
                 {request.legal_note ? (
                   <Notice
-                    tone={request.editable ? "warn" : "info"}
+                    tone={request.returned ? "warn" : "info"}
                     title={
-                      request.editable
+                      request.returned
                         ? "Legal needs more information"
                         : "Legal's answer"
                     }
                   >
                     <p className="whitespace-pre-line">{request.legal_note}</p>
-                    {request.editable && request.request_type_code ? (
+                    {request.returned && request.request_type_code ? (
                       <div className="mt-3">
                         <Button
                           size="sm"
@@ -232,6 +234,41 @@ export default function MyRequests() {
                       </div>
                     ) : null}
                   </Notice>
+                ) : null}
+
+                {request.editable && !request.returned && request.request_type_code ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        router.push(
+                          `/portal/new/${request.request_type_code}?request=${request.id}`,
+                        )
+                      }
+                    >
+                      Edit request
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      You can edit this until Legal accepts it.
+                    </p>
+                  </div>
+                ) : null}
+
+                <RequesterChanges request={request} onChanged={reload} />
+
+                {request.can_raise_again && request.request_type_code ? (
+                  <div>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        router.push(
+                          `/portal/new/${request.request_type_code}?from=${request.id}`,
+                        )
+                      }
+                    >
+                      Raise again
+                    </Button>
+                  </div>
                 ) : null}
 
                 {request.awaiting_confirmation ? (

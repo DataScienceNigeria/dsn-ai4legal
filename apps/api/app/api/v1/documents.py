@@ -71,6 +71,7 @@ from app.services import (
     merge_fields,
     notifications,
     party_details,
+    requested_changes,
     storage,
     structure_checks,
     template_check,
@@ -1805,6 +1806,7 @@ def auto_issue(
     if version is None:
         raise NotFound("That template version was not found.")
 
+    requested_changes.refuse_signature_while_open(db, matter.id)
     document = generate_document(
         GenerateRequest(
             matter_id=matter.id,

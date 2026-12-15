@@ -16,6 +16,7 @@ import {
   Refusal,
   Select,
 } from "@/components/ui";
+import { LoadLatest } from "@/components/app/load-latest";
 import { api } from "@/lib/api";
 import {
   ADDRESS_LIMIT,
@@ -59,7 +60,15 @@ const TYPES = ["company", "individual", "government", "ngo", "academic"];
 
 export function CounterpartyMatch({
   requestId,
-}: Readonly<{ requestId: string }>) {
+  revision,
+  onLinked,
+  onLoadLatest,
+}: Readonly<{
+  requestId: string;
+  revision?: number;
+  onLinked?: () => void;
+  onLoadLatest?: () => void;
+}>) {
   const match = useApi<Match>(`/triage/${requestId}/counterparty`, [requestId]);
   const [creating, setCreating] = React.useState(false);
   const [name, setName] = React.useState("");
@@ -73,11 +82,12 @@ export function CounterpartyMatch({
   const link = useAction(async (counterpartyId: string) => {
     await api(`/triage/${requestId}/counterparty`, {
       method: "POST",
-      body: { counterparty_id: counterpartyId },
+      body: { counterparty_id: counterpartyId, revision },
     });
     setCreating(false);
     setDuplicates([]);
     match.reload();
+    onLinked?.();
   });
 
   const create = useAction(async (despite: boolean) => {
@@ -319,6 +329,7 @@ export function CounterpartyMatch({
                   reason={link.error.message}
                 />
               ) : null}
+              <LoadLatest error={link.error} onLoad={onLoadLatest} />
 
               <Confirm
                 open={confirming}

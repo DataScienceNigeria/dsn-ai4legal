@@ -20,6 +20,7 @@ class PortalAttachment(ApiModel):
     filename: str
     content_type: str
     size_bytes: int
+    purpose: str | None = None
     created_at: datetime
 
 
@@ -44,7 +45,9 @@ class PortalRequest(ApiModel):
     guided: bool = False
     attachments: list[PortalAttachment] = Field(default_factory=list)
     status: str
+    revision: int = 1
     editable: bool = False
+    returned: bool = False
 
 
 class PortalLegacyRequest(PortalRequest):

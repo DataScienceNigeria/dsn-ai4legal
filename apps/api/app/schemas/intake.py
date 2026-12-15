@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ApiModel
+from app.schemas.requested_changes import RequestedChangeOut
 
 
 class FieldDefinition(BaseModel):
@@ -41,6 +42,7 @@ class RequestTypeOut(ApiModel):
 
 
 class RequestCreate(BaseModel):
+    revision: int = Field(default=1, ge=1)
     request_type_code: str
     entity: str
     subject: str
@@ -65,6 +67,7 @@ class AttachmentOut(ApiModel):
     scan_status: str
     purpose: str | None = None
     created_at: datetime
+    replaced_at: datetime | None = None
 
 
 class RequestOut(ApiModel):
@@ -97,6 +100,9 @@ class RequestOut(ApiModel):
     guided: bool = False
     record_class: str = "live"
     attachments: list[AttachmentOut] = Field(default_factory=list)
+    revision: int = 1
+    editable: bool = False
+    returned: bool = False
 
 
 class TimelineEntry(BaseModel):
@@ -164,6 +170,11 @@ class RequestStatusOut(BaseModel):
     request_type_code: str | None = None
     legal_note: str | None = None
     editable: bool = False
+    returned: bool = False
+    can_request_change: bool = False
+    out_for_signature: bool = False
+    can_raise_again: bool = False
+    changes: list[RequestedChangeOut] = Field(default_factory=list)
 
 
 class DraftBlock(BaseModel):
@@ -211,6 +222,35 @@ class AttachmentBrief(BaseModel):
     size_bytes: int
     scan_status: str
     purpose: str | None = None
+    replaced_at: datetime | None = None
+
+
+class AnswerChange(BaseModel):
+    label: str
+    before: str
+    after: str
+
+
+class RequestEdit(BaseModel):
+    number: int
+    saved_at: datetime
+    changes: list[AnswerChange] = Field(default_factory=list)
+    files_added: list[str] = Field(default_factory=list)
+    files_replaced: list[str] = Field(default_factory=list)
+
+
+class EditConflict(BaseModel):
+    """A value Legal corrected that the requester has since answered differently."""
+
+    field: str
+    label: str
+    legal_value: str
+    requester_value: str
+
+
+class SettleConflict(BaseModel):
+    use: Literal["legal", "requester"]
+    revision: int = Field(default=1, ge=1)
 
 
 class AnswerSection(BaseModel):
@@ -265,6 +305,11 @@ class RequestDetail(BaseModel):
     original_sections: list[AnswerSection] = Field(default_factory=list)
     proposed_route: ProposedRoute | None = None
     attachments: list[AttachmentBrief] = Field(default_factory=list)
+    revision: int = 1
+    raised_from_id: UUID | None = None
+    raised_from_reference: str | None = None
+    edits: list[RequestEdit] = Field(default_factory=list)
+    edit_conflicts: list[EditConflict] = Field(default_factory=list)
 
 
 class TriageProposal(BaseModel):
@@ -326,6 +371,7 @@ class TriageClassification(BaseModel):
 
 
 class AcceptRequest(BaseModel):
+    revision: int = Field(default=1, ge=1)
     tier: str | None = None
     tier_change_reason: str | None = None
     owner_id: UUID | None = None
@@ -343,10 +389,12 @@ class AcceptRequest(BaseModel):
 
 
 class ReturnRequest(BaseModel):
+    revision: int = Field(default=1, ge=1)
     reason: str
     missing_information: list[str] = Field(default_factory=list)
 
 
 class CloseRequest(BaseModel):
+    revision: int = Field(default=1, ge=1)
     reason: str
     answer: str | None = None

@@ -269,6 +269,7 @@ class RequestCounterpartyMatch(BaseModel):
 
 
 class RequestCounterpartyLink(BaseModel):
+    revision: int = Field(default=1, ge=1)
     counterparty_id: UUID
 
 

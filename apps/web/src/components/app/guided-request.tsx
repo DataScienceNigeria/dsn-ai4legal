@@ -54,6 +54,8 @@ type ExistingRequest = {
   entity: string;
   status: string;
   editable: boolean;
+  returned: boolean;
+  revision: number;
   answers: Answers;
   guided: boolean;
   attachments: HeldAttachment[];
@@ -250,6 +252,8 @@ function FilePicker({
   question,
   files,
   held,
+  replacing,
+  onReplace,
   onAdd,
   onRemove,
   invalid,
@@ -257,6 +261,8 @@ function FilePicker({
   question: Question;
   files: File[];
   held: HeldAttachment[];
+  replacing: string[];
+  onReplace: (id: string) => void;
   onAdd: (files: File[]) => void;
   onRemove: (index: number) => void;
   invalid: boolean;
@@ -288,12 +294,33 @@ function FilePicker({
         Files are not kept in a draft. Add them before you submit.
       </p>
       <ul className="space-y-1 text-sm">
-        {held.map((file) => (
-          <li key={file.id} className="flex gap-2 text-muted-foreground">
-            <span className="min-w-0 flex-1 truncate">{file.filename}</span>
-            <span>already attached</span>
-          </li>
-        ))}
+        {held.map((file) => {
+          const replaced = replacing.includes(file.id);
+          return (
+            <li
+              key={file.id}
+              className="flex items-center gap-2 text-muted-foreground"
+            >
+              <span
+                className={cn("min-w-0 flex-1 truncate", replaced && "line-through")}
+              >
+                {file.filename}
+              </span>
+              <span className="text-xs">
+                {replaced ? "will be replaced" : "already attached"}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`${replaced ? "Keep" : "Mark as replaced"}: ${file.filename}`}
+                onClick={() => onReplace(file.id)}
+              >
+                {replaced ? "Keep" : "Mark as replaced"}
+              </Button>
+            </li>
+          );
+        })}
         {files.map((file, index) => (
           <li key={`${file.name}-${index}`} className="flex items-center gap-2">
             <span className="min-w-0 flex-1 truncate">{file.name}</span>
@@ -315,20 +342,38 @@ function FilePicker({
   );
 }
 
+function pickedName(answers: Answers | null | undefined): Record<string, string> {
+  const id = answers?.existing_counterparty;
+  const name = answers?.counterparty_legal_name;
+  return typeof id === "string" && id && typeof name === "string" && name
+    ? { [id]: name }
+    : {};
+}
+
 export function GuidedRequest({
   type,
   editing,
-}: Readonly<{ type: RequestType; editing: string | null }>) {
+  raisedFrom,
+}: Readonly<{
+  type: RequestType;
+  editing: string | null;
+  raisedFrom: string | null;
+}>) {
   const router = useRouter();
   const { me, entity, setEntity } = useSession();
   const definition = useApi<IntakeDefinition>("/requests/form");
   const existing = useApi<ExistingRequest>(
     editing ? `/requests/${encodeURIComponent(editing)}` : null,
   );
+  const raised = useApi<ExistingRequest>(
+    raisedFrom ? `/requests/${encodeURIComponent(raisedFrom)}` : null,
+  );
+  const draftsOff = Boolean(editing || raisedFrom);
 
   const [raisingFor, setRaisingFor] = React.useState(entity);
   const [answers, setAnswers] = React.useState<Answers>({});
   const [files, setFiles] = React.useState<Record<string, File[]>>({});
+  const [replacing, setReplacing] = React.useState<string[]>([]);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [formError, setFormError] = React.useState<string | null>(null);
   const [reviewing, setReviewing] = React.useState(false);
@@ -370,18 +415,27 @@ export function GuidedRequest({
   }, []);
 
   React.useEffect(() => {
-    if (!editing) setRaisingFor(entity);
-  }, [entity, editing]);
+    if (!editing && !raisedFrom) setRaisingFor(entity);
+  }, [entity, editing, raisedFrom]);
 
   React.useEffect(() => {
     const held = existing.data;
     if (!held) return;
     setAnswers(held.answers ?? {});
     setRaisingFor(held.entity);
+    setNames((current) => ({ ...current, ...pickedName(held.answers) }));
   }, [existing.data]);
 
   React.useEffect(() => {
-    if (editing) return undefined;
+    const source = raised.data;
+    if (!source) return;
+    setAnswers(source.answers ?? {});
+    setRaisingFor(source.entity);
+    setNames((current) => ({ ...current, ...pickedName(source.answers) }));
+  }, [raised.data]);
+
+  React.useEffect(() => {
+    if (draftsOff) return undefined;
     let cancelled = false;
     void (async () => {
       try {
@@ -402,7 +456,7 @@ export function GuidedRequest({
     return () => {
       cancelled = true;
     };
-  }, [editing, type.code]);
+  }, [draftsOff, type.code]);
 
   const writeDraft = React.useCallback(async () => {
     const snapshot = latestRef.current.answers;
@@ -433,7 +487,7 @@ export function GuidedRequest({
 
   const saveDraft = React.useCallback(async () => {
     const blocked = () =>
-      editing ||
+      draftsOff ||
       !draftReadyRef.current ||
       !dirtyRef.current ||
       noticeRef.current !== null ||
@@ -443,7 +497,7 @@ export function GuidedRequest({
       if (blocked()) return;
       await writeDraft();
     });
-  }, [editing, enqueue, writeDraft]);
+  }, [draftsOff, enqueue, writeDraft]);
 
   React.useEffect(() => {
     latestRef.current = { answers, section: draftSection };
@@ -451,38 +505,39 @@ export function GuidedRequest({
   });
 
   React.useEffect(() => {
-    if (editing || !draftReady || draftNotice || !dirtyRef.current) return undefined;
+    if (draftsOff || !draftReady || draftNotice || !dirtyRef.current) return undefined;
     const timer = globalThis.setTimeout(() => {
       void saveDraft();
     }, 1500);
     return () => globalThis.clearTimeout(timer);
-  }, [answers, draftSection, draftReady, draftNotice, editing, saveDraft]);
+  }, [answers, draftSection, draftReady, draftNotice, draftsOff, saveDraft]);
 
   React.useEffect(() => {
     const previous = prevSectionRef.current;
     prevSectionRef.current = draftSection;
-    if (editing) return;
+    if (draftsOff) return;
     if (previous !== null && draftSection !== previous && dirtyRef.current) {
       void saveDraft();
     }
-  }, [draftSection, editing, saveDraft]);
+  }, [draftSection, draftsOff, saveDraft]);
 
   React.useEffect(() => {
-    if (editing) return undefined;
+    if (draftsOff) return undefined;
     const onVisible = () => {
       if (document.visibilityState === "hidden" && dirtyRef.current) void saveDraft();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [editing, saveDraft]);
+  }, [draftsOff, saveDraft]);
 
   const questions = definition.data?.questions ?? [];
   const held = existing.data?.attachments ?? [];
+  const staying = held.filter((file) => !replacing.includes(file.id));
   const fileCounts = Object.fromEntries(
     FILE_FIELDS.map((name) => [
       name,
       (files[name]?.length ?? 0) +
-        held.filter((file) => file.purpose === name).length,
+        staying.filter((file) => file.purpose === name).length,
     ]),
   );
   const { shown, kept } = visibleAnswers(questions, answers, type.code);
@@ -495,7 +550,8 @@ export function GuidedRequest({
     else if (Object.keys(errors).length > 0) summaryRef.current?.focus();
   });
 
-  if (definition.loading || existing.loading) return <Spinner />;
+  if (definition.loading || existing.loading || raised.loading)
+    return <Spinner />;
   if (definition.error || !definition.data)
     return (
       <Empty
@@ -510,11 +566,29 @@ export function GuidedRequest({
         detail={existing.error.message}
       />
     );
+  if (raised.error)
+    return (
+      <Empty
+        title="That request could not be loaded"
+        detail={raised.error.message}
+      />
+    );
+  if (
+    raised.data &&
+    raised.data.status !== "Closed" &&
+    raised.data.status !== "closed_without_matter"
+  )
+    return (
+      <Empty
+        title={`${raised.data.reference} cannot be raised again`}
+        detail="Only a request Legal has closed can be raised again."
+      />
+    );
   if (existing.data && !existing.data.editable)
     return (
       <Empty
-        title={`${existing.data.reference} is with Legal`}
-        detail="Only a request Legal has returned to you for information can be edited."
+        title={`${existing.data.reference} cannot be edited`}
+        detail="A request can be edited until Legal accepts or closes it. Contact the Legal team if something in it needs to change."
       />
     );
 
@@ -575,7 +649,7 @@ export function GuidedRequest({
   function addFiles(name: string, added: File[]) {
     const total =
       Object.values(files).reduce((sum, list) => sum + list.length, 0) +
-      held.length;
+      staying.length;
     if (total + added.length > MAX_FILES) {
       setErrors((current) => ({
         ...current,
@@ -609,6 +683,11 @@ export function GuidedRequest({
     setFormError(null);
     const body = new FormData();
     body.append("answers", JSON.stringify(kept));
+    if (existing.data) {
+      body.append("revision", String(existing.data.revision));
+      body.append("answering_return", String(existing.data.returned));
+      body.append("replaced_files", JSON.stringify(replacing));
+    }
     for (const name of FILE_FIELDS) {
       if (!shown.has(name)) continue;
       for (const file of files[name] ?? []) body.append(name, file);
@@ -624,9 +703,10 @@ export function GuidedRequest({
       } else {
         body.append("request_type_code", type.code);
         body.append("entity", raisingFor);
+        if (raisedFrom) body.append("raised_from", raisedFrom);
         created = await postForm<Created>("/requests/intake", body);
       }
-      if (!existing.data) {
+      if (!existing.data && !raisedFrom) {
         submittedRef.current = true;
         try {
           await queueRef.current;
@@ -640,7 +720,7 @@ export function GuidedRequest({
       }
       router.push(
         existing.data
-          ? `/portal/status/${created.id}`
+          ? `/portal/status#request-${created.id}`
           : `/portal/submitted/${created.id}`,
       );
     } catch (error) {
@@ -706,6 +786,15 @@ export function GuidedRequest({
             question={question}
             files={files[question.name] ?? []}
             held={held.filter((file) => file.purpose === question.name)}
+            replacing={replacing}
+            onReplace={(id) => {
+              setReplacing((current) =>
+                current.includes(id)
+                  ? current.filter((item) => item !== id)
+                  : [...current, id],
+              );
+              set(question.name, "");
+            }}
             onAdd={(added) => addFiles(question.name, added)}
             onRemove={(index) =>
               setFiles((current) => ({
@@ -872,7 +961,7 @@ export function GuidedRequest({
                   const shownValue =
                     question.type === "file"
                       ? [
-                          ...held
+                          ...staying
                             .filter((f) => f.purpose === question.name)
                             .map((f) => f.filename),
                           ...(files[question.name] ?? []).map((f) => f.name),
@@ -906,7 +995,9 @@ export function GuidedRequest({
             {sending
               ? "Sending"
               : existing.data
-                ? "Resubmit to Legal"
+                ? existing.data.returned
+                  ? "Resubmit to Legal"
+                  : "Save changes"
                 : "Submit to Legal"}
           </Button>
           <Button
@@ -922,7 +1013,9 @@ export function GuidedRequest({
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">
-              A request number is created once Legal has your request.
+              {existing.data
+                ? "Legal is told what you changed. Your request number stays the same."
+                : "A request number is created once Legal has your request."}
             </p>
           )}
         </div>
@@ -947,7 +1040,16 @@ export function GuidedRequest({
     >
       <PageTitle title={label} subtitle={templateLine ?? undefined} />
 
-      {draftNotice && !existing.data ? (
+      {raised.data ? (
+        <Notice tone="info">
+          <p>
+            This starts a new request from {raised.data.reference}, which Legal
+            closed. Your answers are copied. Attach the files again.
+          </p>
+        </Notice>
+      ) : null}
+
+      {draftNotice && !existing.data && !raisedFrom ? (
         <Notice tone="info">
           <p>You have a saved draft from {formatDateTime(draftNotice.updated_at)}.</p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -961,7 +1063,7 @@ export function GuidedRequest({
         </Notice>
       ) : null}
 
-      {!existing.data && draftStatus !== "idle" ? (
+      {!existing.data && !raisedFrom && draftStatus !== "idle" ? (
         <output className="block text-xs text-muted-foreground">
           {draftStatus === "saving"
             ? "Saving..."
@@ -1006,7 +1108,7 @@ export function GuidedRequest({
       <Card>
         <CardHeader title="Which organisation is making this request?" />
         <CardBody>
-          {existing.data || entities.length <= 1 ? (
+          {existing.data || raisedFrom || entities.length <= 1 ? (
             <p className="text-sm text-muted-foreground">
               {ENTITY_NAMES[raisingFor] ?? raisingFor}
             </p>
@@ -1115,12 +1217,14 @@ export function GuidedRequest({
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <Button type="submit" variant="primary">
-          Review your request
+          {existing.data ? "Review your changes" : "Review your request"}
         </Button>
         <Button
           type="button"
           variant="default"
-          onClick={() => router.push("/portal")}
+          onClick={() =>
+            router.push(existing.data || raisedFrom ? "/portal/status" : "/portal")
+          }
         >
           Cancel
         </Button>

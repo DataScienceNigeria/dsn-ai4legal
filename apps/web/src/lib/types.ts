@@ -99,6 +99,22 @@ export type AttachmentBrief = {
   size_bytes: number;
   scan_status: string;
   purpose: string | null;
+  replaced_at: string | null;
+};
+
+export type RequestEdit = {
+  number: number;
+  saved_at: string;
+  changes: { label: string; before: string; after: string }[];
+  files_added: string[];
+  files_replaced: string[];
+};
+
+export type EditConflict = {
+  field: string;
+  label: string;
+  legal_value: string;
+  requester_value: string;
 };
 
 export type AnswerSection = {
@@ -146,6 +162,11 @@ export type RequestDetail = {
   original_sections: AnswerSection[];
   proposed_route: ProposedRoute | null;
   attachments: AttachmentBrief[];
+  revision: number;
+  raised_from_id: string | null;
+  raised_from_reference: string | null;
+  edits: RequestEdit[];
+  edit_conflicts: EditConflict[];
 };
 
 export type TriageProposal = {
@@ -293,6 +314,7 @@ export type RequestStatus = {
   request_type_code: string | null;
   legal_note: string | null;
   editable: boolean;
+  returned: boolean;
 };
 
 export type Block = {

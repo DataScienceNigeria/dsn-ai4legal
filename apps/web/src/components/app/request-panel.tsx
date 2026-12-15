@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 
 import {
@@ -92,6 +93,7 @@ function Attachments({ request }: Readonly<{ request: RequestDetail }>) {
             <Pill tone={file.scan_status === "clean" ? "good" : "warn"}>
               {titleCase(file.scan_status)}
             </Pill>
+            {file.replaced_at ? <Pill tone="neutral">Replaced</Pill> : null}
             <button
               type="button"
               onClick={() => void open.run(file.id)}
@@ -261,6 +263,17 @@ function GuidedBanner({
   return (
     <CardBody className="space-y-5">
       <h3 className="text-sm font-semibold">About the request</h3>
+      {request.raised_from_reference && request.raised_from_id ? (
+        <p className="text-sm">
+          Raised again from{" "}
+          <Link
+            href={`/workspace/triage/${request.raised_from_id}`}
+            className="text-brand underline underline-offset-2 hover:text-foreground"
+          >
+            {request.raised_from_reference}
+          </Link>
+        </p>
+      ) : null}
       <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
         <Fact label="Requester">{request.requester_name ?? "Unknown"}</Fact>
         <Fact label="Department">

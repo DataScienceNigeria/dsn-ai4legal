@@ -28,7 +28,7 @@ from app.db.models.governance import (
     Mailbox,
     Product,
 )
-from app.db.models.intake import Attachment, Request, RequestType
+from app.db.models.intake import Attachment, Request, RequestType, RequestVersion
 from app.db.models.library import (
     Clause,
     ClausePrecedent,
@@ -48,6 +48,7 @@ from app.db.models.matter import (
     EmergencyAccess,
     Matter,
     MatterAccess,
+    MatterChangeRequest,
     MatterLink,
     MatterTransition,
     SigningDelegation,
@@ -123,6 +124,7 @@ __all__ = [
     "SigningDelegation",
     "AuditEngagement",
     "MatterAccess",
+    "MatterChangeRequest",
     "MatterLink",
     "MatterTransition",
     "MemoryChunk",
@@ -139,6 +141,7 @@ __all__ = [
     "Request",
     "RequestDraft",
     "RequestType",
+    "RequestVersion",
     "RetentionPolicy",
     "ReviewFinding",
     "SignatureRequest",

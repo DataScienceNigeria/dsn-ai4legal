@@ -3,7 +3,18 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -97,6 +108,17 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
         String(16), default=RecordClass.LIVE.value, nullable=False, index=True
     )
 
+    raised_from_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("request.id", ondelete="SET NULL")
+    )
+    """The closed request this one was raised again from, if any."""
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    edit_conflicts: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default="[]", nullable=False
+    )
+    """Fields where the requester's latest answer disagrees with a correction
+    Legal made at triage. Acceptance waits until Legal has settled each one."""
+
     request_type: Mapped[RequestType] = relationship()
 
     @property
@@ -105,6 +127,25 @@ class Request(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
 
     attachments: Mapped[list["Attachment"]] = relationship(
         back_populates="request", cascade="all, delete-orphan"
+    )
+
+
+class RequestVersion(UUIDPrimaryKey, EntityScoped, Base):
+    """A version of a request its requester has since replaced. Never rewritten."""
+
+    __tablename__ = "request_version"
+    __table_args__ = (
+        UniqueConstraint("request_id", "number", name="uq_request_version_number"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("request.id", ondelete="CASCADE"), nullable=False
+    )
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    answers: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    files: Mapped[list[dict]] = mapped_column(JSONB, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
@@ -134,6 +175,8 @@ class Attachment(UUIDPrimaryKey, Timestamped, Base):
     scan_status: Mapped[str] = mapped_column(String(24), default="clean")
     purpose: Mapped[str | None] = mapped_column(String(48))
     """Which intake question the file answers, such as ``counterparty_draft``."""
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """When the requester marked the file as replaced. The file stays on record."""
     uploaded_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
     )

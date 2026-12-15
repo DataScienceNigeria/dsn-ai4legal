@@ -43,6 +43,7 @@ from app.schemas.intake import (
     RequestAnswer,
     RequestDetail,
     ReturnRequest,
+    SettleConflict,
     TriageProposal,
 )
 from app.schemas.matters import (
@@ -63,6 +64,7 @@ from app.services import (
     executed_agreements,
     memory,
     notifications,
+    request_edits,
     sequences,
 )
 from app.services import triage_classification as classifying
@@ -73,9 +75,13 @@ REQUEST_NOT_FOUND = "That request was not found."
 router = APIRouter(tags=["matters"])
 
 
-def _triage_record(db, request_id: uuid.UUID, principal) -> RequestRecord:
+def _triage_record(
+    db, request_id: uuid.UUID, principal, *, lock: bool = False
+) -> RequestRecord:
     principal.require_role(Role.COUNSEL, Role.HEAD_OF_LEGAL)
-    record = db.get(RequestRecord, request_id)
+    record = (
+        request_edits.lock(db, request_id) if lock else db.get(RequestRecord, request_id)
+    )
     if record is None or not principal.in_entity(record.entity):
         raise NotFound(REQUEST_NOT_FOUND)
     return record
@@ -231,13 +237,14 @@ def rename_request(
     Only while it is still a request. Once accepted, the matter carries the
     name and is renamed there, so the two cannot drift apart.
     """
-    record = _triage_record(db, request_id, principal)
+    record = _triage_record(db, request_id, principal, lock=True)
 
     if record.status not in (MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value):
         raise Conflict(
             f"{record.reference} has already left triage. Rename the matter it became, "
             "so the request and the matter cannot disagree about what this is."
         )
+    request_edits.ensure_read(record, payload.revision)
 
     subject = payload.subject.strip()
     if not subject:
@@ -248,6 +255,7 @@ def rename_request(
 
     before = record.subject
     record.subject = subject
+    request_edits.settle(record, request_edits.SUBJECT)
 
     audit.record(
         db,
@@ -290,6 +298,44 @@ def triage_detail(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Tria
         if record.status in {MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value}
         else None,
     )
+
+
+@router.post("/triage/{request_id}/conflicts/{field}")
+def settle_conflict(
+    request_id: uuid.UUID,
+    field: str,
+    payload: SettleConflict,
+    db: Db,
+    principal: CurrentUser,
+) -> TriageProposal:
+    """Legal keeps its correction or takes the requester's newer answer."""
+    record = _triage_record(db, request_id, principal, lock=True)
+    if record.status not in (MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value):
+        raise Conflict(f"This request is {record.status.replace('_', ' ')} and has left triage.")
+    request_edits.ensure_read(record, payload.revision)
+    if field not in record.edit_conflicts:
+        raise NotFound("There is nothing to settle for that field.")
+
+    settled = next(
+        item for item in request_edits.conflicts_of(db, record) if item["field"] == field
+    )
+    if payload.use == "requester":
+        request_edits.use_answer(record, field)
+    else:
+        request_edits.settle(record, field)
+    audit.record(
+        db,
+        action="request_conflict_settled",
+        object_type="request",
+        object_id=record.reference,
+        actor_id=principal.user_id,
+        actor_label=principal.name,
+        entity=record.entity,
+        before_state=settled,
+        after_state={"field": field, "used": payload.use},
+    )
+    db.flush()
+    return triage_detail(request_id, db, principal)
 
 
 def _answer_labels(record: RequestRecord) -> list[RequestAnswer]:
@@ -380,6 +426,9 @@ def _proposed_route(record: RequestRecord):
 
 def _request_detail(db, record: RequestRecord) -> RequestDetail:
     requester = db.get(User, record.requester_id)
+    raised_from = (
+        db.get(RequestRecord, record.raised_from_id) if record.raised_from_id else None
+    )
     sections = _guided_sections(db, record, record.answers if record.guided else None)
     original = _guided_sections(db, record, record.original_answers)
     return RequestDetail(
@@ -418,9 +467,19 @@ def _request_detail(db, record: RequestRecord) -> RequestDetail:
                 size_bytes=attachment.size_bytes,
                 scan_status=attachment.scan_status,
                 purpose=attachment.purpose,
+                replaced_at=attachment.replaced_at,
             )
             for attachment in record.attachments
         ],
+        revision=record.revision,
+        raised_from_id=record.raised_from_id,
+        raised_from_reference=raised_from.reference if raised_from else None,
+        edits=request_edits.history(
+            db,
+            record,
+            lambda answers: _guided_sections(db, record, answers if record.guided else None),
+        ),
+        edit_conflicts=request_edits.conflicts_of(db, record),
     )
 
 
@@ -457,9 +516,19 @@ def accept_request(
 
     A matter number is issued at acceptance, not at submission.
     """
-    record = _triage_record(db, request_id, principal)
+    record = _triage_record(db, request_id, principal, lock=True)
     if record.status not in {MatterState.SUBMITTED.value, MatterState.IN_TRIAGE.value}:
         raise Conflict(f"This request is {record.status.replace('_', ' ')} and cannot be accepted.")
+    request_edits.ensure_read(record, payload.revision)
+    if record.edit_conflicts:
+        raise ValidationFailed(
+            "The requester changed answers Legal had corrected. Choose which to use first.",
+            {
+                "edit_conflicts": "Still to settle: "
+                + ", ".join(request_edits.LABELS[field] for field in record.edit_conflicts)
+                + "."
+            },
+        )
 
     counterparty = db.get(Counterparty, record.counterparty_id) if record.counterparty_id else None
     outcome = tiering.derive_tier(_tier_inputs(record, counterparty))
@@ -661,7 +730,10 @@ def accept_request(
 def return_for_information(
     request_id: uuid.UUID, payload: ReturnRequest, db: Db, principal: CurrentUser
 ) -> Ack:
-    record = _triage_record(db, request_id, principal)
+    record = _triage_record(db, request_id, principal, lock=True)
+    if record.status not in request_edits.OPEN_STATES:
+        raise Conflict(f"This request is {record.status.replace('_', ' ')} and has left triage.")
+    request_edits.ensure_read(record, payload.revision)
 
     reason = payload.reason.strip()
     if not reason:
@@ -703,7 +775,10 @@ def close_without_matter(
     outcome that produces no matter to carry an explanation, so if the reason
     is not written here it is not written anywhere.
     """
-    record = _triage_record(db, request_id, principal)
+    record = _triage_record(db, request_id, principal, lock=True)
+    if record.status not in request_edits.OPEN_STATES:
+        raise Conflict(f"This request is {record.status.replace('_', ' ')} and has left triage.")
+    request_edits.ensure_read(record, payload.revision)
 
     reason = payload.reason.strip()
     if not reason:

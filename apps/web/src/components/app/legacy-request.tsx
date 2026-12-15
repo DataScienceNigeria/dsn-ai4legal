@@ -34,6 +34,7 @@ type ExistingRequest = {
   entity: string;
   status: string;
   editable: boolean;
+  revision: number;
   personal_data: boolean;
   special_category_data: boolean;
   third_party_confidential: boolean;
@@ -123,6 +124,7 @@ export function LegacyRequest() {
       {
       method: editing ? "PUT" : "POST",
       body: {
+        revision: existing.data?.revision,
         request_type_code: code,
         entity: raisingFor,
         subject: String(answers.subject ?? answers.counterparty ?? type?.business_label ?? ""),
@@ -221,7 +223,7 @@ export function LegacyRequest() {
     return (
       <Refusal
         title="This request is with Legal"
-        reason="Only a request returned to you for information can be edited."
+        reason="This request was raised through the earlier form, so it can be edited only when Legal returns it to you for information."
       />
     );
   }

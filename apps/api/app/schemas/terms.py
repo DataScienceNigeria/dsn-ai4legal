@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Milestone(BaseModel):
@@ -38,3 +38,7 @@ class TermsUpdate(BaseModel):
 
     def changes(self) -> dict[str, Any]:
         return dict(self.model_extra or {})
+
+
+class RequestTermsUpdate(TermsUpdate):
+    revision: int = Field(default=1, ge=1)

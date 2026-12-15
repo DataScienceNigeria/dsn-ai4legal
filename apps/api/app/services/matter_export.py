@@ -17,10 +17,10 @@ from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
 from app.db.models.intake import Attachment
 from app.db.models.intake import Request as RequestRecord
-from app.db.models.matter import Matter
+from app.db.models.matter import Matter, MatterChangeRequest
 from app.db.models.organisation import User
 from app.db.models.platform import AuditEvent, ExportRequest
-from app.services import party_details, storage
+from app.services import party_details, request_edits, storage
 
 SPOOL_LIMIT = 16 * 1024 * 1024
 
@@ -146,6 +146,7 @@ def _matter_files(session, matter: Matter) -> tuple[dict, dict[str, str]]:
             "content_type": attachment.content_type,
             "content_hash": attachment.content_hash,
             "created_at": _iso(attachment.created_at),
+            "replaced_at": _iso(attachment.replaced_at),
             "file": filename,
         }
         if _stored(attachment.storage_key):
@@ -181,6 +182,20 @@ def _matter_parts(session, matter: Matter, principal):
                 "purpose": request_row.purpose,
                 "proposed_counterparty": request_row.proposed_counterparty,
                 "answers": request_row.answers,
+                "original_answers": request_row.original_answers,
+                "revision": request_row.revision,
+                "earlier_versions": [
+                    {
+                        "number": version.number,
+                        "answers": version.answers,
+                        "files": version.files,
+                        "replaced_at": _iso(version.created_at),
+                    }
+                    for version in request_edits.versions(session, request_row)
+                ],
+                "raised_from_id": (
+                    str(request_row.raised_from_id) if request_row.raised_from_id else None
+                ),
                 "created_at": _iso(request_row.created_at),
             }
 
@@ -214,6 +229,32 @@ def _matter_parts(session, matter: Matter, principal):
                 "step_name": approval.step_name,
             }
         )
+
+    changes = list(
+        session.execute(
+            select(MatterChangeRequest)
+            .where(MatterChangeRequest.matter_id == matter.id)
+            .order_by(MatterChangeRequest.created_at)
+        ).scalars()
+    )
+    change_names = _user_names(
+        session, [c.requested_by_id for c in changes] + [c.decided_by_id for c in changes]
+    )
+    change_entries = [
+        {
+            "id": str(change.id),
+            "reference": change.reference,
+            "proposed_change": change.proposed_change,
+            "reason": change.reason,
+            "status": change.status,
+            "response": change.response,
+            "requested_by_name": change_names.get(change.requested_by_id),
+            "requested_at": _iso(change.created_at),
+            "decided_by_name": change_names.get(change.decided_by_id),
+            "decided_at": _iso(change.decided_at),
+        }
+        for change in changes
+    ]
 
     contract_entries = [
         {
@@ -263,6 +304,7 @@ def _matter_parts(session, matter: Matter, principal):
     ]
 
     object_ids = {str(matter.id), matter.number}
+    object_ids.update(change.reference for change in changes)
     for document in documents:
         object_ids.add(str(document.id))
     for contract in contracts:
@@ -319,6 +361,7 @@ def _matter_parts(session, matter: Matter, principal):
         "documents": info["documents"],
         "attachments": info["attachments"],
         "approvals": approval_entries,
+        "requested_changes": change_entries,
         "contracts": contract_entries,
         "obligations": obligation_entries,
         "audit_events": audit_entries,

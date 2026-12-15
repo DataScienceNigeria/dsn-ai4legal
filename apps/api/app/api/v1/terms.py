@@ -21,8 +21,8 @@ from app.db.models.intake import RequestType
 from app.db.models.matter import Matter
 from app.domain import terms
 from app.domain.enums import MatterState, Role
-from app.schemas.terms import MatterTerms, TermsUpdate
-from app.services import approval_invalidation
+from app.schemas.terms import MatterTerms, RequestTermsUpdate, TermsUpdate
+from app.services import approval_invalidation, request_edits
 
 router = APIRouter(tags=["matters"])
 
@@ -171,14 +171,16 @@ def request_terms(request_id: uuid.UUID, db: Db, principal: CurrentUser) -> Matt
 
 @router.patch("/triage/{request_id}/terms", response_model=MatterTerms)
 def update_request_terms(
-    request_id: uuid.UUID, payload: TermsUpdate, db: Db, principal: CurrentUser
+    request_id: uuid.UUID, payload: RequestTermsUpdate, db: Db, principal: CurrentUser
 ) -> MatterTerms:
     record = _triage_record(db, request_id, principal)
+    request_edits.lock(db, request_id)
     if record.status not in TRIAGE_STATES:
         raise Conflict(
             f"This request is {record.status.replace('_', ' ')}. Correct its dates and "
             "money on the matter instead."
         )
+    request_edits.ensure_read(record, payload.revision)
 
     current = _request_values(record)
     changed, warnings = _checked(payload, current)
@@ -191,6 +193,7 @@ def update_request_terms(
         else:
             overrides[field] = value
     record.terms_overrides = terms.stored(overrides)
+    request_edits.settle(record, *changed)
     _audit(
         db,
         principal,

@@ -40,7 +40,7 @@ from app.schemas.governance import (
     RequestCounterpartyMatch,
     VendorOut,
 )
-from app.services import party_details, sequences
+from app.services import party_details, request_edits, sequences
 
 COUNTERPARTY_NOT_FOUND = "That counterparty was not found."
 
@@ -1017,10 +1017,12 @@ def link_request_counterparty(
 ) -> RequestCounterpartyMatch:
     """Legal settles which register record the request is about, before acceptance."""
     record = _triage_request(db, request_id, principal)
+    request_edits.lock(db, request_id)
     if record.status not in TRIAGE_STATES:
         raise Conflict(
             "This request has left triage. Link the counterparty on the matter instead."
         )
+    request_edits.ensure_read(record, payload.revision)
     counterparty = db.get(Counterparty, payload.counterparty_id)
     if counterparty is None or counterparty.merged_into_id is not None:
         raise ValidationFailed(
@@ -1029,6 +1031,7 @@ def link_request_counterparty(
         )
     before = str(record.counterparty_id) if record.counterparty_id else None
     record.counterparty_id = counterparty.id
+    request_edits.settle(record, request_edits.COUNTERPARTY)
     audit.record(
         db,
         action="request_counterparty_linked",

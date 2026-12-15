@@ -55,6 +55,7 @@ from app.services import (
     external_copy,
     notifications,
     party_details,
+    requested_changes,
     storage,
 )
 from app.services import execution as execution_service
@@ -688,6 +689,7 @@ def request_signature(
     party_details.refuse_if_flagged(document, "request signatures")
     document_review.refuse_unaccepted_ai_draft(document, "request signatures")
     document_review.refuse_unreviewed(db, document, "request signatures")
+    requested_changes.refuse_signature_while_open(db, document.matter_id)
 
     approvals = list(
         db.execute(select(Approval).where(Approval.matter_id == document.matter_id)).scalars()

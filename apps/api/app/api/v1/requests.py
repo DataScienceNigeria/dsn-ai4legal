@@ -13,7 +13,7 @@ from sqlalchemy import select, union
 
 from app.core import audit
 from app.core.deps import CurrentUser, Db, client_ip
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.portal import is_legal, shaped
 from app.db import search as like
 from app.db.models.contract import Approval, Contract
@@ -21,7 +21,7 @@ from app.db.models.counterparty import Counterparty
 from app.db.models.document import Document
 from app.db.models.intake import Attachment, RequestType
 from app.db.models.intake import Request as RequestRecord
-from app.db.models.matter import CompletionDateChange, Matter
+from app.db.models.matter import CompletionDateChange, Matter, MatterChangeRequest
 from app.db.models.organisation import User
 from app.db.preload import by_id
 from app.domain import brief, intake_form, requester_status
@@ -40,7 +40,15 @@ from app.schemas.intake import (
     TimelineEntry,
 )
 from app.schemas.portal import PortalLegacyRequest, PortalRequest
-from app.services import executed_agreements, notifications, sequences, storage
+from app.schemas.requested_changes import RequestedChangeOut
+from app.services import (
+    executed_agreements,
+    notifications,
+    request_edits,
+    requested_changes,
+    sequences,
+    storage,
+)
 from app.services.hashing import file_hash
 
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -400,6 +408,128 @@ def _apply_answers(record: RequestRecord, request_type: RequestType, clean: dict
     )
 
 
+def _raise_urgent(db, record: RequestRecord, principal) -> None:
+    notifications.raise_for_role(
+        db,
+        role=Role.COUNSEL.value,
+        entity=record.entity,
+        kind="urgent_request",
+        title=f"Urgent request {record.reference}",
+        body=f"{principal.name} marked {record.subject} as urgent: {record.urgency_reason}",
+        target=notifications.Target("request", record.id),
+        reference=record.reference,
+    )
+
+
+def _raise_privacy(db, record: RequestRecord) -> None:
+    notifications.raise_for_role(
+        db,
+        role=Role.COUNSEL.value,
+        entity=record.entity,
+        kind="privacy_flag",
+        title=f"Privacy flag raised on {record.reference}",
+        body=(
+            f"Request {record.reference} declares personal data, special-category "
+            "data, third-party confidential information, or a transfer out of "
+            "Nigeria. A privacy review is required."
+        ),
+        target=notifications.Target("request", record.id, section="privacy"),
+        reference=record.reference,
+    )
+
+
+def _raise_changed(db, record: RequestRecord, principal, *, answered: bool) -> None:
+    """One open notification per request, however many times it is edited."""
+    notifications.resolve(db, kinds=["request_resubmitted"], target_id=record.id)
+    notifications.raise_for_role(
+        db,
+        role=Role.COUNSEL.value,
+        entity=record.entity,
+        kind="request_resubmitted",
+        title=f"{record.reference} {'resubmitted' if answered else 'edited'}",
+        body=(
+            f"{principal.name} answered the request for information on {record.subject}."
+            if answered
+            else f"{principal.name} changed their answers on {record.subject}."
+        ),
+        target=notifications.Target("request", record.id),
+        reference=record.reference,
+    )
+
+
+def _own_editable(
+    db, request_id: uuid.UUID, principal, revision: int, answering_return: bool
+) -> RequestRecord:
+    """The caller's own request, locked, if they may still change this version."""
+    record = request_edits.lock(db, request_id)
+    if record is None or str(record.requester_id) != principal.user_id:
+        raise NotFound(REQUEST_NOT_FOUND)
+    if record.status not in request_edits.OPEN_STATES:
+        outcome = (
+            "closed" if record.status == MatterState.CLOSED_WITHOUT_MATTER.value else "accepted"
+        )
+        raise Conflict(
+            f"Legal has {outcome} {record.reference}, so it can no longer be edited and "
+            "your changes were not saved. Contact the Legal team about the change."
+        )
+    if not request_edits.may_edit(record):
+        raise Conflict(
+            "This request was raised through the earlier form and can be edited only when "
+            "Legal returns it to you for information."
+        )
+    if record.revision != revision:
+        raise request_edits.RequestChanged(
+            f"{record.reference} was changed after you opened this form. Reload the page "
+            "to start from the latest version."
+        )
+    if request_edits.is_returned(record) and not answering_return:
+        raise request_edits.RequestChanged(
+            f"Legal has returned {record.reference} with a note for you. Reload the page "
+            "to read it before you send your changes."
+        )
+    return record
+
+
+def _files_to_replace(record: RequestRecord, raw: str) -> list[Attachment]:
+    problem = ValidationFailed(
+        "The list of files to replace could not be read.",
+        {"supporting_documents": "Choose files that are attached to this request."},
+    )
+    try:
+        asked = json.loads(raw)
+    except ValueError as exc:
+        raise problem from exc
+    if not isinstance(asked, list) or not all(isinstance(item, str) for item in asked):
+        raise problem
+    held = {str(item.id): item for item in request_edits.current_files(record)}
+    if not set(asked) <= set(held):
+        raise problem
+    return [held[item] for item in dict.fromkeys(asked)]
+
+
+def _raised_from_record(
+    db, principal, raised_from: uuid.UUID | None, request_type: RequestType, entity: str
+) -> RequestRecord | None:
+    """The closed request a new one is raised from, checked before any file is touched."""
+    if raised_from is None:
+        return None
+    prior = db.get(RequestRecord, raised_from)
+    if prior is None or str(prior.requester_id) != principal.user_id:
+        raise NotFound(REQUEST_NOT_FOUND)
+    if prior.original_answers is None or prior.status != MatterState.CLOSED_WITHOUT_MATTER.value:
+        raise Conflict("Only a closed request can be raised again.")
+    errors: dict[str, str] = {}
+    if prior.request_type_id != request_type.id:
+        errors["request_type_code"] = (
+            "Raise it again as the same request type as the closed request."
+        )
+    if prior.entity != entity:
+        errors["entity"] = "Raise it again for the same organisation as the closed request."
+    if errors:
+        raise ValidationFailed("This request cannot be raised again from that request.", errors)
+    return prior
+
+
 @router.post("/intake", response_model=RequestOut, status_code=201)
 def submit_intake(
     db: Db,
@@ -408,6 +538,7 @@ def submit_intake(
     request_type_code: Annotated[str, Form(max_length=64)],
     entity: Annotated[str, Form(max_length=3)],
     answers: Annotated[str, Form(max_length=200_000)],
+    raised_from: Annotated[uuid.UUID | None, Form()] = None,
     counterparty_draft: Uploads = None,
     supporting_documents: Uploads = None,
 ) -> RequestRecord:
@@ -424,6 +555,7 @@ def submit_intake(
     ).scalar_one_or_none()
     if request_type is None or request_type.code not in intake_form.TYPE_CODES:
         raise NotFound("That request type is not available.")
+    prior = _raised_from_record(db, principal, raised_from, request_type, entity)
     if not principal.in_entity(entity):
         raise NotFound("That entity is not available to you.")
 
@@ -441,6 +573,7 @@ def submit_intake(
         requester_id=uuid.UUID(principal.user_id),
         status=MatterState.SUBMITTED.value,
         acknowledged_at=datetime.now(UTC),
+        raised_from_id=prior.id if prior else None,
     )
     _apply_answers(record, request_type, clean)
     record.original_answers = clean
@@ -450,16 +583,7 @@ def submit_intake(
     privacy_flag = record.privacy_flag
 
     if record.urgent:
-        notifications.raise_for_role(
-            db,
-            role=Role.COUNSEL.value,
-            entity=record.entity,
-            kind="urgent_request",
-            title=f"Urgent request {record.reference}",
-            body=f"{principal.name} marked {record.subject} as urgent: {record.urgency_reason}",
-            target=notifications.Target("request", record.id),
-            reference=record.reference,
-        )
+        _raise_urgent(db, record, principal)
 
     notifications.notify(
         db,
@@ -477,20 +601,7 @@ def submit_intake(
     )
 
     if privacy_flag:
-        notifications.raise_for_role(
-            db,
-            role=Role.COUNSEL.value,
-            entity=record.entity,
-            kind="privacy_flag",
-            title=f"Privacy flag raised on {record.reference}",
-            body=(
-                f"Request {record.reference} declares personal data, special-category "
-                "data, third-party confidential information, or a transfer out of "
-                "Nigeria. A privacy review is required."
-            ),
-            target=notifications.Target("request", record.id, section="privacy"),
-            reference=record.reference,
-        )
+        _raise_privacy(db, record)
 
     audit.record(
         db,
@@ -500,7 +611,11 @@ def submit_intake(
         actor_id=principal.user_id,
         actor_label=principal.name,
         entity=record.entity,
-        after_state={"status": record.status, "privacy_flag": privacy_flag},
+        after_state={
+            "status": record.status,
+            "privacy_flag": privacy_flag,
+            **({"raised_from": prior.reference} if prior else {}),
+        },
         ip_address=client_ip(http_request),
         session_id=principal.session_id,
     )
@@ -521,15 +636,7 @@ def resubmit_request(
     Legal holds it again, or has accepted or closed it, the brief is part of
     the record and changes go through the matter.
     """
-    record = db.get(RequestRecord, request_id)
-    if record is None or str(record.requester_id) != principal.user_id:
-        raise NotFound(REQUEST_NOT_FOUND)
-    if record.status != MatterState.RETURNED_FOR_INFORMATION.value:
-        raise ValidationFailed(
-            "This request is with Legal and cannot be changed from here.",
-            {"status": "Only a request returned to you for information can be edited."},
-        )
-
+    record = _own_editable(db, request_id, principal, payload.revision, True)
     if record.original_answers is not None:
         raise ValidationFailed(
             "This request was raised through the guided intake.",
@@ -568,6 +675,7 @@ def resubmit_request(
         )
 
     before = {"subject": record.subject, "answers": record.answers}
+    request_edits.archive(db, record)
     record.subject = payload.subject
     record.purpose = payload.purpose
     record.proposed_counterparty = payload.proposed_counterparty
@@ -600,16 +708,7 @@ def resubmit_request(
     record.answers = payload.answers
     record.status = MatterState.IN_TRIAGE.value
 
-    notifications.raise_for_role(
-        db,
-        role=Role.COUNSEL.value,
-        entity=record.entity,
-        kind="request_resubmitted",
-        title=f"{record.reference} resubmitted",
-        body=f"{principal.name} answered the request for information on {record.subject}.",
-        target=notifications.Target("request", record.id),
-        reference=record.reference,
-    )
+    _raise_changed(db, record, principal, answered=True)
     audit.record(
         db,
         action="request_resubmitted",
@@ -633,66 +732,81 @@ def resubmit_request(
 
 
 @router.put("/{request_id}/intake", response_model=RequestOut)
-def resubmit_intake(
+def edit_intake(
     request_id: uuid.UUID,
     db: Db,
     principal: CurrentUser,
     http_request: Request,
     answers: Annotated[str, Form(max_length=200_000)],
+    revision: Annotated[int, Form(ge=1)] = 1,
+    answering_return: Annotated[bool, Form()] = False,
+    replaced_files: Annotated[str, Form(max_length=10_000)] = "[]",
     counterparty_draft: Uploads = None,
     supporting_documents: Uploads = None,
-) -> RequestRecord:
-    """The requester answers what Legal asked for and sends a guided request back.
+):
+    """The requester changes a guided request that Legal has not accepted.
 
-    The answers as first submitted stay in ``original_answers``; only the
-    working answers change. Files already attached still count.
+    ``revision`` is the version the form was loaded from; a caller who names
+    none is taken to hold the first. A returned request goes back to triage,
+    and any other keeps its place. The answers as first submitted stay in
+    ``original_answers`` and every later version is archived.
     """
-    record = db.get(RequestRecord, request_id)
-    if record is None or str(record.requester_id) != principal.user_id:
-        raise NotFound(REQUEST_NOT_FOUND)
-    if record.status != MatterState.RETURNED_FOR_INFORMATION.value:
-        raise ValidationFailed(
-            "This request is with Legal and cannot be changed from here.",
-            {"status": "Only a request returned to you for information can be edited."},
-        )
+    record = _own_editable(db, request_id, principal, revision, answering_return)
     if record.original_answers is None:
         raise ValidationFailed(
             "This request predates the guided intake.",
             {"status": "Update it through the earlier form."},
         )
     request_type = db.get(RequestType, record.request_type_id)
+    answered = request_edits.is_returned(record)
 
-    held: dict[str, int] = {}
-    for attachment in record.attachments:
-        if attachment.purpose:
-            held[attachment.purpose] = held.get(attachment.purpose, 0) + 1
+    replacing = _files_to_replace(record, replaced_files)
     uploads = {
         "counterparty_draft": counterparty_draft or [],
         "supporting_documents": supporting_documents or [],
     }
+    staying = [item for item in request_edits.current_files(record) if item not in replacing]
+    if len(staying) + sum(len(files) for files in uploads.values()) > MAX_INTAKE_FILES:
+        raise ValidationFailed(
+            "This request has too many files.",
+            {"supporting_documents": f"Attach at most {MAX_INTAKE_FILES} files in total."},
+        )
+    held: dict[str, int] = {}
+    for attachment in staying:
+        if attachment.purpose:
+            held[attachment.purpose] = held.get(attachment.purpose, 0) + 1
     clean, accepted = _validated_intake(
         db, principal, request_type, record.entity, answers, uploads, held
     )
+    if not answered and clean == record.answers and not accepted and not replacing:
+        raise ValidationFailed("Nothing has changed, so nothing was sent to Legal.")
     _scan_files(accepted, principal, record.entity, record.reference)
 
-    before = {"subject": record.subject, "answers": record.answers}
+    before = {
+        "subject": record.subject,
+        "answers": record.answers,
+        "revision": record.revision,
+    }
+    was_urgent, was_flagged = record.urgent, record.privacy_flag
+    kept, conflicts = request_edits.corrections(record, clean)
+    request_edits.archive(db, record)
     _apply_answers(record, request_type, clean)
-    record.status = MatterState.IN_TRIAGE.value
+    request_edits.restore(record, kept, conflicts)
+    for attachment in replacing:
+        attachment.replaced_at = datetime.now(UTC)
+    if answered:
+        record.status = MatterState.IN_TRIAGE.value
     _store_files(db, record, accepted, principal)
+    db.expire(record, ["attachments"])
 
-    notifications.raise_for_role(
-        db,
-        role=Role.COUNSEL.value,
-        entity=record.entity,
-        kind="request_resubmitted",
-        title=f"{record.reference} resubmitted",
-        body=f"{principal.name} answered the request for information on {record.subject}.",
-        target=notifications.Target("request", record.id),
-        reference=record.reference,
-    )
+    _raise_changed(db, record, principal, answered=answered)
+    if record.urgent and not was_urgent:
+        _raise_urgent(db, record, principal)
+    if record.privacy_flag and not was_flagged:
+        _raise_privacy(db, record)
     audit.record(
         db,
-        action="request_resubmitted",
+        action="request_resubmitted" if answered else "request_edited",
         object_type="request",
         object_id=record.reference,
         actor_id=principal.user_id,
@@ -704,6 +818,9 @@ def resubmit_intake(
             "subject": record.subject,
             "answers": record.answers,
             "privacy_flag": record.privacy_flag,
+            "revision": record.revision,
+            "files_replaced": [item.filename for item in replacing],
+            "edit_conflicts": conflicts,
         },
         ip_address=client_ip(http_request),
         session_id=principal.session_id,
@@ -721,6 +838,7 @@ def add_attachment(
 ) -> Attachment:
     # The same rule as reading the request: its requester or legal staff.
     record = get_request(request_id, db, principal)
+    request_edits.lock(db, request_id)
 
     data = file.file.read()
     content_type = file.content_type or "application/octet-stream"
@@ -743,6 +861,13 @@ def add_attachment(
         raise ValidationFailed(
             "This file was refused and has been quarantined.", {"file": scan_detail}
         )
+
+    if str(record.requester_id) == principal.user_id:
+        if record.status == MatterState.IN_TRIAGE.value:
+            request_edits.archive(db, record)
+            _raise_changed(db, record, principal, answered=False)
+        elif request_edits.is_returned(record):
+            request_edits.archive(db, record)
 
     key = storage.upload_key(record.entity, f"requests/{record.reference}", file.filename)
     storage.store.put(key, data, content_type)
@@ -851,12 +976,15 @@ def read_request(request_id: uuid.UUID, db: Db, principal: CurrentUser):
 
 def for_caller(db, record: RequestRecord, principal):
     """The request in the shape this caller may see."""
+    out = RequestOut.model_validate(record)
+    out.returned = request_edits.is_returned(record)
+    out.editable = str(record.requester_id) == principal.user_id and request_edits.may_edit(record)
     if is_legal(principal):
-        return record
+        return out
     view = requester_status.resolve(record.status, _matter_status(db, record))
-    data = RequestOut.model_validate(record).model_dump()
+    data = out.model_dump()
     data["status"] = view.status
-    data["editable"] = view.status == requester_status.INFORMATION_REQUIRED
+    data["attachments"] = [item for item in data["attachments"] if item["replaced_at"] is None]
     return shaped(PortalRequest if data["guided"] else PortalLegacyRequest, data)
 
 
@@ -1086,6 +1214,16 @@ def _statuses_for(db, records: list[RequestRecord]) -> list[RequestStatusOut]:
         ).scalars():
             changes[change.matter_id].append(change)
 
+    asked: dict = {}
+    for change in db.execute(
+        select(MatterChangeRequest)
+        .where(MatterChangeRequest.request_id.in_([record.id for record in records]))
+        .order_by(MatterChangeRequest.created_at.desc())
+    ).scalars():
+        asked.setdefault(change.request_id, []).append(change)
+
+    sent = requested_changes.out_for_signature(db, matter_ids)
+
     statuses = []
     for record in records:
         matter = matters.get(record.id)
@@ -1098,6 +1236,8 @@ def _statuses_for(db, records: list[RequestRecord]) -> list[RequestStatusOut]:
                 owner.first_name if owner else None,
                 pending.get(record.id),
                 changes[matter.id] if matter else [],
+                asked.get(record.id, []),
+                matter is not None and matter.id in sent,
             )
         )
     return statuses
@@ -1114,6 +1254,8 @@ def _status_view(
     owner_first_name: str | None,
     pending: AwaitingConfirmation | None,
     changes: list,
+    asked: list[MatterChangeRequest],
+    sent: bool,
 ) -> RequestStatusOut:
     change_count = len(changes)
     revised_at = changes[-1].created_at if changes else None
@@ -1155,7 +1297,20 @@ def _status_view(
         timeline=_timeline(view.status, record, owner_first_name, closed_early=matter is None),
         request_type_code=request_type.code if request_type else None,
         legal_note=record.triage_notes if record.status in NOTE_STATES else None,
-        editable=view.status == requester_status.INFORMATION_REQUIRED,
+        editable=request_edits.may_edit(record),
+        returned=request_edits.is_returned(record),
+        can_request_change=requested_changes.is_changeable(matter)
+        and not any(change.status == requested_changes.PENDING for change in asked),
+        can_raise_again=record.guided
+        and record.status == MatterState.CLOSED_WITHOUT_MATTER.value
+        and bool(request_type and request_type.active),
+        out_for_signature=sent,
+        changes=[
+            RequestedChangeOut.model_validate(change).model_copy(
+                update={"hold": requested_changes.hold_on(change, matter, sent)}
+            )
+            for change in asked
+        ],
     )
 
 

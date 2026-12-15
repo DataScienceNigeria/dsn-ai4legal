@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { Icon } from "@/components/app/icons";
 import { Button, Field, Input, Modal, Refusal, Textarea } from "@/components/ui";
+import { LoadLatest } from "@/components/app/load-latest";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
 
@@ -35,6 +36,8 @@ export function Rename({
     it competed for a row with the acts that actually move the matter forward.
   */
   inline = false,
+  revision,
+  onLoadLatest,
   onDone,
 }: Readonly<{
   path: string;
@@ -43,6 +46,8 @@ export function Rename({
   current: string;
   askReason?: boolean;
   inline?: boolean;
+  revision?: number;
+  onLoadLatest?: () => void;
   onDone: () => void;
 }>) {
   const [open, setOpen] = React.useState(false);
@@ -57,7 +62,8 @@ export function Rename({
   }, [open, current]);
 
   const rename = useAction(async () => {
-    const body: Record<string, string> = { [field]: value.trim() };
+    const body: Record<string, string | number> = { [field]: value.trim() };
+    if (revision !== undefined) body.revision = revision;
     if (askReason && reason.trim()) body.reason = reason.trim();
     await api(path, { method: "PATCH", body });
     setOpen(false);
@@ -128,6 +134,18 @@ export function Rename({
         {rename.error ? (
           <Refusal title="That rename was refused" reason={rename.error.message} />
         ) : null}
+        <LoadLatest
+          error={rename.error}
+          onLoad={
+            onLoadLatest
+              ? () => {
+                  setOpen(false);
+                  rename.clearError();
+                  onLoadLatest();
+                }
+              : undefined
+          }
+        />
       </Modal>
     </>
   );

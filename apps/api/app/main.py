@@ -352,6 +352,7 @@ def register_routers() -> None:
         quality,
         reports,
         request_drafts,
+        requested_changes,
         requests,
         retention,
         scim,
@@ -393,6 +394,7 @@ def register_routers() -> None:
         admin,
         workspace,
         terms,
+        requested_changes,
         scim,
         webhooks,
     ):

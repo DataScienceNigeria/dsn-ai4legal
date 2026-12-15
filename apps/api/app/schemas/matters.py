@@ -79,6 +79,7 @@ class MatterUpdate(BaseModel):
 
 
 class RequestRename(BaseModel):
+    revision: int = Field(default=1, ge=1)
     subject: str = Field(min_length=3, max_length=255)
     #: Optional. The requester wrote the original wording, so a note saying why
     #: it was changed is worth having when they ask.

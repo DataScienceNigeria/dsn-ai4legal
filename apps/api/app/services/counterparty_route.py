@@ -98,7 +98,11 @@ def request_drafts(db: Session, record: RequestRecord) -> list[Attachment]:
     return list(
         db.execute(
             select(Attachment)
-            .where(Attachment.request_id == record.id, Attachment.purpose == DRAFT_PURPOSE)
+            .where(
+                Attachment.request_id == record.id,
+                Attachment.purpose == DRAFT_PURPOSE,
+                Attachment.replaced_at.is_(None),
+            )
             .order_by(Attachment.created_at)
         ).scalars()
     )

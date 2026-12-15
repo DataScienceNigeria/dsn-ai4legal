@@ -4,7 +4,9 @@ import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import { CounterpartyMatch } from "@/components/app/counterparty-match";
+import { isOutdated } from "@/components/app/load-latest";
 import { Rename } from "@/components/app/rename";
+import { EditConflicts, RequestEdits } from "@/components/app/request-edits";
 import { RequestPanel } from "@/components/app/request-panel";
 import { ADMIN_NOT_LEGAL, useRoles } from "@/components/app/session";
 import { TermsPanel } from "@/components/app/terms-panel";
@@ -144,6 +146,7 @@ export default function TriageDetail() {
   const { requestId } = useRouteParams<{ requestId: string }>();
   const router = useRouter();
   const { technicalOnly } = useRoles();
+  const [loaded, setLoaded] = React.useState(0);
 
   const proposal = useApi<TriageProposal>(`/triage/${requestId}`);
   const users = useApi<UserRow[]>("/users");
@@ -165,6 +168,7 @@ export default function TriageDetail() {
     const created = await api<Matter>(`/triage/${requestId}/accept`, {
       method: "POST",
       body: {
+        revision: proposal.data?.request?.revision,
         tier: tier ?? undefined,
         tier_change_reason: reason || undefined,
         owner_id: owner ?? undefined,
@@ -185,6 +189,7 @@ export default function TriageDetail() {
     await api(`/triage/${requestId}/return`, {
       method: "POST",
       body: {
+        revision: proposal.data?.request?.revision,
         reason: outcomeNote.trim(),
         missing_information: missing
           .split("\n")
@@ -198,7 +203,11 @@ export default function TriageDetail() {
   const closeIt = useAction(async () => {
     await api(`/triage/${requestId}/close`, {
       method: "POST",
-      body: { reason: outcomeNote.trim(), answer: answer.trim() || null },
+      body: {
+        revision: proposal.data?.request?.revision,
+        reason: outcomeNote.trim(),
+        answer: answer.trim() || null,
+      },
     });
     router.push("/workspace/triage");
   });
@@ -238,6 +247,39 @@ export default function TriageDetail() {
     setOutcome(next);
   }
 
+  const stale = [accept.error, returnForInfo.error, closeIt.error].some(
+    isOutdated,
+  );
+
+  function refresh() {
+    proposal.reload();
+    setLoaded((count) => count + 1);
+  }
+
+  function loadLatest() {
+    accept.clearError();
+    returnForInfo.clearError();
+    closeIt.clearError();
+    setDraft(null);
+    setProblems({});
+    setTier(null);
+    setReason("");
+    setTierAccepted(false);
+    setOwnerAccepted(false);
+    refresh();
+    globalThis.scrollTo({ top: 0 });
+  }
+
+  function reloadIfDisputed() {
+    if (data.request?.edit_conflicts.length) proposal.reload();
+  }
+
+  const loadButton = (
+    <Button variant="primary" onClick={loadLatest}>
+      Load the latest version
+    </Button>
+  );
+
   const closing = outcome === "close";
   const outcomeError = (closing ? closeIt.error : returnForInfo.error) ?? null;
 
@@ -270,6 +312,8 @@ export default function TriageDetail() {
                 label="request"
                 current={data.request?.subject ?? ""}
                 askReason
+                revision={data.request?.revision}
+                onLoadLatest={loadLatest}
                 onDone={() => proposal.reload()}
               />
               <MenuItem tone="destructive" onClick={() => openOutcome("close")}>
@@ -291,11 +335,37 @@ export default function TriageDetail() {
         />
       ) : null}
 
+      {stale ? loadButton : null}
+
+      {data.request ? (
+        <EditConflicts
+          request={data.request}
+          canSettle={!technicalOnly}
+          onSettled={() => {
+            accept.clearError();
+            refresh();
+          }}
+          onLoadLatest={loadLatest}
+        />
+      ) : null}
+
+      {data.request ? <RequestEdits edits={data.request.edits} /> : null}
+
       {data.request ? <RequestPanel request={data.request} /> : null}
 
-      <CounterpartyMatch requestId={requestId} />
+      <CounterpartyMatch
+        key={`counterparty-${loaded}`}
+        requestId={requestId}
+        revision={data.request?.revision}
+        onLinked={reloadIfDisputed}
+        onLoadLatest={loadLatest}
+      />
 
       <TermsPanel
+        key={`terms-${loaded}`}
+        revision={data.request?.revision}
+        onLoadLatest={loadLatest}
+        onSaved={reloadIfDisputed}
         path={`/triage/${requestId}/terms`}
         canEdit
         subtitle="Copied onto the matter at acceptance. Corrections here leave the requester's answers as given."
@@ -471,6 +541,7 @@ export default function TriageDetail() {
             </span>
           </p>
         ) : null}
+        {stale ? loadButton : null}
         <Button
           variant="primary"
           onClick={submit}

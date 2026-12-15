@@ -15,6 +15,7 @@ import { AiProposalBadge } from "@/components/app/ai-proposal-badge";
 import { LegalHoldPanel } from "@/components/app/legal-hold-panel";
 import { MatterExport } from "@/components/app/matter-export";
 import { MatterHistory } from "@/components/app/matter-history";
+import { MatterRequestedChanges } from "@/components/app/requested-changes";
 import { RecordClassBadge } from "@/components/app/record-class-badge";
 import { Rename } from "@/components/app/rename";
 import { SigningDelegations } from "@/components/app/signing-delegations";
@@ -979,6 +980,12 @@ export default function MatterDetail() {
             </span>
           ) : null
         }
+      />
+
+      <MatterRequestedChanges
+        matterId={matterId}
+        canDecide={!technicalOnly && assignment.canChange}
+        onDecided={reloadAll}
       />
 
       <Tabs

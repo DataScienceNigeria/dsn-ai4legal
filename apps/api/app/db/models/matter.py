@@ -21,6 +21,7 @@ from sqlalchemy import (
     and_,
     func,
     or_,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
@@ -381,6 +382,49 @@ class CompletionDateChange(UUIDPrimaryKey, Base):
     )
 
     matter: Mapped[Matter] = relationship(viewonly=True)
+
+
+class MatterChangeRequest(UUIDPrimaryKey, Timestamped, EntityScoped, Base):
+    """A change the requester asked for after acceptance and before signature.
+
+    At most one is open on a matter. The lawyer makes the change on the matter
+    itself, then records here that it was applied, or says why it was not.
+    """
+
+    __tablename__ = "matter_change_request"
+    __table_args__ = (
+        Index(
+            "uq_matter_change_request_open",
+            "matter_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    matter_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("matter.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("request.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    proposed_change: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    response: Mapped[str | None] = mapped_column(Text)
+    requested_by_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="RESTRICT"), nullable=False
+    )
+    decided_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ConsultantReview(UUIDPrimaryKey, Timestamped, EntityScoped, Base):

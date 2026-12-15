@@ -18,6 +18,7 @@ import {
   Select,
   Textarea,
 } from "@/components/ui";
+import { LoadLatest } from "@/components/app/load-latest";
 import { ApiError, api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import {
@@ -198,12 +199,16 @@ function MilestoneRows({
 function TermsForm({
   initial,
   path,
+  revision,
+  onLoadLatest,
   open,
   onClose,
   onSaved,
 }: Readonly<{
   initial: MatterTerms;
   path: string;
+  revision?: number;
+  onLoadLatest?: () => void;
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -214,6 +219,7 @@ function TermsForm({
   const [formError, setFormError] = React.useState<string | null>(null);
   const [warnings, setWarnings] = React.useState<string[] | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [refused, setRefused] = React.useState<ApiError | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -221,6 +227,7 @@ function TermsForm({
       setErrors({});
       setFormError(null);
       setWarnings(null);
+      setRefused(null);
     }
   }, [open, initial]);
 
@@ -247,16 +254,18 @@ function TermsForm({
     }
     setBusy(true);
     setFormError(null);
+    setRefused(null);
     try {
       await api<MatterTerms>(path, {
         method: "PATCH",
-        body: { ...changes, acknowledge_warnings: acknowledge },
+        body: { ...changes, revision, acknowledge_warnings: acknowledge },
       });
       setWarnings(null);
       onSaved();
       onClose();
     } catch (caught) {
       const error = caught instanceof ApiError ? caught : null;
+      setRefused(error);
       if (error?.problem.code === "warnings_not_acknowledged") {
         setWarnings(error.problem.warnings ?? []);
       } else {
@@ -285,6 +294,7 @@ function TermsForm({
                 {formError}
               </span>
             ) : null}
+            <LoadLatest error={refused} onLoad={onLoadLatest} />
             <Button type="button" onClick={onClose}>
               Cancel
             </Button>
@@ -467,11 +477,15 @@ export function TermsPanel({
   canEdit,
   subtitle,
   onSaved,
+  revision,
+  onLoadLatest,
 }: Readonly<{
   path: string;
   canEdit: boolean;
   subtitle: string;
   onSaved?: () => void;
+  revision?: number;
+  onLoadLatest?: () => void;
 }>) {
   const terms = useApi<MatterTerms>(path, [path]);
   const [editing, setEditing] = React.useState(false);
@@ -540,6 +554,8 @@ export function TermsPanel({
         <TermsForm
           initial={terms.data}
           path={path}
+          revision={revision}
+          onLoadLatest={onLoadLatest}
           open={editing}
           onClose={() => setEditing(false)}
           onSaved={() => {
