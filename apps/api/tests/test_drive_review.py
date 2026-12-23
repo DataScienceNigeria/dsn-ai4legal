@@ -400,3 +400,61 @@ def test_counterparty_paper_is_fetched_from_a_drive_link_and_checked_like_an_upl
         f"/api/v1/matters/{matter_id}/paper/from-drive", json={"url": link}, headers=headers
     )
     assert refused.status_code == 422
+
+
+@needs_database
+def test_a_document_names_the_latest_version_to_open(own_eai_draft):
+    from sqlalchemy import text
+
+    from app.db.session import owner_engine
+
+    client, headers = _client_and_headers()
+    document_id, _ = own_eai_draft
+    newer_id = uuid.uuid4()
+    with owner_engine.begin() as connection:
+        columns = [
+            row[0]
+            for row in connection.execute(
+                text(
+                    "select column_name from information_schema.columns "
+                    "where table_name = 'document' and is_generated = 'NEVER' "
+                    "and column_name not in ('id', 'version', 'drive_url', 'drive_file_id', "
+                    "'content_hash')"
+                )
+            )
+        ]
+        listed = ", ".join(columns)
+        connection.execute(
+            text(
+                "insert into document (id, version, drive_url, drive_file_id, content_hash, "
+                f"{listed}) "
+                f"select :new, 2, :url, :file, :hash, {listed} from document where id = :id"
+            ),
+            {
+                "new": newer_id,
+                "id": document_id,
+                "url": f"https://docs.google.com/document/d/{FILE_ID}/edit",
+                "file": FILE_ID,
+                "hash": newer_id.hex,
+            },
+        )
+
+    path = f"/api/v1/documents/{document_id}"
+    latest = client.get(path, headers=headers).json()["latest"]
+    assert (latest["id"], latest["version"], latest["signed"]) == (str(newer_id), 2, False)
+    assert latest["drive_url"].endswith(f"{FILE_ID}/edit")
+
+    with owner_engine.begin() as connection:
+        connection.execute(
+            text("update document set document_type = 'executed' where id = :id"), {"id": newer_id}
+        )
+    assert client.get(path, headers=headers).json()["latest"]["signed"] is True
+
+    with owner_engine.begin() as connection:
+        connection.execute(
+            text("update document set document_type = 'counterparty' where id = :id"),
+            {"id": newer_id},
+        )
+    assert client.get(path, headers=headers).json()["latest"]["id"] == str(document_id)
+    paper = client.get(f"/api/v1/documents/{newer_id}", headers=headers).json()
+    assert paper["latest"] is None

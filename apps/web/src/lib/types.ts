@@ -377,6 +377,14 @@ export type DocumentRecord = {
   drive_modified_by_name: string | null;
   drive_modified_by_email: string | null;
   drive_closed: string | null;
+  latest?: {
+    id: string;
+    name: string;
+    version: number;
+    signed: boolean;
+    ai_proposed: boolean;
+    drive_url: string | null;
+  } | null;
   party_details_changed: PartyDetailsChange | null;
   party_details_cleared: PartyDetailsCleared | null;
   side?: "counterparty" | "dsn";

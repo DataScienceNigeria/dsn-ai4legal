@@ -360,6 +360,15 @@ class CheckOut(BaseModel):
     blocking: bool = False
 
 
+class LatestVersionOut(BaseModel):
+    id: UUID
+    name: str
+    version: int
+    signed: bool
+    ai_proposed: bool
+    drive_url: str | None
+
+
 class DocumentOut(ApiModel):
     id: UUID
     matter_id: UUID | None
@@ -386,6 +395,7 @@ class DocumentOut(ApiModel):
     drive_modified_by_name: str | None = None
     drive_modified_by_email: str | None = None
     drive_closed: str | None = None
+    latest: LatestVersionOut | None = None
     party_details_changed: dict | None = None
     party_details_cleared: dict | None = None
     side: str = "dsn"

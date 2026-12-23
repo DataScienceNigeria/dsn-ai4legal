@@ -7,6 +7,9 @@ import { useRoles } from "@/components/app/session";
 import { StepUpGate } from "@/components/app/step-up";
 import {
   Button,
+  Card,
+  CardBody,
+  CardHeader,
   Field,
   Modal,
   Mono,
@@ -206,7 +209,11 @@ function CarryDialog({
   );
 }
 
-function ChangeNotice({ change, onChange }: Readonly<{ change: DocumentChange; onChange: () => void }>) {
+function ChangeNotice({
+  change,
+  onChange,
+  plain = false,
+}: Readonly<{ change: DocumentChange; onChange: () => void; plain?: boolean }>) {
   const [carrying, setCarrying] = React.useState(false);
   const carried = Boolean(change.carried_at);
   const tone = carried ? "info" : change.approvals_invalidated ? "warn" : "info";
@@ -216,8 +223,7 @@ function ChangeNotice({ change, onChange }: Readonly<{ change: DocumentChange; o
       ? `${change.approvals_invalidated} approval${change.approvals_invalidated === 1 ? "" : "s"} invalidated by version ${change.to_version}`
       : `Version ${change.to_version} differs from approved version ${change.from_version}`;
 
-  return (
-    <Notice tone={tone} title={title}>
+  const content = (
       <div className="space-y-3">
         <VersionsLine change={change} />
         {change.invalidated.length ? (
@@ -266,6 +272,19 @@ function ChangeNotice({ change, onChange }: Readonly<{ change: DocumentChange; o
           <p className="text-xs text-muted-foreground">Approvals cannot be kept: {change.carry_refusal}</p>
         ) : null}
       </div>
+  );
+
+  if (plain) {
+    return (
+      <div className="space-y-3 rounded-md border p-3">
+        <div className="text-sm font-semibold">{title}</div>
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Notice tone={tone} title={title}>
+      {content}
     </Notice>
   );
 }
@@ -274,22 +293,47 @@ export function ApprovalChangeNotices({
   matterId,
   documentId,
   onChange,
-}: Readonly<{ matterId?: string; documentId?: string; onChange?: () => void }>) {
-  const path = documentId ? `/documents/${documentId}/document-changes` : `/matters/${matterId}/document-changes`;
-  const changes = useApi<DocumentChange[]>(path, [path]);
-  const shown = (changes.data ?? []).slice(0, documentId ? 3 : 2);
+  providedChanges,
+  display = "notices",
+}: Readonly<{
+  matterId?: string;
+  documentId?: string;
+  onChange?: () => void;
+  providedChanges?: DocumentChange[] | null;
+  display?: "notices" | "card";
+}>) {
+  const provided = providedChanges !== undefined;
+  const path = provided
+    ? null
+    : documentId
+      ? `/documents/${documentId}/document-changes`
+      : `/matters/${matterId}/document-changes`;
+  const fetched = useApi<DocumentChange[]>(path, [path]);
+  const shown = (providedChanges ?? fetched.data ?? []).slice(0, documentId ? 3 : 2);
   if (!shown.length) return null;
+  const handleChange = () => {
+    if (!provided) fetched.reload();
+    onChange?.();
+  };
+  if (display === "card") {
+    return (
+      <Card>
+        <CardHeader
+          title="What changed"
+          subtitle="Paragraphs that changed, and the approvals they affect."
+        />
+        <CardBody className="space-y-3">
+          {shown.map((change) => (
+            <ChangeNotice key={change.id} change={change} onChange={handleChange} plain />
+          ))}
+        </CardBody>
+      </Card>
+    );
+  }
   return (
     <div className="space-y-3" id="approval-changes">
       {shown.map((change) => (
-        <ChangeNotice
-          key={change.id}
-          change={change}
-          onChange={() => {
-            changes.reload();
-            onChange?.();
-          }}
-        />
+        <ChangeNotice key={change.id} change={change} onChange={handleChange} />
       ))}
     </div>
   );

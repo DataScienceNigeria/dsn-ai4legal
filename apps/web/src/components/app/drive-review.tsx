@@ -42,11 +42,22 @@ function FrozenRevision({ document }: Readonly<{ document: DocumentRecord }>) {
   );
 }
 
-function LiveDriveState({ document }: Readonly<{ document: DocumentRecord }>) {
-  const status = useApi<DriveStatus>(
-    document.drive_url ? `/documents/${document.id}/drive-status` : null,
+type DriveStatusState = {
+  data: DriveStatus | null | undefined;
+  loading: boolean;
+  error: unknown;
+  reload?: () => void;
+};
+
+function LiveDriveState({
+  document,
+  status: provided,
+}: Readonly<{ document: DocumentRecord; status?: DriveStatusState }>) {
+  const own = useApi<DriveStatus>(
+    provided || !document.drive_url ? null : `/documents/${document.id}/drive-status`,
     [document.drive_url],
   );
+  const status: DriveStatusState = provided ?? own;
   if (!document.drive_url) return null;
   if (status.loading) {
     return <div className="text-xs text-muted-foreground">Checking the Drive file...</div>;
@@ -54,14 +65,20 @@ function LiveDriveState({ document }: Readonly<{ document: DocumentRecord }>) {
   if (status.error) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-        <span>The Drive file could not be checked. {status.error.message}</span>
-        <Button size="sm" onClick={status.reload}>
-          Retry
-        </Button>
+        <span>
+          The Drive file could not be checked.{" "}
+          {status.error instanceof Error ? status.error.message : "Try again in a minute."}
+        </span>
+        {status.reload ? (
+          <Button size="sm" onClick={status.reload}>
+            Retry
+          </Button>
+        ) : null}
       </div>
     );
   }
-  const live = status.data!;
+  if (!status.data) return null;
+  const live = status.data;
   const by = modifier(live.modified_by_name, live.modified_by_email);
   return (
     <div className="space-y-2">
@@ -104,7 +121,12 @@ function LiveDriveState({ document }: Readonly<{ document: DocumentRecord }>) {
 export function DriveReview({
   document,
   onChange,
-}: Readonly<{ document: DocumentRecord; onChange: () => void }>) {
+  driveStatus,
+}: Readonly<{
+  document: DocumentRecord;
+  onChange: () => void;
+  driveStatus?: DriveStatusState;
+}>) {
   if (document.drive_closed) {
     return (
       <Card>
@@ -117,16 +139,23 @@ export function DriveReview({
       </Card>
     );
   }
-  return <OpenDriveReview document={document} onChange={onChange} />;
+  return <OpenDriveReview document={document} onChange={onChange} driveStatus={driveStatus} />;
 }
 
 function OpenDriveReview({
   document,
   onChange,
-}: Readonly<{ document: DocumentRecord; onChange: () => void }>) {
+  driveStatus,
+}: Readonly<{
+  document: DocumentRecord;
+  onChange: () => void;
+  driveStatus?: DriveStatusState;
+}>) {
   const router = useRouter();
   const [link, setLink] = React.useState(document.drive_url ?? "");
   const [linkError, setLinkError] = React.useState<string | null>(null);
+  const [linkOpen, setLinkOpen] = React.useState(false);
+  const firstLinkRender = React.useRef(true);
   const [notice, setNotice] = React.useState<string | null>(null);
   const inputId = React.useId();
   const focusLink = () => window.document.getElementById(inputId)?.focus();
@@ -163,14 +192,16 @@ function OpenDriveReview({
     }
     const saved = await saveLink.run(link.trim());
     if (!saved) return;
+    setLink(saved.drive_url ?? link.trim());
+    setLinkOpen(false);
     setNotice("Drive link saved.");
     onChange();
   };
 
   const serverLinkError = saveLink.error?.fieldErrors.url ?? null;
   React.useEffect(() => {
-    if (serverLinkError) focusLink();
-  }, [serverLinkError]);
+    if (serverLinkError) window.document.getElementById(inputId)?.focus();
+  }, [serverLinkError, inputId]);
 
   const pullLatest = async () => {
     setNotice(null);
@@ -178,6 +209,7 @@ function OpenDriveReview({
     if (!pulled) return;
     if (pulled.id === document.id) {
       setNotice("The Drive file has not changed since this version. Nothing new was saved.");
+      onChange();
       return;
     }
     router.push(`/workspace/documents/${pulled.id}`);
@@ -185,6 +217,30 @@ function OpenDriveReview({
 
   const saved = Boolean(document.drive_url);
   const linkChanged = link.trim() !== (document.drive_url ?? "");
+  const showLinkForm = !saved || linkOpen || Boolean(serverLinkError) || Boolean(linkError);
+
+  React.useEffect(() => {
+    setLink(document.drive_url ?? "");
+  }, [document.drive_url]);
+
+  const toggleLink = () => {
+    if (!showLinkForm) {
+      setLinkOpen(true);
+      return;
+    }
+    setLink(document.drive_url ?? "");
+    setLinkError(null);
+    saveLink.clearError();
+    setLinkOpen(false);
+  };
+
+  React.useEffect(() => {
+    if (firstLinkRender.current) {
+      firstLinkRender.current = false;
+      return;
+    }
+    if (showLinkForm) window.document.getElementById(inputId)?.focus();
+  }, [showLinkForm, inputId]);
 
   return (
     <Card>
@@ -197,7 +253,6 @@ function OpenDriveReview({
           <div className="space-y-2 border-b pb-3">
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                variant="primary"
                 disabled={push.busy}
                 loading={push.busy}
                 onClick={() => void sendToDrive()}
@@ -213,6 +268,15 @@ function OpenDriveReview({
             ) : null}
           </div>
         )}
+        {saved ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {!showLinkForm ? <DriveOpenLink url={document.drive_url!} /> : null}
+            <Button aria-expanded={showLinkForm} onClick={toggleLink}>
+              {showLinkForm ? "Keep the current link" : "Change the link"}
+            </Button>
+          </div>
+        ) : null}
+        {showLinkForm ? (
         <form noValidate onSubmit={submitLink} className="space-y-3">
           <Field
             label="Drive link"
@@ -244,10 +308,10 @@ function OpenDriveReview({
             ) : null}
           </div>
         </form>
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2 border-t pt-3">
           <Button
-            variant="primary"
             disabled={!saved || linkChanged || pull.busy}
             loading={pull.busy}
             onClick={() => void pullLatest()}
@@ -263,7 +327,11 @@ function OpenDriveReview({
           </span>
         </div>
 
-        <LiveDriveState key={`${document.id}-${document.drive_url}`} document={document} />
+        <LiveDriveState
+          key={`${document.id}-${document.drive_url}`}
+          document={document}
+          status={driveStatus}
+        />
         <FrozenRevision document={document} />
         {pull.error ? (
           <div className="space-y-2">

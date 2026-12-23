@@ -2,11 +2,8 @@
 
 import * as React from "react";
 
-import { WordViewer } from "@/components/app/word-viewer";
 import {
   Button,
-  Card,
-  CardHeader,
   Chips,
   Field,
   Input,
@@ -19,7 +16,7 @@ import {
   Textarea,
   type Tone,
 } from "@/components/ui";
-import { api, download } from "@/lib/api";
+import { api } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
 import { cn, formatDateTime } from "@/lib/utils";
 
@@ -299,10 +296,12 @@ export function FindingsList({
   findings,
   onFix,
   onChange,
+  hasRun = true,
 }: Readonly<{
   findings: ReviewFinding[];
   onFix?: (field: string) => void;
   onChange: () => void;
+  hasRun?: boolean;
 }>) {
   const [status, setStatus] = React.useState("all");
   const [severity, setSeverity] = React.useState("all");
@@ -319,11 +318,9 @@ export function FindingsList({
     findings.filter((finding) => finding[key] === value).length;
 
   if (!findings.length)
-    return (
-      <p className="text-sm text-muted-foreground">
-        No findings. Nothing here blocks the next step.
-      </p>
-    );
+    return hasRun ? (
+      <p className="text-sm text-muted-foreground">The review found nothing to fix.</p>
+    ) : null;
 
   return (
     <div className="space-y-3" data-testid="review-findings">
@@ -747,6 +744,7 @@ export function GenerationReview({
             findings={state.findings}
             onFix={focusField}
             onChange={reload}
+            hasRun={Boolean(state.review && !state.stale)}
           />
         ) : null}
       </div>
@@ -766,230 +764,6 @@ export function generationReasons(state: GenerationState | null) {
       `Confirm or edit the values from the request: ${state.unconfirmed.map((name) => labels[name] ?? name).join(", ")}.`,
     );
   return { hard: state.hard_blocks, review };
-}
-
-export function DocumentReviewPanel({
-  document: record,
-  onChange,
-}: Readonly<{
-  document: { id: string; name: string; ai_proposed?: boolean };
-  onChange: () => void;
-}>) {
-  const [state, setState] = React.useState<DocumentReviewState | null>(null);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [nonce, setNonce] = React.useState(0);
-  const [preview, setPreview] = React.useState(false);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    api<DocumentReviewState>(`/documents/${record.id}/review`)
-      .then((next) => {
-        if (!cancelled) {
-          setState(next);
-          setLoadError(null);
-        }
-      })
-      .catch((error: Error) => {
-        if (!cancelled) setLoadError(error.message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [record.id, nonce]);
-
-  const reload = () => {
-    setNonce((value) => value + 1);
-    onChange();
-  };
-
-  const run = useAction(async () => {
-    const next = await api<DocumentReviewState>(
-      `/documents/${record.id}/review`,
-      { method: "POST" },
-    );
-    setState(next);
-    onChange();
-  });
-
-  const saveExternal = useAction(async () => {
-    await download(
-      `/documents/${record.id}/external-copy`,
-      `${record.name} (external).docx`,
-    );
-  });
-
-  if (loadError)
-    return (
-      <Refusal
-        title="The document review could not be read"
-        reason={loadError}
-      />
-    );
-  if (!state) return <Spinner label="Reading the document review" />;
-  if (!state.generated) return null;
-
-  const open = state.findings.filter(
-    (finding) => finding.status === "open",
-  ).length;
-  const aiDraft = Boolean(record.ai_proposed);
-  const external = state.external.available && !aiDraft;
-  return (
-    <Card>
-      <CardHeader
-        title="Document review"
-        subtitle="Rereads the filled document against the matter. Every finding is fixed or dismissed by Legal before approval or signature."
-        actions={
-          <Button
-            variant="primary"
-            size="sm"
-            loading={run.busy}
-            onClick={() => void run.run()}
-          >
-            {run.busy
-              ? "Reviewing"
-              : state.review
-                ? "Run the review again"
-                : "Run the review"}
-          </Button>
-        }
-      />
-      <div className="space-y-4 p-4">
-        <ReviewRunLine review={state.review} stale={state.stale} />
-        <WorkingModal
-          open={run.busy}
-          title="Reviewing the document"
-          steps={[
-            { label: "Reading the filled document", after: 0 },
-            {
-              label:
-                "Comparing names, dates, values and signatories with the matter",
-              after: 2,
-            },
-            { label: "Review agent rereading the document", after: 4 },
-            { label: "Saving the findings", after: 16 },
-          ]}
-        />
-        {run.error ? (
-          <Refusal
-            title="The review could not start"
-            reason={run.error.message}
-          />
-        ) : null}
-        <AgentFailure
-          review={state.review}
-          retrying={run.busy}
-          onRetry={() => void run.run()}
-          onChange={reload}
-        />
-        {state.blocks.length ? (
-          <Notice tone="warn" title="Approval and signature are blocked">
-            <ul
-              className="list-disc space-y-0.5 pl-4"
-              data-testid="post-blocks"
-            >
-              {state.blocks.map((block) => (
-                <li key={block}>{block}</li>
-              ))}
-            </ul>
-          </Notice>
-        ) : state.review ? (
-          <Notice tone="good" title="The review is clear">
-            Nothing from the review stops approval or signature.
-            {open === 0 && state.findings.length
-              ? " Every finding was dismissed with a reason."
-              : ""}
-          </Notice>
-        ) : null}
-        {state.party_details_changed ? (
-          <p className="text-sm text-muted-foreground">
-            A party detail differs from the register. Regenerate the draft, or
-            confirm the party details in the notice above with a reason.
-          </p>
-        ) : null}
-        <FindingsList findings={state.findings} onChange={reload} />
-
-        <div className="rounded-md border p-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-sm font-medium">Copies of this document</div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                The internal copy is the reviewed version Legal keeps. The
-                external copy is what the counterparty and the signature
-                provider receive: same wording and numbering, with internal
-                drafting material removed. Provenance stays in the platform.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                disabled={!external}
-                onClick={() => setPreview((shown) => !shown)}
-              >
-                {preview ? "Close the preview" : "Preview the external copy"}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!external}
-                loading={saveExternal.busy}
-                onClick={() => void saveExternal.run()}
-              >
-                Download the external copy
-              </Button>
-            </div>
-          </div>
-          {aiDraft ? (
-            <p className="mt-2 text-xs text-warning-foreground dark:text-warning">
-              This is an AI draft that has not been accepted yet. Accept it on the matter
-              before an external copy can be previewed or downloaded.
-            </p>
-          ) : state.external.available ? (
-            <div className="mt-2 text-xs">
-              {state.external.removed.length ? (
-                <details>
-                  <summary className="cursor-pointer text-muted-foreground">
-                    {state.external.removed.length} internal item
-                    {state.external.removed.length === 1
-                      ? ""
-                      : "s"} removed, {state.external.paragraphs} paragraphs
-                    checked unchanged
-                  </summary>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
-                    {state.external.removed.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </details>
-              ) : (
-                <span className="text-muted-foreground">
-                  Nothing internal to remove. {state.external.paragraphs}{" "}
-                  paragraphs checked unchanged.
-                </span>
-              )}
-            </div>
-          ) : (
-            <p className="mt-2 text-xs text-destructive">
-              No external copy:{" "}
-              {state.external.error ?? "only a Word document has one."}
-            </p>
-          )}
-          {saveExternal.error ? (
-            <p className="mt-2 text-xs text-destructive">
-              {saveExternal.error.message}
-            </p>
-          ) : null}
-          {preview && external ? (
-            <div className="mt-3">
-              <WordViewer
-                source={`/documents/${record.id}/external-copy`}
-                documentName={`${record.name} (external)`}
-              />
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </Card>
-  );
 }
 
 export function useReviewGate(documentId: string, act: string) {

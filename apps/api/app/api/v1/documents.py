@@ -54,6 +54,7 @@ from app.schemas.matters import (
     FindingOut,
     GenerateRequest,
     IntegrityOut,
+    LatestVersionOut,
     PartyDetailsConfirm,
     RoundSummary,
 )
@@ -816,7 +817,7 @@ def get_document(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Docu
     if document is None:
         raise NotFound(DOCUMENT_NOT_FOUND)
     access.ensure_document(db, principal, document, DOCUMENT_NOT_FOUND)
-    return _with_drive_state(db, document)
+    return _with_drive_state(db, document, principal)
 
 
 @router.post("/documents/{document_id}/party-details-confirm", dependencies=[Assigned])
@@ -848,7 +849,7 @@ def confirm_party_details(
         after_state=cleared,
     )
     db.flush()
-    return _with_drive_state(db, document)
+    return _with_drive_state(db, document, principal)
 
 
 @router.get("/documents/{document_id}/signed")
@@ -1037,6 +1038,13 @@ def save_document_source(document_id: uuid.UUID, principal: CurrentUser) -> None
     raise Conflict(SOURCE_SAVE_CLOSED)
 
 
+OUR_AGREEMENT = (
+    DocumentType.DRAFT.value,
+    DocumentType.EXECUTED.value,
+    DocumentType.DSN_REVISION.value,
+)
+
+
 def _later_version(db, document: Document) -> Document | None:
     if document.matter_id is None:
         return None
@@ -1046,13 +1054,7 @@ def _later_version(db, document: Document) -> Document | None:
             .where(
                 Document.matter_id == document.matter_id,
                 Document.version > document.version,
-                Document.document_type.in_(
-                    [
-                        DocumentType.DRAFT.value,
-                        DocumentType.EXECUTED.value,
-                        DocumentType.DSN_REVISION.value,
-                    ]
-                ),
+                Document.document_type.in_(OUR_AGREEMENT),
             )
             .order_by(Document.version.desc())
         )
@@ -1325,9 +1327,30 @@ def _record_unchanged_pull(db, document: Document, principal, meta: drive.DriveM
     db.flush()
 
 
-def _with_drive_state(db, document: Document) -> DocumentOut:
+def _latest_version(db, document: Document, principal) -> LatestVersionOut | None:
+    """The newest version of our agreement on the matter that the caller may open."""
+    if portal.portal_only(principal) or document.document_type not in OUR_AGREEMENT:
+        return None
+    latest = _later_version(db, document) or document
+    if latest is not document:
+        try:
+            access.ensure_document(db, principal, latest, DOCUMENT_NOT_FOUND)
+        except NotFound:
+            latest = document
+    return LatestVersionOut(
+        id=latest.id,
+        name=latest.name,
+        version=latest.version,
+        signed=latest.immutable or latest.document_type == DocumentType.EXECUTED.value,
+        ai_proposed=latest.ai_proposed,
+        drive_url=latest.drive_url,
+    )
+
+
+def _with_drive_state(db, document: Document, principal) -> DocumentOut:
     model = _to_out(document)
     model.drive_closed = drive_closed_reason(db, document)
+    model.latest = _latest_version(db, document, principal)
     return model
 
 
@@ -1339,7 +1362,7 @@ def _with_drive_state(db, document: Document) -> DocumentOut:
 def pull_from_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> DocumentOut:
     """Fetch the Drive file as it stands now and save it as the next version."""
     document = _editable_agreement(db, document_id, principal)
-    return _with_drive_state(db, pull_latest(db, document, principal, "pull"))
+    return _with_drive_state(db, pull_latest(db, document, principal, "pull"), principal)
 
 
 @router.post(
@@ -1397,7 +1420,7 @@ def push_to_drive(document_id: uuid.UUID, db: Db, principal: CurrentUser) -> Doc
         },
     )
     db.flush()
-    return _with_drive_state(db, document)
+    return _with_drive_state(db, document, principal)
 
 
 def _revision_number(value: str | None) -> int | None:
